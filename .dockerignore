@@ -1,0 +1,7 @@
+**
+!backend-go/
+!backend-go/**
+!contracts/
+!contracts/**
+backend-go/server
+**/.DS_Store

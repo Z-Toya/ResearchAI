@@ -1,0 +1,790 @@
+{
+  "users": [
+    {
+      "id": "mentor-zhu",
+      "login_name": "mentor_zhu",
+      "role": "mentor",
+      "name": "朱芳"
+    },
+    {
+      "id": "admin-1",
+      "login_name": "admin",
+      "role": "admin",
+      "name": "模型调度中心"
+    },
+    {
+      "id": "stu-lin",
+      "login_name": "student_lin",
+      "name": "林同学",
+      "role": "student",
+      "grade": "2025级 专硕",
+      "advisor_id": "mentor-zhu"
+    },
+    {
+      "id": "stu-zhang",
+      "login_name": "student_zhang",
+      "name": "张同学",
+      "role": "student",
+      "grade": "2025级 学硕",
+      "advisor_id": "mentor-zhu"
+    },
+    {
+      "id": "stu-chen",
+      "login_name": "student_chen",
+      "name": "陈同学",
+      "role": "student",
+      "grade": "2026级 学硕",
+      "advisor_id": "mentor-zhu"
+    },
+    {
+      "id": "stu-wang",
+      "login_name": "student_wang",
+      "name": "王同学",
+      "role": "student",
+      "grade": "2024级 专硕",
+      "advisor_id": "mentor-zhu"
+    }
+  ],
+  "projects": [
+    {
+      "id": "proj-a",
+      "code": "课题 A",
+      "name": "低资源场景下的检索增强问答研究",
+      "field": "自然语言处理 · 信息检索",
+      "mentor_mode": "multiple",
+      "gpu_spec": "RTX 4090 (24GB) × 1",
+      "career_goal": "算法工程就业",
+      "current_stage_idx": 2,
+      "completion_pct": 62,
+      "research_question": "单卡算力条件下，查询重写与轻量重排序组合能否兼顾召回率与响应速度？",
+      "student_id": "stu-lin",
+      "mentor_id": "mentor-zhu"
+    },
+    {
+      "id": "proj-b",
+      "code": "课题 B",
+      "name": "跨模态医学影像小样本分割研究",
+      "field": "计算机视觉 · 医学图像",
+      "mentor_mode": "scoped",
+      "gpu_spec": "RTX 3090 × 2",
+      "career_goal": "学术深造",
+      "current_stage_idx": 1,
+      "completion_pct": 28,
+      "research_question": "少量标注条件下，解剖先验提示能否改善跨模态器官边缘分割断裂？",
+      "student_id": "stu-lin",
+      "mentor_id": "mentor-zhu"
+    },
+    {
+      "id": "proj-zhang",
+      "code": "张同学课题",
+      "name": "医疗多模态报告生成与事实一致性校验",
+      "student_id": "stu-zhang",
+      "mentor_id": "mentor-zhu",
+      "completion_pct": 35
+    },
+    {
+      "id": "proj-chen",
+      "code": "陈同学课题",
+      "name": "学术引文推荐中的图神经网络冷启动优化",
+      "student_id": "stu-chen",
+      "mentor_id": "mentor-zhu",
+      "completion_pct": 48
+    },
+    {
+      "id": "proj-wang",
+      "code": "王同学课题",
+      "name": "面向工业质检的轻量缺陷检测模型部署",
+      "student_id": "stu-wang",
+      "mentor_id": "mentor-zhu",
+      "completion_pct": 88
+    }
+  ],
+  "papers": [
+    {
+      "id": "pA",
+      "code": "论文A",
+      "title": "大规模语料下的多阶段检索增强问答评估",
+      "authors": "Chen et al.",
+      "year": "2025",
+      "venue": "ACL",
+      "category": "检索评测",
+      "parse_status": "ready",
+      "page_count": 12,
+      "dataset_info": "大规模语料（880万段）",
+      "compute_info": "8张高端算力卡",
+      "focus": "提升复杂问题检索准确率",
+      "limitation": "重型重排模型单次耗时达 385ms，普通显卡难运行",
+      "index_version": 0,
+      "project_id": "proj-a",
+      "is_sample": true
+    },
+    {
+      "id": "pB",
+      "code": "论文B",
+      "title": "受限算力下的轻量查询重写与蒸馏重排序",
+      "authors": "Wang & Liu",
+      "year": "2026",
+      "venue": "EMNLP",
+      "category": "轻量重排",
+      "parse_status": "ready",
+      "page_count": 10,
+      "dataset_info": "较小评测子集（50万段）",
+      "compute_info": "单卡 RTX 4090",
+      "focus": "降低重排序计算开销与显存占用",
+      "limitation": "复杂多步问答场景下准确率下降明显",
+      "index_version": 0,
+      "project_id": "proj-a",
+      "is_sample": true
+    },
+    {
+      "id": "pC",
+      "code": "论文C",
+      "title": "中文领域知识库文档切片粒度与检索偏差分析",
+      "authors": "周等",
+      "year": "2025",
+      "venue": "计算机学报",
+      "category": "领域适配",
+      "parse_status": "ready",
+      "page_count": 11,
+      "dataset_info": "中文技术文档集",
+      "compute_info": "2张 RTX 3090",
+      "focus": "文档分段长度对检索完整性的影响",
+      "limitation": "未结合查询重写做联合对照实验",
+      "index_version": 0,
+      "project_id": "proj-a",
+      "is_sample": true
+    },
+    {
+      "id": "pD",
+      "code": "论文D",
+      "title": "复杂问答中的多步查询拆解方法研究",
+      "authors": "Park et al.",
+      "year": "2026",
+      "venue": "ICLR",
+      "category": "多步推理",
+      "parse_status": "ready",
+      "page_count": 14,
+      "dataset_info": "多步问答评测集",
+      "compute_info": "4张高端算力卡",
+      "focus": "将复杂问题拆解为多步子查询",
+      "limitation": "多轮调用使整体计算开销增至 4.2 倍",
+      "index_version": 0,
+      "project_id": "proj-a",
+      "is_sample": true
+    },
+    {
+      "id": "pM1",
+      "code": "论文M1",
+      "title": "MedSAM-Few: 小样本器官分割中的解剖提示对齐",
+      "authors": "Li et al.",
+      "year": "2025",
+      "venue": "MICCAI",
+      "category": "小样本分割",
+      "parse_status": "ready",
+      "page_count": 10,
+      "dataset_info": "BTCV CT (30例)",
+      "compute_info": "4×V100",
+      "focus": "提示框偏移鲁棒性",
+      "limitation": "小器官边缘 Dice 偏低",
+      "index_version": 0,
+      "project_id": "proj-b",
+      "is_sample": true
+    },
+    {
+      "id": "pM2",
+      "code": "论文M2",
+      "title": "Cross-Modality Domain Adaptation for MRI/CT",
+      "authors": "Zhao et al.",
+      "year": "2026",
+      "venue": "TMI",
+      "category": "跨模态适配",
+      "parse_status": "ready",
+      "page_count": 13,
+      "dataset_info": "Chaos MRI+CT",
+      "compute_info": "2×RTX 3090",
+      "focus": "跨模态特征对齐",
+      "limitation": "显存峰值较高",
+      "index_version": 0,
+      "project_id": "proj-b",
+      "is_sample": true
+    }
+  ],
+  "paper_pages": [
+    {
+      "page_no": 2,
+      "content": "多阶段检索增强问答系统通常先以稀疏/稠密混合检索召回候选段落，再通过深层交叉编码器进行精排，从而显著提升复杂推理问题的检索准确率。",
+      "project_id": "proj-a",
+      "id": "pA-p2",
+      "paper_id": "pA"
+    },
+    {
+      "page_no": 4,
+      "content": "实验在包含 880 万文档块的公开语料库上进行评测。基于大规模数据集，同步比较检索准确率与单次响应耗时。评测环境为 8 张高端算力卡。当初筛候选设为 50 条时，深层重排模型在简单问答上提升 2.1%，在复杂多步查询上带来 6.8% 的准确率增益，但单次重排耗时达 385ms—420ms，占总耗时 78%。",
+      "project_id": "proj-a",
+      "id": "pA-p4",
+      "paper_id": "pA"
+    },
+    {
+      "page_no": 7,
+      "content": "深层重排模型在复杂多步问题上提升 6.8%，但耗时占总过程 78%。讨论：在单卡 24GB 显存及更小候选数量下，如何通过前置查询改写弥补轻量重排模型的精度损失仍有待验证。",
+      "project_id": "proj-a",
+      "id": "pA-p7",
+      "paper_id": "pA"
+    },
+    {
+      "page_no": 9,
+      "content": "重型重排模型单次耗时达 385ms，在普通消费级单卡上难以满足交互式实时响应需求，且未报告负采样温度参数。",
+      "project_id": "proj-a",
+      "id": "pA-p9",
+      "paper_id": "pA"
+    },
+    {
+      "page_no": 1,
+      "content": "面向消费级单卡 GPU 环境，本文提出前置轻量查询重写与 6 层知识蒸馏重排序框架，重点降低重排序计算开销与显存占用。",
+      "project_id": "proj-a",
+      "id": "pB-p1",
+      "paper_id": "pB"
+    },
+    {
+      "page_no": 5,
+      "content": "评测基于 NQ-Small（50万段）公开子集，在单卡 RTX 4090 上测量端到端检索响应耗时。",
+      "project_id": "proj-a",
+      "id": "pB-p5",
+      "paper_id": "pB"
+    },
+    {
+      "page_no": 6,
+      "content": "6 层轻量蒸馏重排模型在简单事实题上仅需 48ms 即可完成 20 条候选精排，但在复杂多步问答场景下跨段落关联理解能力有限，召回率下降明显。",
+      "project_id": "proj-a",
+      "id": "pB-p6",
+      "paper_id": "pB"
+    },
+    {
+      "page_no": 1,
+      "content": "针对中文技术领域知识库，系统分析 256/512/1024 字切片粒度对召回完整性的影响。",
+      "project_id": "proj-a",
+      "id": "pC-p1",
+      "paper_id": "pC"
+    },
+    {
+      "page_no": 1,
+      "content": "提出将复杂多跳问题拆解为多步子查询的方法，但多轮串行调用使整体开销增至 4.2 倍。",
+      "project_id": "proj-a",
+      "id": "pD-p1",
+      "paper_id": "pD"
+    },
+    {
+      "page_no": 1,
+      "content": "针对少样本 3D 腹部器官分割中的提示框偏移问题，提出解剖结构先验对齐损失。",
+      "project_id": "proj-b",
+      "id": "pM1-p1",
+      "paper_id": "pM1"
+    },
+    {
+      "page_no": 5,
+      "content": "5-shot 条件下边缘损失权重需动态退火，以避免小器官边界过拟合于少数样本切片。",
+      "project_id": "proj-b",
+      "id": "pM1-p5",
+      "paper_id": "pM1"
+    },
+    {
+      "page_no": 1,
+      "content": "研究 MRI 与 CT 之间的无监督跨模态特征对齐与结构一致性约束。",
+      "project_id": "proj-b",
+      "id": "pM2-p1",
+      "paper_id": "pM2"
+    }
+  ],
+  "annotations": [
+    {
+      "id": "a1",
+      "project_id": "proj-a",
+      "paper_id": "pA",
+      "page_no": 4,
+      "quote": "基于大规模数据集，同步比较检索准确率与单次响应耗时。",
+      "comment": "论文A与论文B的测试集规模相差 17 倍，需先固定统一评测集版本再比较方法优劣。",
+      "task_ref": "E02",
+      "created_at": "11-24"
+    },
+    {
+      "id": "a2",
+      "project_id": "proj-a",
+      "paper_id": "pA",
+      "page_no": 7,
+      "quote": "深层重排模型在复杂多步问题上提升 6.8%，但耗时占总过程 78%。",
+      "comment": "改进切入点：先用轻量查询重写过滤无关段落，再将重排候选数从 50 条缩至 15 条。",
+      "task_ref": "E02",
+      "created_at": "11-25"
+    },
+    {
+      "id": "am1",
+      "project_id": "proj-b",
+      "paper_id": "pM1",
+      "page_no": 5,
+      "quote": "5-shot 条件下边缘损失权重需动态退火。",
+      "comment": "复现实验需统一空白切片的 Dice 计算口径。",
+      "task_ref": "M01",
+      "created_at": "11-22"
+    }
+  ],
+  "notes": [
+    {
+      "id": "n-exp-1",
+      "project_id": "proj-a",
+      "note_type": "experiment",
+      "title": "E02 基线复现与复杂问题掉点分析",
+      "task_ref": "E02",
+      "goal": "在 50 万段中文评测集 v1.2 上复现轻量重排序，记录召回率与单次响应耗时。",
+      "setup": "单卡 RTX 4090 · 固定随机种子 42 · 单条独立测试 · 候选 20 条",
+      "observation": "简单事实题召回率达 84.6%（48ms），但复杂多步题降至 74.8%，原因是原始问题未拆解导致初筛遗漏关键段落。",
+      "next_step": "在 E03 中分别单独测试“查询重写”和“缩减候选数”两项改进的效果。",
+      "is_private": true,
+      "updated_at": "2026-11-27",
+      "paper_refs_json": "[\"论文A p.4\", \"论文B p.6\"]"
+    },
+    {
+      "id": "n-read-1",
+      "project_id": "proj-a",
+      "note_type": "reading",
+      "title": "检索实验评价口径核对记录",
+      "task_ref": "E01",
+      "goal": "统一对比实验的控制变量与耗时测试标准。",
+      "setup": "核对语料规模、分段长度、初筛候选数量与单条测试方式。",
+      "observation": "部分文献按大批量并行平均折算耗时，本课题统一按单条请求独立测量响应时间。",
+      "next_step": "固定评测脚本并保存至实验档案 E01。",
+      "is_private": true,
+      "updated_at": "2026-11-23",
+      "paper_refs_json": "[\"论文A p.4\"]"
+    },
+    {
+      "id": "nm1",
+      "project_id": "proj-b",
+      "note_type": "reading",
+      "title": "医学分割 Dice 与 HD95 评价口径整理",
+      "task_ref": "M01",
+      "goal": "核对 3D 体数据评测规范。",
+      "setup": "BTCV 5-shot 划分协议。",
+      "observation": "不同文献对无目标切片是否计入均值处理不同。",
+      "next_step": "搭建 MONAI 复现环境。",
+      "is_private": true,
+      "updated_at": "2026-11-22",
+      "paper_refs_json": "[\"论文M1 p.5\"]"
+    }
+  ],
+  "planning_configs": [
+    {
+      "project_id": "proj-a",
+      "mentor_mode": "multiple",
+      "proposal_deadline": "2027-03-01",
+      "midterm_deadline": "2027-09-01",
+      "thesis_deadline": "2028-03-01",
+      "degree_req": "学位论文与可复现实验",
+      "gpu_spec": "RTX 4090 (24GB) × 1",
+      "weekly_hours": 20,
+      "career_goal": "算法工程就业",
+      "skill_focus": "检索评测、延迟优化、消融分析",
+      "id": "config-proj-a",
+      "datasets_json": "[{\"name\": \"公开评测集（中文检索 v1.2）\", \"status\": \"ready\"}, {\"name\": \"合作医院私有病历语料\", \"status\": \"pending\"}]"
+    },
+    {
+      "project_id": "proj-b",
+      "mentor_mode": "scoped",
+      "proposal_deadline": "2027-04-01",
+      "midterm_deadline": "2027-10-01",
+      "thesis_deadline": "2028-04-01",
+      "degree_req": "学术论文与开源基准代码",
+      "gpu_spec": "RTX 3090 × 2",
+      "weekly_hours": 24,
+      "career_goal": "学术深造",
+      "skill_focus": "医学图像分割、域自适应、3D 评价指标",
+      "id": "config-proj-b",
+      "datasets_json": "[{\"name\": \"BTCV 公开 CT 数据集\", \"status\": \"ready\"}]"
+    },
+    {
+      "id": "config-proj-zhang",
+      "project_id": "proj-zhang"
+    },
+    {
+      "id": "config-proj-chen",
+      "project_id": "proj-chen"
+    },
+    {
+      "id": "config-proj-wang",
+      "project_id": "proj-wang"
+    }
+  ],
+  "candidate_topics": [
+    {
+      "id": "c1",
+      "code": "候选 01",
+      "title": "查询重写与轻量重排序的低算力组合优化",
+      "source_tag": "导师候选一 · 论文A/B对照",
+      "reason": "适配单卡 4090 与公开语料，兼顾检索准确率改进与低延迟部署。",
+      "gate_status": "ready",
+      "score_meaning": 4.5,
+      "score_innovation": 4,
+      "score_feasibility": 4.8,
+      "is_selected": true,
+      "project_id": "proj-a"
+    },
+    {
+      "id": "c2",
+      "code": "候选 02",
+      "title": "根据初筛得分差异动态缩减重排候选数量",
+      "source_tag": "E02 实验观察衍生",
+      "reason": "方法切口明确，适合撰写小论文，需补充多步问题统计检验。",
+      "gate_status": "ready",
+      "score_meaning": 4.3,
+      "score_innovation": 4.4,
+      "score_feasibility": 4.3,
+      "is_selected": false,
+      "project_id": "proj-a"
+    },
+    {
+      "id": "c3",
+      "code": "候选 03",
+      "title": "合作医院私有病历语料下的领域检索适配",
+      "source_tag": "导师候选二",
+      "reason": "脱敏语料使用许可尚未获批，数据前置条件待核实。",
+      "gate_status": "data_pending",
+      "score_meaning": 4.6,
+      "score_innovation": 4.1,
+      "score_feasibility": null,
+      "is_selected": false,
+      "project_id": "proj-a"
+    },
+    {
+      "id": "c4",
+      "code": "候选 04",
+      "title": "大规模多智能体联合强化学习重排序训练",
+      "source_tag": "文献拓展方向",
+      "reason": "需多张高端算力卡长期训练，超出当前设备与开题时间预算。",
+      "gate_status": "over_budget",
+      "score_meaning": 4.4,
+      "score_innovation": 4.8,
+      "score_feasibility": 1.5,
+      "is_selected": false,
+      "project_id": "proj-a"
+    },
+    {
+      "id": "cm1",
+      "code": "候选 01",
+      "title": "边缘不确定性引导的跨模态 5-shot 医学图像分割",
+      "source_tag": "方向内自拟",
+      "reason": "契合深造研究训练要求，公开数据集可支撑完整验证。",
+      "gate_status": "ready",
+      "score_meaning": 4.7,
+      "score_innovation": 4.5,
+      "score_feasibility": 4,
+      "is_selected": true,
+      "project_id": "proj-b"
+    }
+  ],
+  "plan_stages": [
+    {
+      "id": "st-e01",
+      "project_id": "proj-a",
+      "task_code": "E01",
+      "title": "E01 统一评测集与基线",
+      "week_range": "第1—2周",
+      "deliverable": "前10召回率 78.4% · 31ms",
+      "status": "done",
+      "progress_note": "验证通过",
+      "plan_version": "v2.0"
+    },
+    {
+      "id": "st-e02",
+      "project_id": "proj-a",
+      "task_code": "E02",
+      "title": "E02 轻量重排复现测试",
+      "week_range": "第3—4周",
+      "deliverable": "预研组合方案 86.1% · 62ms",
+      "status": "in_progress",
+      "progress_note": "进行中（复杂题掉点待调优）",
+      "plan_version": "v2.0"
+    },
+    {
+      "id": "st-e03",
+      "project_id": "proj-a",
+      "task_code": "E03",
+      "title": "E03 单变量对照实验",
+      "week_range": "第5—7周",
+      "deliverable": "单变量对照表与统计检验",
+      "status": "refining",
+      "progress_note": "按导师意见细化",
+      "plan_version": "v2.0"
+    },
+    {
+      "id": "st-t04",
+      "project_id": "proj-a",
+      "task_code": "T04",
+      "title": "T04 开题报告与论文初稿",
+      "week_range": "第8—10周",
+      "deliverable": "开题报告与实验图表",
+      "status": "pending",
+      "progress_note": "待开展",
+      "plan_version": "v2.0"
+    },
+    {
+      "id": "st-m01",
+      "project_id": "proj-b",
+      "task_code": "M01",
+      "title": "M01 小样本医学分割基线整理",
+      "week_range": "第1—2周",
+      "deliverable": "已整理 2 篇核心论文",
+      "status": "in_progress",
+      "progress_note": "进行中",
+      "plan_version": "v1.0"
+    }
+  ],
+  "plan_versions": [
+    {
+      "id": "pv-1",
+      "version_tag": "v1.0",
+      "change_summary": "初始开题四阶段计划确认",
+      "created_at": "2026-11-10",
+      "project_id": "proj-a",
+      "snapshot_json": "[{\"task_code\": \"E01\", \"title\": \"E01 统一评测集与基线\", \"status\": \"in_progress\"}, {\"task_code\": \"E02\", \"title\": \"E02 轻量重排复现测试\", \"status\": \"pending\"}]"
+    },
+    {
+      "id": "pv-2",
+      "version_tag": "v2.0",
+      "change_summary": "E01 验证通过后锁定记录；根据 E02 观察将 E03 拆分为单变量对照",
+      "created_at": "2026-11-26",
+      "project_id": "proj-a",
+      "snapshot_json": "[{\"task_code\": \"E01\", \"title\": \"E01 统一评测集与基线\", \"status\": \"done\"}, {\"task_code\": \"E02\", \"title\": \"E02 轻量重排复现测试\", \"status\": \"in_progress\"}, {\"task_code\": \"E03\", \"title\": \"E03 单变量对照实验\", \"status\": \"refining\"}, {\"task_code\": \"T04\", \"title\": \"T04 开题报告与论文初稿\", \"status\": \"pending\"}]"
+    },
+    {
+      "id": "pv-b1",
+      "version_tag": "v1.0",
+      "change_summary": "课题 B 初始调研排期",
+      "created_at": "2026-11-20",
+      "project_id": "proj-b",
+      "snapshot_json": "[{\"task_code\": \"M01\", \"title\": \"M01 小样本医学分割基线整理\", \"status\": \"in_progress\"}]"
+    }
+  ],
+  "experiments": [
+    {
+      "id": "exp-e01-v10",
+      "project_id": "proj-a",
+      "exp_code": "E01",
+      "version_tag": "v1.0",
+      "title": "E01 · 混合检索基线建立",
+      "env_params": "单卡 RTX 4090 (24GB) · 固定随机种子 42 · 单条独立测试",
+      "dataset_version": "中文检索评测集 v1.2（50万文档块，1,200条测试题，版本已核对）",
+      "dataset_verified": true,
+      "summary": "混合基线较单一语义检索提升 1.9% 召回率，单次耗时 31ms，作为后续重排序统一输入。",
+      "synced_to_mentor": true,
+      "synced_at": "2026-11-21 18:10"
+    },
+    {
+      "id": "exp-e02-v21",
+      "project_id": "proj-a",
+      "exp_code": "E02",
+      "version_tag": "v2.1",
+      "title": "E02 · 轻量重排序复现与候选数量对照",
+      "env_params": "单卡 RTX 4090 · 半精度推理 · 单条独立测试 · 种子 42",
+      "dataset_version": "中文检索评测集 v1.2（简单事实题 800 条 ＋ 复杂多步题 400 条）",
+      "dataset_verified": true,
+      "summary": "直接复现论文B在复杂多步题上召回率仅 74.8%；加入轻量查询重写并将候选数缩至 15 条后，整体召回率达 86.1%，响应耗时较重型模型大幅降低（62ms vs 385ms）。",
+      "design_alert": "当前预研组合同时改动了“查询重写”与“缩减至 15 条候选”两个变量，需在 E03 中补做单变量对照。",
+      "synced_to_mentor": true,
+      "synced_at": "2026-11-27 16:05"
+    },
+    {
+      "id": "exp-m01-v04",
+      "project_id": "proj-b",
+      "exp_code": "M01",
+      "version_tag": "v0.4",
+      "title": "M01 · 3D U-Net 与 MedSAM 5-shot 预测试",
+      "env_params": "PyTorch 2.3 · MONAI 1.3 · RTX 3090",
+      "dataset_version": "BTCV 公开多器官 CT 数据集",
+      "dataset_verified": true,
+      "summary": "已完成公开数据集读取与基础推理测试。",
+      "synced_to_mentor": false
+    }
+  ],
+  "experiment_metrics": [
+    {
+      "id": "m-e01-1",
+      "group_name": "传统关键词检索基线",
+      "recall_at_10": 64.2,
+      "rank_acc": 51.8,
+      "latency_ms": 14,
+      "remark_tag": "基线",
+      "is_ours": false,
+      "project_id": "proj-a",
+      "experiment_id": "exp-e01-v10"
+    },
+    {
+      "id": "m-e01-2",
+      "group_name": "单一语义检索基线",
+      "recall_at_10": 76.5,
+      "rank_acc": 65.1,
+      "latency_ms": 26,
+      "remark_tag": "基线",
+      "is_ours": false,
+      "project_id": "proj-a",
+      "experiment_id": "exp-e01-v10"
+    },
+    {
+      "id": "m-e01-3",
+      "group_name": "关键词＋语义混合基线",
+      "recall_at_10": 78.4,
+      "rank_acc": 67.9,
+      "latency_ms": 31,
+      "remark_tag": "统一输入",
+      "is_ours": true,
+      "project_id": "proj-a",
+      "experiment_id": "exp-e01-v10"
+    },
+    {
+      "id": "m-e02-1",
+      "group_name": "E01 混合基线（不重排）",
+      "recall_at_10": 78.4,
+      "rank_acc": 67.9,
+      "latency_ms": 31,
+      "remark_tag": "基线",
+      "is_ours": false,
+      "project_id": "proj-a",
+      "experiment_id": "exp-e02-v21"
+    },
+    {
+      "id": "m-e02-2",
+      "group_name": "重型重排模型（候选50条，论文A）",
+      "recall_at_10": 86.9,
+      "rank_acc": 77.4,
+      "latency_ms": 385,
+      "remark_tag": "耗时过高",
+      "is_ours": false,
+      "project_id": "proj-a",
+      "experiment_id": "exp-e02-v21"
+    },
+    {
+      "id": "m-e02-3",
+      "group_name": "轻量重排模型（候选20条，论文B）",
+      "recall_at_10": 82.1,
+      "rank_acc": 72.6,
+      "latency_ms": 48,
+      "remark_tag": "复杂题掉点",
+      "is_ours": false,
+      "project_id": "proj-a",
+      "experiment_id": "exp-e02-v21"
+    },
+    {
+      "id": "m-e02-4",
+      "group_name": "轻量查询重写＋缩至15条（本课题）",
+      "recall_at_10": 86.1,
+      "rank_acc": 76.8,
+      "latency_ms": 62,
+      "remark_tag": "当前较优",
+      "is_ours": true,
+      "project_id": "proj-a",
+      "experiment_id": "exp-e02-v21"
+    },
+    {
+      "id": "m-b1",
+      "group_name": "3D U-Net (5-shot)",
+      "recall_at_10": 71.4,
+      "rank_acc": 68,
+      "latency_ms": 120,
+      "remark_tag": "基线",
+      "is_ours": false,
+      "project_id": "proj-b",
+      "experiment_id": "exp-m01-v04"
+    },
+    {
+      "id": "m-b2",
+      "group_name": "MedSAM 提示分割",
+      "recall_at_10": 78.2,
+      "rank_acc": 74.5,
+      "latency_ms": 95,
+      "remark_tag": "预测试",
+      "is_ours": true,
+      "project_id": "proj-b",
+      "experiment_id": "exp-m01-v04"
+    }
+  ],
+  "stage_reports": [
+    {
+      "id": "rep-a1",
+      "project_id": "proj-a",
+      "title": "低资源检索增强问答阶段研究报告草稿",
+      "background_md": "针对多阶段检索中交叉编码重排序延迟较高 [[paper:pA:4|论文A p.4]]，以及轻量蒸馏模型在复合查询上召回下降的问题 [[paper:pB:6|论文B p.6]]，本课题在单卡 RTX 4090 条件下研究查询重写与窄窗口重排协同方法。",
+      "results_md": "在 50 万段中文评测集 v1.2 上采用单条独立测试 [[exp:exp-e01-v10:v1.0|实验 E01 v1.0]]。预研方案将单次响应耗时从 385ms 降至 62ms，前 10 召回率达到 86.1% [[exp:exp-e02-v21:v2.1|实验 E02 v2.1]]。",
+      "next_plan_md": "在 E03 中分别测试查询重写与缩减候选数各自的效果，并补充统计显著性检验。",
+      "review_status": "draft",
+      "bound_paper_ids_json": "[\"pA\", \"pB\"]",
+      "bound_exp_versions_json": "[\"E01 v1.0\", \"E02 v2.1\"]"
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "r1",
+      "project_id": "proj-a",
+      "rec_type": "frontier",
+      "title": "基于列表蒸馏的低耗时重排序新方法",
+      "source_venue": "arXiv",
+      "pub_date": "2026-10",
+      "reason": "关联任务 E02：提供 15 条候选单次重排思路，可进一步缩短响应时间。",
+      "target_task": "E02",
+      "adopted": false
+    },
+    {
+      "id": "r2",
+      "project_id": "proj-a",
+      "rec_type": "similar",
+      "title": "按问题复杂度动态调整检索候选数量研究",
+      "source_venue": "SIGIR",
+      "pub_date": "2026-08",
+      "reason": "关联多篇对比：与本课题缩减候选数思路相近，建议纳入对比表明确差异。",
+      "target_task": "E02",
+      "adopted": false
+    },
+    {
+      "id": "r3",
+      "project_id": "proj-a",
+      "rec_type": "skill",
+      "title": "检索实验统计显著性检验与耗时对比绘图脚本",
+      "source_venue": "方法工具库",
+      "pub_date": "2026-09",
+      "reason": "关联任务 E03：用于检验对照实验提升是否具有统计显著性。",
+      "target_task": "E03",
+      "adopted": false
+    },
+    {
+      "id": "rm1",
+      "project_id": "proj-b",
+      "rec_type": "frontier",
+      "title": "BiomedParse: 生物医学图像统一分割模型",
+      "source_venue": "Nature Methods",
+      "pub_date": "2025-11",
+      "reason": "可作为课题 B 跨模态对比基线。",
+      "target_task": "M01",
+      "adopted": false
+    }
+  ],
+  "mentor_feedbacks": [
+    {
+      "id": "fb1",
+      "project_id": "proj-a",
+      "target_ref": "实验 E02 v2.1",
+      "category": "实验设计",
+      "content": "已看 E02 v2.1 数据，召回率 86.1% 且耗时压到 62ms 趋势不错。下一步在 E03 中请把“仅查询重写”和“仅缩减候选数”拆成两组单变量对照，下周组会重点看两项各自的贡献。",
+      "status": "unread",
+      "created_at": "11-27 16:20",
+      "mentor_id": "mentor-zhu"
+    },
+    {
+      "id": "fb2",
+      "project_id": "proj-a",
+      "target_ref": "选题确认 · 候选 01",
+      "category": "方向确认",
+      "content": "同意围绕候选问题一开展开题准备。医院私有病历语料审批周期长，暂不纳入论文主线。",
+      "status": "confirmed",
+      "created_at": "11-20 11:05",
+      "confirmed_at": "11-20 14:30",
+      "mentor_id": "mentor-zhu"
+    }
+  ]
+}

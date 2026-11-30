@@ -1,0 +1,59 @@
+package model
+
+type PlanningConfig struct {
+	ID               string  `gorm:"column:id;primaryKey" json:"id"`
+	ProjectID        string  `gorm:"column:project_id" json:"project_id"`
+	MentorMode       string  `gorm:"column:mentor_mode" json:"mentor_mode"`
+	ProposalDeadline *string `gorm:"column:proposal_deadline" json:"proposal_deadline"`
+	MidtermDeadline  *string `gorm:"column:midterm_deadline" json:"midterm_deadline"`
+	ThesisDeadline   *string `gorm:"column:thesis_deadline" json:"thesis_deadline"`
+	DegreeReq        string  `gorm:"column:degree_req" json:"degree_req"`
+	GPUSpec          string  `gorm:"column:gpu_spec" json:"gpu_spec"`
+	WeeklyHours      *int    `gorm:"column:weekly_hours" json:"weekly_hours"`
+	DatasetsJSON     string  `gorm:"column:datasets_json" json:"datasets_json"`
+	CareerGoal       string  `gorm:"column:career_goal" json:"career_goal"`
+	SkillFocus       string  `gorm:"column:skill_focus" json:"skill_focus"`
+}
+
+func (PlanningConfig) TableName() string { return "planning_configs" }
+
+type CandidateTopic struct {
+	ID               string   `gorm:"column:id;primaryKey" json:"id"`
+	ProjectID        string   `gorm:"column:project_id" json:"project_id"`
+	Code             string   `gorm:"column:code" json:"code"`
+	Title            string   `gorm:"column:title" json:"title"`
+	SourceTag        string   `gorm:"column:source_tag" json:"source_tag"`
+	Reason           string   `gorm:"column:reason" json:"reason"`
+	GateStatus       string   `gorm:"column:gate_status" json:"gate_status"`
+	ScoreMeaning     *float64 `gorm:"column:score_meaning" json:"score_meaning"`
+	ScoreInnovation  *float64 `gorm:"column:score_innovation" json:"score_innovation"`
+	ScoreFeasibility *float64 `gorm:"column:score_feasibility" json:"score_feasibility"`
+	IsSelected       bool     `gorm:"column:is_selected" json:"is_selected"`
+}
+
+func (CandidateTopic) TableName() string { return "candidate_topics" }
+
+type PlanStage struct {
+	ID           string `gorm:"column:id;primaryKey" json:"id"`
+	ProjectID    string `gorm:"column:project_id" json:"project_id"`
+	TaskCode     string `gorm:"column:task_code" json:"task_code"`
+	Title        string `gorm:"column:title" json:"title"`
+	WeekRange    string `gorm:"column:week_range" json:"week_range"`
+	Deliverable  string `gorm:"column:deliverable" json:"deliverable"`
+	Status       string `gorm:"column:status" json:"status"`
+	ProgressNote string `gorm:"column:progress_note" json:"progress_note"`
+	PlanVersion  string `gorm:"column:plan_version" json:"plan_version"`
+}
+
+func (PlanStage) TableName() string { return "plan_stages" }
+
+type PlanVersion struct {
+	ID            string `gorm:"column:id;primaryKey" json:"id"`
+	ProjectID     string `gorm:"column:project_id" json:"project_id"`
+	VersionTag    string `gorm:"column:version_tag" json:"version_tag"`
+	ChangeSummary string `gorm:"column:change_summary" json:"change_summary"`
+	SnapshotJSON  string `gorm:"column:snapshot_json" json:"snapshot_json"`
+	CreatedAt     string `gorm:"column:created_at" json:"created_at"`
+}
+
+func (PlanVersion) TableName() string { return "plan_versions" }

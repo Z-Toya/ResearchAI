@@ -1,0 +1,439 @@
+import { http } from 'msw';
+import { recomputeProjectStats } from '@/mocks/state';
+import { API_ERROR_CODES } from '@/types/api';
+import type { AnnotationItem, NoteItem, PaperItem, SearchHitItem } from '@/types/domain';
+import { fail, isMentorRequest, ok, resolveProjectOrError } from './common';
+
+export const literatureAndNotesHandlers = [
+  http.get('/api/v1/projects/:id/papers', ({ request, params }) => {
+    if (isMentorRequest(request)) {
+      return fail(403, API_ERROR_CODES.PRIVATE_CONTENT_FORBIDDEN, '导师端不可查看学生文献原件与台账');
+    }
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    return ok(resolved.project.papers.filter((p) => p.parse_status !== 'deleted'));
+  }),
+
+  http.post('/api/v1/projects/:id/papers', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const project = resolved.project;
+
+    const formData = await request.formData();
+    const file = formData.get('file');
+    const titleInput = (formData.get('title') as string | null)?.trim();
+    const fileName = file instanceof File ? file.name : (formData.get('filename') as string | null) || 'paper.pdf';
+    const normKey = fileName.toLowerCase();
+
+    const existingId = project.paper_hashes[normKey];
+    if (existingId) {
+      const existing = project.papers.find((p) => p.id === existingId && p.parse_status !== 'deleted');
+      if (existing) {
+        return fail(409, API_ERROR_CODES.DUPLICATE_PAPER, '该文献已在本课题中', {
+          paper_id: existing.id,
+          parse_status: existing.parse_status,
+        });
+      }
+    }
+
+    const newId = `p-${Date.now().toString(36)}`;
+    const letter = String.fromCharCode(65 + project.papers.length);
+    const title = titleInput || fileName.replace(/\.pdf$/i, '') || `新导入论文 ${letter}`;
+    const shouldFail = normKey.includes('scan') || normKey.includes('fail');
+
+    const newPaper: PaperItem = {
+      id: newId,
+      code: `论文${letter}`,
+      title,
+      authors: '上传解析文献',
+      year: '2026',
+      venue: 'PDF 原件',
+      category: '待分类',
+      parse_status: 'pending',
+      page_count: null,
+      has_file: false,
+      dataset_info: '解析完成后提取',
+      compute_info: '解析完成后提取',
+      focus: '解析完成后提取',
+      limitation: '解析完成后提取',
+      index_version: 1,
+    };
+
+    project.papers.unshift(newPaper);
+    project.paper_hashes[normKey] = newId;
+    recomputeProjectStats(project);
+
+    // Simulate async parse lifecycle: pending -> processing -> ready/failed
+    setTimeout(() => {
+      const target = project.papers.find((p) => p.id === newId);
+      if (target && target.parse_status === 'pending') {
+        target.parse_status = 'processing';
+      }
+    }, 350);
+
+    setTimeout(() => {
+      const target = project.papers.find((p) => p.id === newId);
+      if (!target || target.parse_status === 'deleted' || target.parse_status === 'deleting') return;
+      if (shouldFail) {
+        target.parse_status = 'failed';
+        target.last_error = '扫描件无可提取文本，请启用 OCR 或更换可复制文本 PDF';
+      } else {
+        target.parse_status = 'ready';
+        target.page_count = 8;
+        target.dataset_info = '自建评测子集（已提取）';
+        target.compute_info = '单卡 RTX 4090';
+        target.focus = `${title} 核心方法与实验评测`;
+        target.limitation = '需结合本课题参数进一步消融验证';
+        project.paper_pages[newId] = [
+          {
+            page_no: 1,
+            heading: '1. 引言与问题定义',
+            content: `${title} 提出面向低资源条件下的高效检索与推理优化策略，重点考察准确率与单次延迟的权衡。`,
+          },
+          {
+            page_no: 2,
+            heading: '2. 实验设置',
+            content: '实验在单卡 RTX 4090 环境下运行，所有延迟数据均按单条请求独立测量。',
+          },
+        ];
+        project.paper_keypoints[newId] = [
+          { key: 'focus', label: '研究问题', value: target.focus, page_no: 1, verified: true },
+          { key: 'condition', label: '实验条件', value: target.compute_info, page_no: 2, verified: true },
+          { key: 'temperature', label: '超参温度', value: '原文未提及，需自行调参验证。', page_no: null, verified: true, is_not_mentioned: true },
+        ];
+      }
+    }, 1100);
+
+    return ok({ paper_id: newId, parse_status: 'pending', paper: newPaper }, 202);
+  }),
+
+  http.get('/api/v1/projects/:id/papers/:pid', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const paper = resolved.project.papers.find((p) => p.id === params.pid);
+    if (!paper) return fail(404, API_ERROR_CODES.NOT_FOUND, '文献不存在');
+    return ok(paper);
+  }),
+
+  http.get('/api/v1/projects/:id/papers/:pid/pages', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const pid = params.pid as string;
+    const paper = resolved.project.papers.find((p) => p.id === pid);
+    if (!paper || paper.parse_status === 'deleted') {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '来源已移除');
+    }
+    const pages = resolved.project.paper_pages[pid] ?? [
+      {
+        page_no: 1,
+        heading: '1. 论文摘要',
+        content: `${paper.title} · ${paper.focus}。`,
+      },
+    ];
+    return ok({
+      paper_id: paper.id,
+      paper_code: paper.code,
+      title: paper.title,
+      authors: paper.authors,
+      venue: paper.venue,
+      year: paper.year,
+      page_count: paper.page_count ?? pages.length,
+      pages,
+    });
+  }),
+
+  http.post('/api/v1/projects/:id/papers/:pid/reparse', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const pid = params.pid as string;
+    const paper = resolved.project.papers.find((p) => p.id === pid);
+    if (!paper) return fail(404, API_ERROR_CODES.NOT_FOUND, '文献不存在');
+    paper.parse_status = 'processing';
+    paper.last_error = undefined;
+    paper.index_version = (paper.index_version ?? 1) + 1;
+    setTimeout(() => {
+      paper.parse_status = 'ready';
+      paper.page_count = paper.page_count ?? 8;
+    }, 900);
+    return ok(paper);
+  }),
+
+  http.delete('/api/v1/projects/:id/papers/:pid', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const pid = params.pid as string;
+    const paper = resolved.project.papers.find((p) => p.id === pid);
+    if (!paper) return fail(404, API_ERROR_CODES.NOT_FOUND, '文献不存在');
+    paper.parse_status = 'deleting';
+
+    // Mark historical citations as source_removed
+    for (const msgs of Object.values(resolved.project.qa_messages)) {
+      for (const msg of msgs) {
+        for (const cit of msg.citations) {
+          if (cit.kind === 'paper' && cit.target_id === pid) {
+            cit.source_removed = true;
+          }
+        }
+      }
+    }
+
+    setTimeout(() => {
+      paper.parse_status = 'deleted';
+      recomputeProjectStats(resolved.project);
+    }, 450);
+
+    return ok({ status: 'deleting' }, 202);
+  }),
+
+  http.get('/api/v1/projects/:id/papers/:pid/keypoints', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const pid = params.pid as string;
+    const paper = resolved.project.papers.find((p) => p.id === pid);
+    if (!paper || paper.parse_status === 'deleted') {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '文献不存在或已移除');
+    }
+    const items = resolved.project.paper_keypoints[pid] ?? [
+      { key: 'focus', label: '研究问题', value: paper.focus, page_no: 1, verified: true },
+      { key: 'condition', label: '实验条件', value: `${paper.dataset_info} · ${paper.compute_info}`, page_no: 2, verified: true },
+      { key: 'limitation', label: '局限性', value: paper.limitation, page_no: 4, verified: true },
+      { key: 'temperature', label: '负采样温度参数', value: '原文未提及，需在复现实验中自行验证。', page_no: null, verified: true, is_not_mentioned: true },
+    ];
+    return ok({ paper_id: pid, items });
+  }),
+
+  http.post('/api/v1/projects/:id/papers/compare', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const body = (await request.json().catch(() => ({}))) as { paper_ids?: string[] };
+    const project = resolved.project;
+    const activePapers = project.papers.filter((p) => p.parse_status !== 'deleted');
+    const selected =
+      body.paper_ids && body.paper_ids.length > 0
+        ? activePapers.filter((p) => body.paper_ids?.includes(p.id))
+        : activePapers.slice(0, 2);
+
+    if (selected.length < 2) {
+      return ok(project.compare_default);
+    }
+
+    return ok({
+      papers: selected.map((p) => ({
+        paper_id: p.id,
+        paper_code: p.code,
+        title: p.title,
+        venue: p.venue,
+        year: p.year,
+      })),
+      rows: [
+        {
+          dimension: '研究重点',
+          cells: selected.map((p) => ({
+            paper_id: p.id,
+            text: p.focus,
+            page_no: 2,
+            verified: true,
+          })),
+          insight: '对齐研究目标与约束差异，定位可改进切入点。',
+        },
+        {
+          dimension: '数据集与条件',
+          cells: selected.map((p) => ({
+            paper_id: p.id,
+            text: p.dataset_info,
+            page_no: 4,
+            verified: true,
+          })),
+          insight: '样本规模与评测划分存在差异，需在统一子集复现对比。',
+        },
+        {
+          dimension: '算力与局限',
+          cells: selected.map((p) => ({
+            paper_id: p.id,
+            text: `${p.compute_info} · ${p.limitation}`,
+            page_no: 6,
+            verified: true,
+          })),
+          insight: '结合本课题硬件条件筛选可执行基线。',
+        },
+      ],
+      suggested_topic: project.compare_default.suggested_topic,
+    });
+  }),
+
+  http.get('/api/v1/projects/:id/search', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const project = resolved.project;
+    const url = new URL(request.url);
+    const query = (url.searchParams.get('q') || '').trim().toLowerCase();
+    const layers = (url.searchParams.get('layers') || 'paper,annotation,note').split(',');
+
+    const hits: SearchHitItem[] = [];
+    if (layers.includes('paper')) {
+      for (const p of project.papers.filter((x) => x.parse_status === 'ready')) {
+        const pages = project.paper_pages[p.id] ?? [];
+        for (const pg of pages) {
+          if (!query || pg.content.toLowerCase().includes(query) || p.title.toLowerCase().includes(query) || query.includes('检索')) {
+            hits.push({
+              id: `hit-${p.id}-${pg.page_no}`,
+              layer: 'paper',
+              target_id: p.id,
+              label: `${p.code} p.${pg.page_no}`,
+              page_no: pg.page_no,
+              highlight_id: pg.highlights?.[0]?.id,
+              excerpt: pg.content.slice(0, 72) + (pg.content.length > 72 ? '…' : ''),
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    if (layers.includes('annotation')) {
+      for (const a of project.annotations) {
+        if (!query || a.comment.toLowerCase().includes(query) || a.quote.toLowerCase().includes(query) || query.includes('检索')) {
+          hits.push({
+            id: `hit-ann-${a.id}`,
+            layer: 'annotation',
+            target_id: a.paper_id,
+            label: `${a.paper_code} p.${a.page_no}`,
+            page_no: a.page_no,
+            excerpt: a.comment,
+          });
+        }
+      }
+    }
+
+    if (layers.includes('note')) {
+      for (const n of project.notes) {
+        if (!query || n.title.toLowerCase().includes(query) || n.observation.toLowerCase().includes(query) || query.includes('检索')) {
+          hits.push({
+            id: `hit-note-${n.id}`,
+            layer: 'note',
+            target_id: n.id,
+            label: n.title,
+            excerpt: n.observation.slice(0, 72),
+          });
+        }
+      }
+    }
+
+    return ok({ query: url.searchParams.get('q') || '', hits: hits.slice(0, 8) });
+  }),
+
+  http.get('/api/v1/projects/:id/annotations', ({ request, params }) => {
+    if (isMentorRequest(request)) {
+      return fail(403, API_ERROR_CODES.PRIVATE_CONTENT_FORBIDDEN, '该内容为学生私有，不可查看');
+    }
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const url = new URL(request.url);
+    const paperId = url.searchParams.get('paper_id');
+    const items = paperId
+      ? resolved.project.annotations.filter((a) => a.paper_id === paperId)
+      : resolved.project.annotations;
+    return ok(items);
+  }),
+
+  http.post('/api/v1/projects/:id/annotations', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const body = (await request.json()) as {
+      paper_id: string;
+      page_no: number;
+      quote: string;
+      comment: string;
+      task_ref: string;
+    };
+    const paper = resolved.project.papers.find((p) => p.id === body.paper_id);
+    if (!paper) return fail(404, API_ERROR_CODES.NOT_FOUND, '文献不存在');
+
+    const ann: AnnotationItem = {
+      id: `a-${Date.now().toString(36)}`,
+      project_id: resolved.project.overview.id,
+      paper_id: paper.id,
+      paper_code: paper.code,
+      page_no: body.page_no || 1,
+      quote: body.quote || '原文摘录',
+      comment: body.comment,
+      task_ref: body.task_ref || 'E02',
+      created_at: '刚刚',
+    };
+    resolved.project.annotations.unshift(ann);
+    recomputeProjectStats(resolved.project);
+    return ok(ann, 201);
+  }),
+
+  http.patch('/api/v1/projects/:id/annotations/:aid', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const body = (await request.json()) as { comment?: string; task_ref?: string };
+    const ann = resolved.project.annotations.find((a) => a.id === params.aid);
+    if (!ann) return fail(404, API_ERROR_CODES.NOT_FOUND, '批注不存在');
+    if (body.comment !== undefined) ann.comment = body.comment;
+    if (body.task_ref !== undefined) ann.task_ref = body.task_ref;
+    return ok(ann);
+  }),
+
+  http.delete('/api/v1/projects/:id/annotations/:aid', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    resolved.project.annotations = resolved.project.annotations.filter((a) => a.id !== params.aid);
+    recomputeProjectStats(resolved.project);
+    return ok(null, 204);
+  }),
+
+  http.get('/api/v1/projects/:id/notes', ({ request, params }) => {
+    if (isMentorRequest(request)) {
+      return fail(403, API_ERROR_CODES.PRIVATE_CONTENT_FORBIDDEN, '该内容为学生私有，不可查看');
+    }
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    return ok(resolved.project.notes);
+  }),
+
+  http.post('/api/v1/projects/:id/notes', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const body = (await request.json()) as Omit<NoteItem, 'id' | 'project_id' | 'is_private' | 'updated_at'>;
+    const note: NoteItem = {
+      id: `n-${Date.now().toString(36)}`,
+      project_id: resolved.project.overview.id,
+      note_type: body.note_type || 'experiment',
+      title: body.title || '新建实验记录',
+      task_ref: body.task_ref || 'E03',
+      paper_refs: body.paper_refs || [],
+      goal: body.goal || '',
+      setup: body.setup || '',
+      observation: body.observation || '',
+      next_step: body.next_step || '',
+      is_private: true,
+      updated_at: '刚刚',
+    };
+    resolved.project.notes.unshift(note);
+    recomputeProjectStats(resolved.project);
+    return ok(note, 201);
+  }),
+
+  http.get('/api/v1/projects/:id/notes/:nid', ({ request, params }) => {
+    if (isMentorRequest(request)) {
+      return fail(403, API_ERROR_CODES.PRIVATE_CONTENT_FORBIDDEN, '该内容为学生私有，不可查看');
+    }
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const note = resolved.project.notes.find((n) => n.id === params.nid);
+    if (!note) return fail(404, API_ERROR_CODES.NOT_FOUND, '笔记不存在');
+    return ok(note);
+  }),
+
+  http.put('/api/v1/projects/:id/notes/:nid', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const note = resolved.project.notes.find((n) => n.id === params.nid);
+    if (!note) return fail(404, API_ERROR_CODES.NOT_FOUND, '笔记不存在');
+    const body = (await request.json()) as Partial<NoteItem>;
+    Object.assign(note, body, { updated_at: '刚刚' });
+    return ok(note);
+  }),
+];

@@ -1,0 +1,44 @@
+app_profile: local                # local | demo | production，由 APP_PROFILE 覆盖
+seed_demo: false                   # 仅 demo 配置显式开启
+
+server:
+  port: 8080
+  mode: debug                     # debug | release
+  serve_frontend_dist: "../frontend/dist"
+  upload_dir: "./data/uploads"
+
+database:
+  driver: sqlite                  # sqlite | postgres
+  sqlite_path: "./data/research_ai.db"
+  postgres_dsn: ""                # 生产环境通过环境变量覆盖
+
+rag_service:
+  base_url: "http://127.0.0.1:8001"
+  timeout_seconds: 30
+  service_token: ""               # 从 RAG_SERVICE_TOKEN 注入，Go 与 Python 共用
+
+auth:
+  jwt_secret: ""                  # 从 JWT_SECRET 注入
+  demo_quick_switch: false        # 仅 demo 配置显式开启
+
+llm_router:
+  mode: mock                      # mock | live，生产显式使用 live
+  primary_timeout_seconds: 25     # 主通道首个正文片段的最长等待时间
+  backup_timeout_seconds: 30      # 备用通道首个正文片段的最长等待时间
+  stream_idle_timeout_seconds: 30 # 正文分片之间的最大空闲时间
+  request_timeout_seconds: 120    # 含检索、两次尝试和来源核验的整轮预算
+  price_version: "demo-example"   # 实际调用记录所用费率版本
+  cache_ttl_hours: 72
+  tiers:
+    light:
+      primary:  { provider: "openai_compat", base_url: "${LLM_LIGHT_URL}", api_key: "${LLM_LIGHT_KEY}", model: "qwen-turbo", input_price_per_1m: 0.3, output_price_per_1m: 0.6 }
+      backup:   { provider: "openai_compat", base_url: "${LLM_LIGHT_BAK_URL}", api_key: "${LLM_LIGHT_BAK_KEY}", model: "deepseek-chat", input_price_per_1m: 1.0, output_price_per_1m: 2.0 }
+    long_context:
+      primary:  { provider: "openai_compat", base_url: "${LLM_LONG_URL}", api_key: "${LLM_LONG_KEY}", model: "qwen-long", input_price_per_1m: 0.5, output_price_per_1m: 2.0 }
+      backup:   { provider: "openai_compat", base_url: "${LLM_LONG_BAK_URL}", api_key: "${LLM_LONG_BAK_KEY}", model: "deepseek-chat", input_price_per_1m: 1.0, output_price_per_1m: 2.0 }
+    reasoning:
+      primary:  { provider: "openai_compat", base_url: "${LLM_REASON_URL}", api_key: "${LLM_REASON_KEY}", model: "deepseek-reasoner", input_price_per_1m: 4.0, output_price_per_1m: 16.0 }
+      backup:   { provider: "openai_compat", base_url: "${LLM_REASON_BAK_URL}", api_key: "${LLM_REASON_BAK_KEY}", model: "qwen-max", input_price_per_1m: 4.0, output_price_per_1m: 12.0 }
+    code:
+      primary:  { provider: "openai_compat", base_url: "${LLM_CODE_URL}", api_key: "${LLM_CODE_KEY}", model: "qwen-coder-plus", input_price_per_1m: 1.5, output_price_per_1m: 4.5 }
+      backup:   { provider: "openai_compat", base_url: "${LLM_CODE_BAK_URL}", api_key: "${LLM_CODE_BAK_KEY}", model: "deepseek-chat", input_price_per_1m: 1.0, output_price_per_1m: 2.0 }

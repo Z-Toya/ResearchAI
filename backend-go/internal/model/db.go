@@ -1,0 +1,120 @@
+package model
+
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+	"researchai/migrations"
+)
+
+const Version = 1
+
+func ID() string  { return strings.ToLower(rand.Text()) }
+func Now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+func Open(driver, path, dsn string) (*gorm.DB, error) {
+	var dialect gorm.Dialector
+	switch driver {
+	case "sqlite":
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return nil, err
+		}
+		u := url.URL{Scheme: "file", Path: path}
+		query := u.Query()
+		for _, p := range []string{"foreign_keys(1)", "busy_timeout(10000)", "journal_mode(WAL)"} {
+			query.Add("_pragma", p)
+		}
+		u.RawQuery = query.Encode()
+		dialect = sqlite.Open(u.String())
+	case "postgres":
+		dialect = postgres.Open(dsn)
+	default:
+		return nil, fmt.Errorf("unsupported DB_DRIVER %q", driver)
+	}
+	db, err := gorm.Open(dialect, &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		return nil, err
+	}
+	pool, err := db.DB()
+	if err != nil {
+		return nil, err
+	}
+	if driver == "sqlite" {
+		pool.SetMaxOpenConns(1)
+	} else {
+		pool.SetMaxOpenConns(12)
+	}
+	return db, nil
+}
+func Migrate(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(60193702)").Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)").Error; err != nil {
+			return err
+		}
+		var version int
+		if err := tx.Raw("SELECT COALESCE(MAX(version),0) FROM schema_migrations").Scan(&version).Error; err != nil {
+			return err
+		}
+		if version == Version {
+			return nil
+		}
+		if version != 0 {
+			return errors.New("unsupported schema version")
+		}
+		for _, s := range strings.Split(migrations.Initial, ";") {
+			if strings.TrimSpace(s) != "" {
+				if err := tx.Exec(s).Error; err != nil {
+					return fmt.Errorf("migration: %w", err)
+				}
+			}
+		}
+		return tx.Exec("INSERT INTO schema_migrations(version) VALUES (?)", Version).Error
+	})
+}
+func Ready(db *gorm.DB) bool {
+	var v int
+	return db.Raw("SELECT COALESCE(MAX(version),0) FROM schema_migrations").Scan(&v).Error == nil && v == Version
+}
+func ScopeByProject(id string) func(*gorm.DB) *gorm.DB {
+	return func(db *gorm.DB) *gorm.DB { return db.Where("project_id = ?", id) }
+}
+
+// BusinessModels returns the migrated entities in parent-before-child order.
+func BusinessModels() []interface{ TableName() string } {
+	return []interface{ TableName() string }{
+		User{},
+		Project{},
+		Paper{},
+		PaperPage{},
+		Annotation{},
+		Note{},
+		PlanningConfig{},
+		CandidateTopic{},
+		PlanStage{},
+		PlanVersion{},
+		Experiment{},
+		ExperimentMetric{},
+		StageReport{},
+		Recommendation{},
+		QASession{},
+		QAMessage{},
+		MentorFeedback{},
+		ChapterCache{},
+		ModelCallLog{},
+	}
+}

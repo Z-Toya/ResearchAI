@@ -1,0 +1,64 @@
+name: researchai-ztoya
+x-go: &go
+  image: researchai-ztoya-go:m0
+  build:
+    context: .
+    dockerfile: backend-go/Dockerfile
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  env_file: .env
+  environment:
+    CONFIG_PATH: /app/config.yaml
+    BIND_ADDR: 0.0.0.0
+    PORT: 8080
+    SQLITE_PATH: /data/db/${DB_NAME:-research_ai.db}
+    UPLOAD_DIR: /data/uploads
+    RAG_BASE_URL: http://rag-python:8001
+    FRONTEND_DIST: /app/frontend
+  volumes:
+    - ${DATA_ROOT:?run make init-local}/db:/data/db
+    - ${DATA_ROOT}/uploads:/data/uploads
+    - ./frontend/dist:/app/frontend:ro
+services:
+  migrate:
+    <<: *go
+    entrypoint: ["/app/migrate"]
+    restart: "no"
+  go-server:
+    <<: *go
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      rag-python:
+        condition: service_started
+    ports:
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:8080"
+  rag-python:
+    image: researchai-ztoya-rag:m0
+    build: ./rag-python
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    restart: unless-stopped
+    environment:
+      RAG_SERVICE_TOKEN: ${RAG_SERVICE_TOKEN:?initialize credentials}
+      INDEX_DIR: /data/indexes
+      EMBEDDING_DIR: /data/indexes/models
+      UPLOAD_DIR: /data/uploads
+      HOME: /tmp
+    volumes:
+      - ${DATA_ROOT}/uploads:/data/uploads:ro
+      - ${DATA_ROOT}/indexes:/data/indexes
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health',timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 45s
+      retries: 3
+  postgres:
+    image: postgres:16.10-bookworm
+    profiles: [postgres]
+    environment:
+      POSTGRES_DB: researchai
+      POSTGRES_USER: researchai
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - ${DATA_ROOT}/postgres:/var/lib/postgresql/data

@@ -1,0 +1,33 @@
+:root {
+  --bg: #f4f6f9;
+  --surface: #ffffff;
+  --surface-subtle: #f8fafc;
+  --surface-hover: #f1f5f9;
+  --ink: #182638;
+  --ink-secondary: #4b5c70;
+  --muted: #7a8b9e;
+  --line: #e2e8f0;
+  --line-strong: #cbd5e1;
+
+  --navy: #163252;
+  --navy-dark: #0f243c;       /* 学生端侧栏 */
+  --sidebar-mentor: #19243b;  /* 导师端侧栏 */
+  --sidebar-router: #141d2e;  /* 模型调度侧栏 */
+
+  --primary-navy: #1e4b85;    /* 主按钮、选中态、文献引用 */
+  --primary-soft: #edf3fc;
+  --teal: #0f766e;            /* 实验引用、采纳、模型调度 */
+  --teal-soft: #eaf6f4;
+  --crimson: #b83b37;         /* 导师操作、进度滞后 */
+  --crimson-soft: #fdf1f0;
+  --amber: #b46914;           /* 待核实、指标待调优、批注页码 */
+  --amber-soft: #fef6ea;
+  --green: #16794b;           /* 已完成、条件满足、核验通过 */
+  --green-soft: #eaf7f0;
+
+  --radius-lg: 12px;
+  --radius-md: 9px;
+  --radius-sm: 6px;
+  --shadow-sm: 0 1px 3px rgba(15, 36, 60, 0.04), 0 1px 2px rgba(15, 36, 60, 0.03);
+  --shadow-lg: 0 18px 42px rgba(15, 36, 60, 0.14);
+}

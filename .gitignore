@@ -1,0 +1,13 @@
+.DS_Store
+.env
+.runtime/
+**/__pycache__/
+**/.pytest_cache/
+**/.venv/
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+backend-go/server
+backend-go/vendor/
+rag-python/wheels/

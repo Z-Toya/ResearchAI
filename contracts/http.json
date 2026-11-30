@@ -1,0 +1,6 @@
+{
+  "success":{"code":0,"message":"ok","trace_id":"sample","data":[]},
+  "scope_conflict":{"code":40301,"message":"课题标识不一致","trace_id":"sample","data":null},
+  "stub":{"code":50101,"message":"此业务接口将在后续联调阶段实现","trace_id":"sample","data":null},
+  "access":{"project":"path ID and optional X-Project-ID must match, then check authenticated project membership","original":"student owner only","mentor":"assigned mentor, shared versions only","router":"regular accounts see authorized projects, global aggregation requires admin"}
+}

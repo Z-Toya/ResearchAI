@@ -1,0 +1,63 @@
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useProjectId } from '@/hooks/useProjectId';
+
+export function PlanningLayout() {
+  const projectId = useProjectId();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const tab = location.pathname.includes('/planning/conditions')
+    ? 'conditions'
+    : location.pathname.includes('/planning/stages')
+      ? 'stages'
+      : 'candidates';
+
+  return (
+    <div>
+      <div className="mb-[18px]">
+        <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">科研规划</h1>
+        <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
+          结合导师要求、实验资源与毕业去向评估候选问题，生成阶段计划草案
+        </p>
+      </div>
+
+      <div className="mb-4 inline-flex gap-[3px] rounded-[8px] bg-[#eaeff5] p-[3px]">
+        <button
+          type="button"
+          onClick={() => navigate(`/student/${projectId}/planning/conditions`)}
+          className={`rounded-[6px] px-3.5 py-1.5 text-[12.5px] font-semibold ${
+            tab === 'conditions'
+              ? 'bg-white text-[var(--primary-navy)] shadow-[var(--shadow-sm)]'
+              : 'text-[var(--ink-secondary)]'
+          }`}
+        >
+          选题条件
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate(`/student/${projectId}/planning/candidates`)}
+          className={`rounded-[6px] px-3.5 py-1.5 text-[12.5px] font-semibold ${
+            tab === 'candidates'
+              ? 'bg-white text-[var(--primary-navy)] shadow-[var(--shadow-sm)]'
+              : 'text-[var(--ink-secondary)]'
+          }`}
+        >
+          候选比选
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate(`/student/${projectId}/planning/stages`)}
+          className={`rounded-[6px] px-3.5 py-1.5 text-[12.5px] font-semibold ${
+            tab === 'stages'
+              ? 'bg-white text-[var(--primary-navy)] shadow-[var(--shadow-sm)]'
+              : 'text-[var(--ink-secondary)]'
+          }`}
+        >
+          阶段计划
+        </button>
+      </div>
+
+      <Outlet />
+    </div>
+  );
+}

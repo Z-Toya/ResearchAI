@@ -1,0 +1,287 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/login",
+    "access": "public"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/auth/demo-switch",
+    "access": "public"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/me",
+    "access": "user"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/overview",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/planning/config",
+    "access": "student"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/v1/projects/:id/planning/config",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/planning/candidates",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/planning/candidates",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/planning/candidates/:cid/select",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/planning/stages/generate",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/planning/stages/confirm",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/schedule",
+    "access": "member"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/v1/projects/:id/schedule",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/schedule/versions",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/mentor/overview",
+    "access": "mentor"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/mentor/experiments",
+    "access": "mentor"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/mentor/reports",
+    "access": "mentor"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/feedbacks",
+    "access": "member"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/feedbacks",
+    "access": "mentor"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/feedbacks/:fid/confirm",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/papers",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/papers",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/papers/:pid",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/papers/:pid/file",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/papers/:pid/pages",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/papers/:pid/reparse",
+    "access": "student"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/projects/:id/papers/:pid",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/search",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/papers/:pid/keypoints",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/papers/compare",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/annotations",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/annotations",
+    "access": "student"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/v1/projects/:id/annotations/:aid",
+    "access": "student"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/projects/:id/annotations/:aid",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/notes",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/notes",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/notes/:nid",
+    "access": "student"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/v1/projects/:id/notes/:nid",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/experiments",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/experiments",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/experiments/:eid",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/experiments/:eid/sync",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/reports",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/reports",
+    "access": "student"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/v1/projects/:id/reports/:rid",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/reports/generate",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/reports/:rid/submit",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/qa/stream",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/qa/sessions",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/qa/sessions/:sid/messages",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/qa/messages/:mid/convert",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/recommendations",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/recommendations/:rid/adopt",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/router/simulate",
+    "access": "aggregate"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/router/metrics",
+    "access": "aggregate"
+  }
+]

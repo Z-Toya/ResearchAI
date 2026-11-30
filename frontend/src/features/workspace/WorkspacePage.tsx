@@ -1,0 +1,341 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { EmptyState } from '@/components/common/EmptyState';
+import { ErrorState } from '@/components/common/ErrorState';
+import { StageStepper } from '@/components/common/StageStepper';
+import { StatCard } from '@/components/common/StatCard';
+import { StatusTag } from '@/components/common/StatusTag';
+import { useProjectId } from '@/hooks/useProjectId';
+import { confirmFeedback } from '@/services/api/mentor';
+import { getProjectOverview, listProjects } from '@/services/api/projects';
+import { classifyApiError } from '@/services/errorHandler';
+import { qk } from '@/services/queryKeys';
+import { useUiStore } from '@/stores/useUiStore';
+
+export function WorkspacePage() {
+  const projectId = useProjectId();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const pushToast = useUiStore((s) => s.pushToast);
+
+  const {
+    data: overview,
+    isLoading,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: qk.projectOverview(projectId),
+    queryFn: () => getProjectOverview(projectId),
+  });
+
+  const { data: projects = [] } = useQuery({
+    queryKey: qk.projects(),
+    queryFn: listProjects,
+  });
+
+  useEffect(() => {
+    if (!error) return;
+    const action = classifyApiError(error);
+    if (action.kind === 'toast' && action.redirectTo) {
+      pushToast(action.message, action.tone);
+      navigate(action.redirectTo, { replace: true });
+    }
+  }, [error, navigate, pushToast]);
+
+  const confirmMut = useMutation({
+    mutationFn: (feedbackId: string) => confirmFeedback(projectId, feedbackId, true),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.schedule(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.feedbacks(projectId) });
+      pushToast('已确认指导意见并更新至 E03 计划', 'success');
+    },
+    onError: (err) => {
+      const action = classifyApiError(err);
+      pushToast(action.kind === 'error_state' ? action.message : '确认操作失败', 'error');
+    },
+  });
+
+  if (isLoading) {
+    return <div className="py-10 text-[13px] text-[var(--muted)]">正在加载课题工作台…</div>;
+  }
+
+  if (error || !overview) {
+    const action = classifyApiError(error);
+    return (
+      <ErrorState
+        message={action.kind === 'error_state' ? action.message : '无法加载课题概览'}
+        traceId={action.kind === 'error_state' ? action.traceId : undefined}
+        onRetry={() => void refetch()}
+      />
+    );
+  }
+
+  const activeTask = overview.recent_tasks.find((t) => t.status === 'in_progress');
+
+  return (
+    <div>
+      <div className="mb-[18px] flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">
+            {overview.name}
+          </h1>
+          <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
+            {overview.field} · 指导教师：{overview.mentor_name} · 实验环境：{overview.gpu_spec}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigate(`/student/${projectId}/planning/candidates`)}
+            className="rounded-[7px] border border-[var(--line-strong)] bg-white px-[13px] py-[6.5px] text-[12.5px] font-medium hover:bg-[var(--surface-hover)]"
+          >
+            选题与规划
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate(`/student/${projectId}/qa`)}
+            className="rounded-[7px] bg-[var(--primary-navy)] px-[13px] py-[6.5px] text-[12.5px] font-medium text-white hover:bg-[#163a69]"
+          >
+            进入科研问答
+          </button>
+        </div>
+      </div>
+
+      <div className="mb-4 grid grid-cols-4 gap-3.5">
+        <StatCard
+          label="本课题文献"
+          value={overview.stats.paper_count}
+          unit="篇"
+          sub={`${overview.stats.annotation_count} 条原文页码批注`}
+        />
+        <StatCard
+          label="阶段完成率"
+          value={overview.completion_pct}
+          unit="%"
+          sub={`当前执行：${activeTask?.task_code || '—'}`}
+        />
+        <StatCard
+          label="实验档案"
+          value={overview.stats.experiment_count}
+          unit="组"
+          sub="参数与数据集版本已记录"
+        />
+        <StatCard
+          label="导师意见"
+          value={overview.feedbacks.length}
+          unit="条"
+          sub={
+            overview.stats.unread_feedback_count > 0
+              ? `含 ${overview.stats.unread_feedback_count} 条新指导待确认`
+              : '已全部查看'
+          }
+        />
+      </div>
+
+      <div className="mb-4 rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusTag tone="blue">当前研究问题</StatusTag>
+            <strong className="text-[14.5px] text-[var(--navy-dark)]">
+              {overview.research_question}
+            </strong>
+          </div>
+          <StatusTag>目标方向：{overview.career_goal}</StatusTag>
+        </div>
+        <StageStepper currentStageIdx={overview.current_stage_idx} />
+      </div>
+
+      <div className="grid grid-cols-[minmax(0,1.65fr)_minmax(300px,1fr)] items-start gap-4">
+        <div className="flex flex-col gap-3.5">
+          <div className="rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-[14.5px] font-bold text-[var(--navy-dark)]">近期任务与验证结果</h2>
+              <button
+                type="button"
+                onClick={() => navigate(`/student/${projectId}/experiments/archives`)}
+                className="rounded-[6px] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[var(--primary-soft)]"
+              >
+                全部实验档案
+              </button>
+            </div>
+            {overview.recent_tasks.length === 0 ? (
+              <EmptyState title="暂无任务记录" description="前往科研规划生成阶段任务计划。" />
+            ) : (
+              <div className="overflow-x-auto rounded-[9px] border border-[var(--line)]">
+                <table className="w-full border-collapse text-left text-[12.5px]">
+                  <thead>
+                    <tr className="border-b border-[var(--line)] bg-[#f7f9fc] text-[11.5px] font-semibold text-[var(--muted)]">
+                      <th className="px-3.5 py-2.5">任务</th>
+                      <th className="px-3.5 py-2.5 whitespace-nowrap">周期</th>
+                      <th className="px-3.5 py-2.5">状态</th>
+                      <th className="px-3.5 py-2.5">实验结论 / 产出</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {overview.recent_tasks.map((t) => (
+                      <tr key={t.id} className="border-b border-[#eef2f6] last:border-b-0 hover:bg-[#fafcfe]">
+                        <td className="px-3.5 py-2.5">
+                          <strong className="text-[var(--navy-dark)]">
+                            {t.task_code} · {t.title}
+                          </strong>
+                        </td>
+                        <td className="px-3.5 py-2.5 whitespace-nowrap">{t.week_range}</td>
+                        <td className="px-3.5 py-2.5">
+                          <StatusTag
+                            tone={
+                              t.status === 'done'
+                                ? 'green'
+                                : t.status === 'in_progress'
+                                  ? 'blue'
+                                  : t.status === 'refining'
+                                    ? 'amber'
+                                    : 'neutral'
+                            }
+                          >
+                            {t.status === 'done'
+                              ? '已完成'
+                              : t.status === 'in_progress'
+                                ? '进行中'
+                                : t.status === 'refining'
+                                  ? '细化中'
+                                  : '待开展'}
+                          </StatusTag>
+                        </td>
+                        <td className="px-3.5 py-2.5">
+                          <div>{t.verdict}</div>
+                          <div className="text-[11.5px] text-[var(--muted)]">{t.deliverable}</div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="text-[14.5px] font-bold text-[var(--navy-dark)]">我的课题列表</h2>
+              <span className="text-[12px] text-[var(--muted)]">
+                各课题文献、笔记、实验与问答上下文相互独立
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-3.5">
+              {projects.map((pr) => {
+                const isCurrent = pr.id === projectId;
+                return (
+                  <div
+                    key={pr.id}
+                    className={`rounded-[12px] border px-4 py-3.5 ${
+                      isCurrent
+                        ? 'border-[#93b4dc] bg-[#f8fbff]'
+                        : 'border-[var(--line)] bg-[var(--surface-subtle)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <StatusTag tone={isCurrent ? 'blue' : 'neutral'}>{pr.code}</StatusTag>
+                      <span className="tabular-nums text-[12px] text-[var(--muted)]">
+                        进度 {pr.completion_pct}%
+                      </span>
+                    </div>
+                    <div className="mt-1.5 font-bold text-[var(--navy-dark)]">{pr.name}</div>
+                    <div className="mt-0.5 text-[11.5px] text-[var(--muted)]">
+                      {pr.paper_count} 篇文献 · {pr.experiment_count} 组实验
+                    </div>
+                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[#e6ecf2]">
+                      <span
+                        className="block h-full rounded-full bg-[var(--primary-navy)]"
+                        style={{ width: `${pr.completion_pct}%` }}
+                      />
+                    </div>
+                    <div className="mt-3 flex items-center justify-between">
+                      <span className="text-[11.5px] text-[var(--muted)]">{pr.field}</span>
+                      {isCurrent ? (
+                        <StatusTag tone="green">当前课题</StatusTag>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            pushToast(`已切换课题空间：${pr.code}`);
+                            navigate(`/student/${pr.id}/workspace`);
+                          }}
+                          className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px] font-medium hover:bg-[var(--surface-hover)]"
+                        >
+                          切换课题
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-[14.5px] font-bold text-[var(--navy-dark)]">导师指导意见</h2>
+            <button
+              type="button"
+              onClick={() => navigate('/mentor/overview')}
+              className="rounded-[6px] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[var(--primary-soft)]"
+            >
+              导师端视图
+            </button>
+          </div>
+
+          {overview.feedbacks.length === 0 ? (
+            <EmptyState
+              title="暂无指导记录"
+              description="当前课题尚未收到导师批注与指导意见，数据与其它课题完全隔离。"
+            />
+          ) : (
+            <div className="space-y-2.5">
+              {overview.feedbacks.map((fb) => {
+                const unread = fb.status === 'unread';
+                return (
+                  <div
+                    key={fb.id}
+                    className={`rounded-[8px] border p-3 ${
+                      unread
+                        ? 'border-[#f1c8c6] bg-[#fff9f8]'
+                        : 'border-[var(--line)] bg-[var(--surface-subtle)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <StatusTag tone={unread ? 'red' : 'blue'}>
+                        {fb.category} · {fb.target_ref}
+                      </StatusTag>
+                      <span className="text-[11px] text-[var(--muted)]">{fb.created_at}</span>
+                    </div>
+                    <p className="mt-2 text-[12.5px] leading-relaxed text-[var(--ink)]">
+                      {fb.content}
+                    </p>
+                    {unread ? (
+                      <div className="mt-2.5">
+                        <button
+                          type="button"
+                          disabled={confirmMut.isPending}
+                          onClick={() => confirmMut.mutate(fb.id)}
+                          className="rounded-[6px] border border-[#c9dbf3] bg-[var(--primary-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#dce8f8]"
+                        >
+                          {confirmMut.isPending ? '同步中…' : '确认并同步至 E03 计划'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="mt-2 text-[11px] text-[var(--green)]">
+                        已确认 {fb.confirmed_at ? `· ${fb.confirmed_at}` : ''}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
