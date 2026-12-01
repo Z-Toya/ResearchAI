@@ -19,7 +19,8 @@ ifneq ($(wildcard .runtime/tools/docker/cli-plugins/docker-compose$(EXE)),)
 export DOCKER_CONFIG := $(ROOT)/.runtime/tools/docker
 endif
 export CGO_ENABLED := 0
-.PHONY: init-local migrate seed dev-go dev-rag test compose-config up check-contracts check-docs ci ci-full
+.PHONY: init-local migrate seed dev-go dev-rag test compose-config up check-contracts check-docs ci ci-full accept
+BASE_URL ?= http://127.0.0.1:8080
 init-local:
 	"$(PYTHON)" scripts/init_local.py $(INIT_ARGS)
 migrate:
@@ -48,11 +49,11 @@ up: compose-config
 
 # 契约样例校验：routes / http / sse / rag 四份契约的结构与自洽性
 check-contracts:
-	python3 scripts/check_contracts.py
+	"$(PYTHON)" scripts/check_contracts.py
 
 # 接口文档脱敏检查：禁止真实 IP、JWT、API Key 与宿主机路径
 check-docs:
-	python3 scripts/check_docs_sanitize.py
+	"$(PYTHON)" scripts/check_docs_sanitize.py
 
 # 本地门禁：与 CI 的 contracts/docs/backend/rag/compose 五个 job 对齐
 ci: check-contracts check-docs test compose-config
@@ -60,3 +61,7 @@ ci: check-contracts check-docs test compose-config
 # 含前端：提交涉及 frontend/ 的 PR 前跑一遍
 ci-full: ci
 	cd frontend && npm ci && npm run typecheck && npm run lint && npm run test && npm run build
+
+# A01–A08 验收清单：默认打本地实例；打演示实例用 make accept BASE_URL=http://<host>:8080
+accept:
+	$(LOCAL_ENV) "$(PYTHON)" tests/e2e/acceptance.py --base-url $(BASE_URL)

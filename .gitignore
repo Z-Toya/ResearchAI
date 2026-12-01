@@ -11,3 +11,6 @@ frontend/playwright-report/
 backend-go/server
 backend-go/vendor/
 rag-python/wheels/
+
+# 验收报告与测试产物
+reports/
