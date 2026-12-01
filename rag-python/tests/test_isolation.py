@@ -21,7 +21,7 @@ test_embedding.__test__ = False
 
 def test_contracts():
     p = Path(__file__).resolve().parents[2] / "contracts/rag.json"
-    data = json.loads(p.read_text())
+    data = json.loads(p.read_text(encoding="utf-8"))
     for field, cls in [("parse_request", ParsePDF), ("parse_response", Parsed),
                        ("search_request", Search), ("search_response", Results)]:
         cls.model_validate(data[field])
@@ -53,6 +53,8 @@ def test_two_projects_versions_and_restart(tmp_path):
     with TestClient(app()) as client:
         assert client.get("/health").status_code == 200
         a = put(client, "proj-a", "alpha evidence", 1)
+        legacy = {**a, "file_path": r"proj-a\shared.pdf"}
+        assert client.post("/internal/parse_pdf", json=legacy, headers=AUTH).status_code == 200
         put(client, "proj-b", "bravo evidence", 1)
         put(client, "proj-a", "updated evidence", 2)
         assert search(client,"proj-a",1) == ["alpha evidence"]

@@ -147,12 +147,19 @@ func (a *API) original(c *gin.Context) {
 		missing(c)
 		return
 	}
-	rel := filepath.Join(project, paper+".pdf")
-	if !filepath.IsLocal(rel) || rel != row.FilePath {
+	storedPath := project + "/" + paper + ".pdf"
+	rel, err := filepath.Localize(storedPath)
+	if err != nil || strings.ReplaceAll(row.FilePath, "\\", "/") != storedPath {
 		missing(c)
 		return
 	}
-	path := filepath.Join(a.Cfg.Server.Upload, rel)
+	// macOS temporary directories and configured upload roots can themselves be symlinks.
+	root, err := filepath.EvalSymlinks(a.Cfg.Server.Upload)
+	if err != nil {
+		missing(c)
+		return
+	}
+	path := filepath.Join(root, rel)
 	resolved, e := filepath.EvalSymlinks(path)
 	if e != nil || resolved != path {
 		missing(c)

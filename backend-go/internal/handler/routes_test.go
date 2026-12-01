@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"researchai/internal/config"
 	"researchai/internal/model"
@@ -45,12 +46,18 @@ func TestM0(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	pool, e := db.DB()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer pool.Close()
 	if e = model.Migrate(db); e != nil {
 		t.Fatal(e)
 	}
 	if e = model.Seed(db, "demo"); e != nil {
 		t.Fatal(e)
 	}
+	cfg.Server.Upload = t.TempDir()
 	api := New(db, cfg)
 	srv := api.Routes()
 	call := func(method, path, body, token, scope string) *httptest.ResponseRecorder {
@@ -76,6 +83,37 @@ func TestM0(t *testing.T) {
 		return envelope.Data.Token
 	}
 	s, m := token("student_lin"), token("mentor_zhu")
+	t.Run("original PDF paths", func(t *testing.T) {
+		projectDir := filepath.Join(cfg.Server.Upload, "proj-a")
+		if err := os.Mkdir(projectDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		const content = "%PDF-1.4\n"
+		if err := os.WriteFile(filepath.Join(projectDir, "pA.pdf"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, stored := range []string{"proj-a/pA.pdf", `proj-a\pA.pdf`} {
+			if err := db.Exec("UPDATE papers SET file_path=? WHERE project_id='proj-a' AND id='pA'", stored).Error; err != nil {
+				t.Fatal(err)
+			}
+			r := call("GET", "/projects/proj-a/papers/pA/file", "", s, "")
+			if r.Code != 200 || r.Body.String() != content {
+				t.Fatalf("%q: %d %s", stored, r.Code, r.Body)
+			}
+		}
+		t.Run("linked upload root", func(t *testing.T) {
+			alias := filepath.Join(t.TempDir(), "uploads")
+			if err := os.Symlink(cfg.Server.Upload, alias); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			api.Cfg.Server.Upload = alias
+			defer func() { api.Cfg.Server.Upload = cfg.Server.Upload }()
+			r := call("GET", "/projects/proj-a/papers/pA/file", "", s, "")
+			if r.Code != 200 || r.Body.String() != content {
+				t.Fatalf("linked upload root: %d %s", r.Code, r.Body)
+			}
+		})
+	})
 	for _, c := range []struct {
 		path, tok, scope string
 		status           int
