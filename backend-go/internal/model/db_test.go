@@ -1,11 +1,46 @@
 package model
 
 import (
-	"gorm.io/gorm"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"gorm.io/gorm"
 )
+
+func TestSQLiteFilePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	path := filepath.Join("研究 data #1%", "m0.db")
+	db, err := Open("sqlite", path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var foreignKeys, busyTimeout int
+	var journalMode string
+	for _, pragma := range []struct {
+		query string
+		value any
+	}{
+		{"PRAGMA foreign_keys", &foreignKeys},
+		{"PRAGMA busy_timeout", &busyTimeout},
+		{"PRAGMA journal_mode", &journalMode},
+	} {
+		if err := pool.QueryRow(pragma.query).Scan(pragma.value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if foreignKeys != 1 || busyTimeout != 10000 || journalMode != "wal" {
+		t.Fatalf("foreign_keys=%d busy_timeout=%d journal_mode=%s", foreignKeys, busyTimeout, journalMode)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestSchemaAndSeed(t *testing.T) {
 	engines := []string{"sqlite"}
@@ -18,6 +53,11 @@ func TestSchemaAndSeed(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			pool, e := db.DB()
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer pool.Close()
 			for i := 0; i < 2; i++ {
 				if e = Migrate(db); e != nil {
 					t.Fatal(e)
