@@ -2,6 +2,7 @@ import argparse
 import os
 from pathlib import Path
 import secrets
+import sys
 import tempfile
 
 parser = argparse.ArgumentParser()
@@ -40,4 +41,5 @@ except FileExistsError:
     pass
 finally:
     Path(tmp.name).unlink(missing_ok=True)
+sys.stdout.reconfigure(errors="backslashreplace")
 print(f"Initialized {args.profile} at {data}")
