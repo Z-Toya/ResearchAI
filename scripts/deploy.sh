@@ -14,6 +14,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HTTP_PORT=${HTTP_PORT:-8080}
+PYTHON=${PYTHON:-python3}
 HEALTH_URL=${HEALTH_URL:-http://127.0.0.1:$HTTP_PORT/health}
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-180}
 GO_IMAGE=${GO_IMAGE:-researchai-ztoya-go:m0}
@@ -128,6 +129,12 @@ fi
 # ---------- 前端 ----------
 if [ "$DO_FRONTEND" = "1" ]; then
 	command -v npm >/dev/null 2>&1 || die "找不到 npm"
+	# 就绪表随每次部署刷新，前端据此把未实现的模块标成"演示数据"而不是"后端开发中"。
+	if [ -f "$ROOT/scripts/readiness.py" ] && command -v "$PYTHON" >/dev/null 2>&1; then
+		info "生成接口就绪表…"
+		"$PYTHON" "$ROOT/scripts/readiness.py" --json "$ROOT/frontend/public/readiness.json" >/dev/null ||
+			warn "就绪表生成失败，前端将缺少降级标记"
+	fi
 	info "构建前端（real 模式）…"
 	cd "$ROOT/frontend"
 	[ -d node_modules ] || npm ci --no-audit --no-fund

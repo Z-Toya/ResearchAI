@@ -17,3 +17,7 @@ reports/
 
 # 备份归档含 .env 快照与真实数据，绝不入库
 backups/
+
+# 接口就绪表由 scripts/readiness.py 生成，不入库
+frontend/public/readiness.json
+docs/ops/readiness.md

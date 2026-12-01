@@ -19,7 +19,7 @@ ifneq ($(wildcard .runtime/tools/docker/cli-plugins/docker-compose$(EXE)),)
 export DOCKER_CONFIG := $(ROOT)/.runtime/tools/docker
 endif
 export CGO_ENABLED := 0
-.PHONY: init-local migrate seed dev-go dev-rag test compose-config up check-contracts check-docs ci ci-full accept backup restore deploy drill
+.PHONY: init-local migrate seed dev-go dev-rag test compose-config up check-contracts check-docs ci ci-full accept backup restore deploy drill readiness
 BASE_URL ?= http://127.0.0.1:8080
 init-local:
 	"$(PYTHON)" scripts/init_local.py $(INIT_ARGS)
@@ -82,3 +82,7 @@ deploy:
 # 断网演练：停检索服务，验证课题浏览可用、问答接口明确失败
 drill:
 	bash scripts/offline_drill.sh $(DRILL_ARGS)
+
+# 接口就绪表：站会报数用；--json 产物供前端把未实现模块标成"演示数据"
+readiness:
+	"$(PYTHON)" scripts/readiness.py $(READINESS_ARGS)
