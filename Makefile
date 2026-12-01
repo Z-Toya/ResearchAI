@@ -1,29 +1,46 @@
-SHELL := /bin/sh
 ROOT := $(CURDIR)
+ifeq ($(OS),Windows_NT)
+EXE := .exe
+VENV_PYTHON := Scripts/python.exe
+SYSTEM_PYTHON := python
+TOOL_ROOT := .
+LOCAL_ENV = "$(PYTHON)" scripts/windows_env.py
+else
 -include .env
+VENV_PYTHON := bin/python
+SYSTEM_PYTHON := python3
+TOOL_ROOT := $(ROOT)
+GOPATH ?= $(ROOT)/.runtime/gopath
+endif
 export
-GO ?= $(if $(wildcard $(ROOT)/.runtime/tools/go/bin/go),$(ROOT)/.runtime/tools/go/bin/go,go)
-PYTHON ?= $(if $(wildcard $(ROOT)/.runtime/venv/bin/python),$(ROOT)/.runtime/venv/bin/python,python3)
-ifneq ($(wildcard $(ROOT)/.runtime/tools/docker/cli-plugins/docker-compose),)
+GO ?= $(if $(wildcard .runtime/tools/go/bin/go$(EXE)),$(TOOL_ROOT)/.runtime/tools/go/bin/go$(EXE),go)
+PYTHON ?= $(if $(wildcard .runtime/venv/$(VENV_PYTHON)),$(TOOL_ROOT)/.runtime/venv/$(VENV_PYTHON),$(SYSTEM_PYTHON))
+ifneq ($(wildcard .runtime/tools/docker/cli-plugins/docker-compose$(EXE)),)
 export DOCKER_CONFIG := $(ROOT)/.runtime/tools/docker
 endif
-GOPATH ?= $(ROOT)/.runtime/gopath
-export GOPATH
 export CGO_ENABLED := 0
 .PHONY: init-local migrate seed dev-go dev-rag test compose-config up
 init-local:
-	python3 scripts/init_local.py $(INIT_ARGS)
+	"$(PYTHON)" scripts/init_local.py $(INIT_ARGS)
 migrate:
-	cd backend-go && $(GO) run -mod=readonly ./cmd/migrate
+	$(LOCAL_ENV) "$(GO)" -C backend-go run -mod=readonly ./cmd/migrate
 seed:
-	cd backend-go && $(GO) run -mod=readonly ./cmd/migrate -seed
+	$(LOCAL_ENV) "$(GO)" -C backend-go run -mod=readonly ./cmd/migrate -seed
+ifneq ($(OS),Windows_NT)
+dev-go: export BIND_ADDR = $(HTTP_BIND)
+dev-go: export PORT = $(HTTP_PORT)
+endif
 dev-go: migrate
-	cd backend-go && BIND_ADDR=$(HTTP_BIND) PORT=$(HTTP_PORT) $(GO) run -mod=readonly ./cmd/server
+	$(LOCAL_ENV) "$(GO)" -C backend-go run -mod=readonly ./cmd/server
 dev-rag:
-	cd rag-python && $(PYTHON) -m uvicorn app.main:app --host 127.0.0.1 --port $(RAG_PORT)
+ifeq ($(OS),Windows_NT)
+	$(LOCAL_ENV) "$(PYTHON)" -m uvicorn app.main:app --app-dir rag-python --host 127.0.0.1
+else
+	cd rag-python && "$(PYTHON)" -m uvicorn app.main:app --host 127.0.0.1 --port $(RAG_PORT)
+endif
 test:
-	cd backend-go && $(GO) test -mod=readonly ./...
-	$(PYTHON) -m pytest -q rag-python/tests
+	$(LOCAL_ENV) "$(GO)" -C backend-go test -mod=readonly ./...
+	$(LOCAL_ENV) "$(PYTHON)" -m pytest -q rag-python/tests
 compose-config:
 	docker compose config -q
 up: compose-config

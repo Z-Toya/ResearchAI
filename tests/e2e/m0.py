@@ -1,6 +1,6 @@
 """Run the M0 services against a temporary database, PDF originals and indexes."""
 import argparse
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 import json
 import os
 from pathlib import Path
@@ -89,7 +89,7 @@ def verify(server, migrate, embedding_dir):
             parsed=internal.post("/internal/parse_pdf",json=req).raise_for_status().json()
             assert parsed["chunk_count"]==1 and parsed["index_version"]==1
             # The M0 fixture publishes the authorized ready version. The upload worker is an M1 deliverable.
-            with sqlite3.connect(sql) as db:
+            with closing(sqlite3.connect(sql)) as db, db:
                 db.execute("PRAGMA foreign_keys=ON")
                 db.execute("INSERT INTO papers(id,project_id,code,title,file_path,page_count,index_version,parse_status) VALUES(?,?,?,?,?,1,1,'ready')",
                            (paper,project,paper,phrase,relative))
@@ -114,7 +114,7 @@ def verify(server, migrate, embedding_dir):
         second=ask("two",{})
         assert any(k=="trace" and v.get("cache_hit") for k,v in second)
         assert last(ask("empty",{"paper_ids":[]}),"citations")["citations"]==[]
-        with sqlite3.connect(sql) as db:
+        with closing(sqlite3.connect(sql)) as db, db:
             db.execute("UPDATE papers SET parse_status='deleting' WHERE id='sample-proj-a'")
         assert last(ask("deleted",{}),"citations")["citations"]==[]
         assert internal.delete("/internal/papers/proj-a/sample-proj-a").status_code==204
@@ -127,8 +127,9 @@ def verify(server, migrate, embedding_dir):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("--server",type=Path,default=ROOT/".runtime/server")
-    p.add_argument("--migrate",type=Path,default=ROOT/".runtime/migrate")
+    suffix = ".exe" if os.name == "nt" else ""
+    p.add_argument("--server",type=Path,default=ROOT/".runtime"/("server"+suffix))
+    p.add_argument("--migrate",type=Path,default=ROOT/".runtime"/("migrate"+suffix))
     p.add_argument("--embedding-dir",type=Path,required=True)
     a=p.parse_args()
     verify(a.server.resolve(),a.migrate.resolve(),a.embedding_dir.resolve())

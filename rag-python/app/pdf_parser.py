@@ -8,7 +8,7 @@ from .schemas import Page, ParsePDF
 def read_pages(root: Path, request: ParsePDF) -> list[Page]:
     relative = Path(request.project_id, request.paper_id + ".pdf")
     path = (root / relative).resolve()
-    if Path(request.file_path) != relative or path != root.resolve() / relative:
+    if request.file_path.replace("\\", "/") != relative.as_posix() or path != root.resolve() / relative:
         raise ValueError("file_path must identify this project's original PDF")
     if path.stat().st_size > 32 * 1024 * 1024:
         raise ValueError("PDF exceeds 32 MiB")

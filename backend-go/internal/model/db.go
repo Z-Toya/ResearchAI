@@ -26,10 +26,19 @@ func Open(driver, path, dsn string) (*gorm.DB, error) {
 	var dialect gorm.Dialector
 	switch driver {
 	case "sqlite":
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
 			return nil, err
 		}
-		u := url.URL{Scheme: "file", Path: path}
+		if err := os.MkdirAll(filepath.Dir(absolute), 0700); err != nil {
+			return nil, err
+		}
+		uriPath := filepath.ToSlash(absolute)
+		if !strings.HasPrefix(uriPath, "/") {
+			// SQLite file URIs represent drive-letter paths as /C:/dir/file.
+			uriPath = "/" + uriPath
+		}
+		u := url.URL{Scheme: "file", Path: uriPath}
 		query := u.Query()
 		for _, p := range []string{"foreign_keys(1)", "busy_timeout(10000)", "journal_mode(WAL)"} {
 			query.Add("_pragma", p)
