@@ -1,10 +1,17 @@
-SHELL := /bin/sh
 ROOT := $(CURDIR)
 -include .env
 export
-GO ?= $(if $(wildcard $(ROOT)/.runtime/tools/go/bin/go),$(ROOT)/.runtime/tools/go/bin/go,go)
-PYTHON ?= $(if $(wildcard $(ROOT)/.runtime/venv/bin/python),$(ROOT)/.runtime/venv/bin/python,python3)
-ifneq ($(wildcard $(ROOT)/.runtime/tools/docker/cli-plugins/docker-compose),)
+ifeq ($(OS),Windows_NT)
+EXE := .exe
+VENV_PYTHON := Scripts/python.exe
+SYSTEM_PYTHON := python
+else
+VENV_PYTHON := bin/python
+SYSTEM_PYTHON := python3
+endif
+GO ?= $(if $(wildcard .runtime/tools/go/bin/go$(EXE)),$(ROOT)/.runtime/tools/go/bin/go$(EXE),go)
+PYTHON ?= $(if $(wildcard .runtime/venv/$(VENV_PYTHON)),$(ROOT)/.runtime/venv/$(VENV_PYTHON),$(SYSTEM_PYTHON))
+ifneq ($(wildcard .runtime/tools/docker/cli-plugins/docker-compose$(EXE)),)
 export DOCKER_CONFIG := $(ROOT)/.runtime/tools/docker
 endif
 GOPATH ?= $(ROOT)/.runtime/gopath
@@ -12,18 +19,20 @@ export GOPATH
 export CGO_ENABLED := 0
 .PHONY: init-local migrate seed dev-go dev-rag test compose-config up
 init-local:
-	python3 scripts/init_local.py $(INIT_ARGS)
+	"$(PYTHON)" scripts/init_local.py $(INIT_ARGS)
 migrate:
-	cd backend-go && $(GO) run -mod=readonly ./cmd/migrate
+	"$(GO)" -C backend-go run -mod=readonly ./cmd/migrate
 seed:
-	cd backend-go && $(GO) run -mod=readonly ./cmd/migrate -seed
+	"$(GO)" -C backend-go run -mod=readonly ./cmd/migrate -seed
+dev-go: export BIND_ADDR = $(HTTP_BIND)
+dev-go: export PORT = $(HTTP_PORT)
 dev-go: migrate
-	cd backend-go && BIND_ADDR=$(HTTP_BIND) PORT=$(HTTP_PORT) $(GO) run -mod=readonly ./cmd/server
+	"$(GO)" -C backend-go run -mod=readonly ./cmd/server
 dev-rag:
-	cd rag-python && $(PYTHON) -m uvicorn app.main:app --host 127.0.0.1 --port $(RAG_PORT)
+	cd rag-python && "$(PYTHON)" -m uvicorn app.main:app --host 127.0.0.1 --port $(RAG_PORT)
 test:
-	cd backend-go && $(GO) test -mod=readonly ./...
-	$(PYTHON) -m pytest -q rag-python/tests
+	"$(GO)" -C backend-go test -mod=readonly ./...
+	"$(PYTHON)" -m pytest -q rag-python/tests
 compose-config:
 	docker compose config -q
 up: compose-config
