@@ -45,10 +45,17 @@ func Base(origins string) gin.HandlerFunc {
 		slog.Info("http", "trace", trace, "route", c.FullPath(), "status", c.Writer.Status(), "ms", time.Since(start).Milliseconds())
 	}
 }
+
 func Identity(c *gin.Context) service.User { return c.MustGet("user").(service.User) }
+
+// Authorize 只负责三件事：验签、核对课题标识一致性、把判定交给 AccessPolicy。
+// 角色与资源的规则全部集中在 service/access.go 的矩阵里，这里不再出现针对具体角色的分支，
+// 避免同一条权限规则在多个文件里各写一遍、然后慢慢漂移。
 func Authorize(db *gorm.DB, secret, access string) gin.HandlerFunc {
+	level := service.AccessLevel(access)
+	policy := service.AccessPolicy{DB: db}
 	return func(c *gin.Context) {
-		if access == "public" {
+		if level == service.AccessPublic {
 			c.Next()
 			return
 		}
@@ -60,41 +67,53 @@ func Authorize(db *gorm.DB, secret, access string) gin.HandlerFunc {
 			return
 		}
 		c.Set("user", u)
+
+		// 路径主标识优先：前端附带的课题头必须与路径一致。
 		pid := c.Param("id")
 		if pid != "" {
-			if h := c.GetHeader("X-Project-ID"); h != "" && h != pid {
+			if header := c.GetHeader("X-Project-ID"); header != "" && header != pid {
 				response.Fail(c, 403, 40301, "课题标识不一致")
 				return
 			}
-			member, err := (service.AccessPolicy{DB: db}).Member(pid, u)
-			if err != nil {
-				response.Fail(c, 500, 50001, "课题查询失败")
-				return
-			}
-			if !member {
-				response.Fail(c, 403, 40301, "无权访问此课题")
-				return
-			}
 		}
-		if access == "aggregate" {
+
+		action := service.ActionRead
+		switch c.Request.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			action = service.ActionWrite
+		}
+		decision, err := policy.Decide(pid, level, action, u)
+		if err != nil {
+			response.Fail(c, 500, 50001, "课题查询失败")
+			return
+		}
+		switch decision {
+		case service.DenyScope:
+			response.Fail(c, 403, 40301, "无权访问此课题")
+			return
+		case service.DenyPrivate:
+			response.Fail(c, 403, 40302, "当前身份无权执行此操作")
+			return
+		}
+
+		// 聚合接口的 project_id 范围仍需单独校验：矩阵只能判定"能不能用这类接口"，
+		// 判定不了"这个 query 参数指向的课题是否在授权范围内"。
+		if level == service.AccessAggregate {
 			sub := c.Query("project_id")
-			if hdr := c.GetHeader("X-Project-ID"); hdr != "" {
-				if sub != "" && hdr != sub {
+			if header := c.GetHeader("X-Project-ID"); header != "" {
+				if sub != "" && header != sub {
 					response.Fail(c, 403, 40301, "课题标识不一致")
 					return
 				}
-				sub = hdr
+				sub = header
 			}
 			if sub != "" && u.Role != "admin" {
-				ok, err := (service.AccessPolicy{DB: db}).Member(sub, u)
-				if err != nil || !ok {
+				member, err := policy.Member(sub, u)
+				if err != nil || !member {
 					response.Fail(c, 403, 40301, "课题不在授权范围")
 					return
 				}
 			}
-		} else if access != "user" && access != "member" && u.Role != access {
-			response.Fail(c, 403, 40302, "当前身份无权执行此操作")
-			return
 		}
 		c.Next()
 	}
