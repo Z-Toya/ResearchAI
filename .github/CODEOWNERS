@@ -1,0 +1,17 @@
+# 代码所有权：命中的文件变更会自动请求组长审查。
+# 依据文档 03 §5.1「共享文件」与 AGENTS.md「Git 与提交规范」。
+
+# 共享契约：字段、路由、错误码的单一事实源
+/contracts/                                  @Z-Toya
+
+# 共享模型与迁移
+/backend-go/migrations/                      @Z-Toya
+/backend-go/internal/model/                  @Z-Toya
+
+# 跨成员服务接口：新增或修改需组长审批
+/backend-go/internal/service/interfaces.go   @Z-Toya
+
+# 门禁、编排与部署
+/.github/                                    @Z-Toya
+/Makefile                                    @Z-Toya
+/docker-compose.yml                          @Z-Toya
