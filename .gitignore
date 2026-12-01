@@ -14,3 +14,6 @@ rag-python/wheels/
 
 # 验收报告与测试产物
 reports/
+
+# 备份归档含 .env 快照与真实数据，绝不入库
+backups/

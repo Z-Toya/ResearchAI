@@ -19,7 +19,7 @@ ifneq ($(wildcard .runtime/tools/docker/cli-plugins/docker-compose$(EXE)),)
 export DOCKER_CONFIG := $(ROOT)/.runtime/tools/docker
 endif
 export CGO_ENABLED := 0
-.PHONY: init-local migrate seed dev-go dev-rag test compose-config up check-contracts check-docs ci ci-full accept
+.PHONY: init-local migrate seed dev-go dev-rag test compose-config up check-contracts check-docs ci ci-full accept backup restore deploy drill
 BASE_URL ?= http://127.0.0.1:8080
 init-local:
 	"$(PYTHON)" scripts/init_local.py $(INIT_ARGS)
@@ -65,3 +65,20 @@ ci-full: ci
 # A01–A08 验收清单：默认打本地实例；打演示实例用 make accept BASE_URL=http://<host>:8080
 accept:
 	$(LOCAL_ENV) "$(PYTHON)" tests/e2e/acceptance.py --base-url $(BASE_URL)
+
+# 备份：库 + 原件 + 索引 + .env 快照，带校验和与保留策略（见 docs/ops/backup-restore.md）
+backup:
+	bash scripts/backup.sh $(BACKUP_ARGS)
+
+# 恢复：make restore ARCHIVE=backups/researchai-<时间戳>.tar.gz
+restore:
+	@test -n "$(ARCHIVE)" || (echo "用法：make restore ARCHIVE=backups/researchai-<时间戳>.tar.gz" && exit 1)
+	bash scripts/restore.sh "$(ARCHIVE)" $(RESTORE_ARGS)
+
+# 部署：备份 -> 构建前端 -> 重建容器 -> 健康门禁；失败时 scripts/deploy.sh --rollback
+deploy:
+	bash scripts/deploy.sh $(DEPLOY_ARGS)
+
+# 断网演练：停检索服务，验证课题浏览可用、问答接口明确失败
+drill:
+	bash scripts/offline_drill.sh $(DRILL_ARGS)
