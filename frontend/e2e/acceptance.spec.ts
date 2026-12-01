@@ -17,8 +17,9 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
 
   test('A02/A05: QA citation badge jumps to exact reader page & supports streaming', async ({ page }) => {
     await page.goto('/student/proj-a/qa');
-    await expect(page.getByRole('button', { name: '论文A p.7' })).toBeVisible();
-    await page.getByRole('button', { name: '论文A p.7' }).click();
+    const citation = page.getByRole('button', { name: '论文A p.7', exact: true });
+    await expect(citation).toBeVisible();
+    await citation.click();
     await expect(page).toHaveURL(/\/student\/proj-a\/literature\/reader\/pA\?page=7/);
     await expect(page.getByText('第 7 / 12 页')).toBeVisible();
   });
