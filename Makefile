@@ -19,7 +19,7 @@ ifneq ($(wildcard .runtime/tools/docker/cli-plugins/docker-compose$(EXE)),)
 export DOCKER_CONFIG := $(ROOT)/.runtime/tools/docker
 endif
 export CGO_ENABLED := 0
-.PHONY: init-local migrate seed dev-go dev-rag test compose-config up check-contracts check-docs ci ci-full accept backup restore deploy drill readiness
+.PHONY: init-local migrate seed dev-go dev-rag test compose-config up check-contracts check-docs ci ci-full accept backup restore deploy drill readiness test-ops
 BASE_URL ?= http://127.0.0.1:8080
 init-local:
 	"$(PYTHON)" scripts/init_local.py $(INIT_ARGS)
@@ -86,3 +86,7 @@ drill:
 # 接口就绪表：站会报数用；--json 产物供前端把未实现模块标成"演示数据"
 readiness:
 	"$(PYTHON)" scripts/readiness.py $(READINESS_ARGS)
+
+# 运维脚本回归：备份/恢复/演练/部署的失败路径（不需要 docker）
+test-ops:
+	"$(PYTHON)" tests/ops/test_ops.py

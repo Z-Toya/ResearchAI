@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# 恢复：从 backup.sh 生成的归档还原业务库、PDF 原件与检索索引，并做完整性校验。
+# 恢复：从 backup.sh 生成的归档还原业务库、PDF 原件与检索索引。
 #
 # 用法：
-#   scripts/restore.sh backups/researchai-20261201-210000.tar.gz
-#   scripts/restore.sh <归档> --target /data/ztoya/ResearchAI   # 恢复到指定数据根目录
-#   scripts/restore.sh <归档> --no-safety                        # 跳过恢复前的安全备份
+#   scripts/restore.sh backups/researchai-20261201-210000-1234-99.tar.gz
+#   scripts/restore.sh <归档> --target <数据根目录>     # 恢复到指定数据根目录
+#   scripts/restore.sh <归档> --no-safety               # 跳过恢复前的安全备份（不建议）
+#   scripts/restore.sh <归档> --no-start                # 只还原文件，不拉起服务
+#   scripts/restore.sh <归档> --health-timeout 60       # 健康门禁超时（秒）
 #
-# 恢复前会自动：① 校验归档校验和 ② 停掉 go-server / rag-python
-#              ③ 对现有数据做一次安全备份（除非 --no-safety）
-# 恢复后会自动：① 检查库完整性 ② 打印关键表行数 ③ 启动服务并等待 /health
+# 安全契约（每条都有回归用例，见 tests/ops/test_ops.sh）：
+#   1. 归档校验和不对 → 直接拒绝，不碰目标目录；
+#   2. 归档里的库先在临时目录验完（完整性、projects 表、课题数 > 0），
+#      原件与索引也先解开再验，**全部通过后才替换目标**；
+#   3. 停服失败立即退出，目标库、PDF、索引保持原样；
+#   4. 停止服务后若替换中途失败，用挪走的旧目录回滚；
+#   5. 恢复后健康检查持续失败 → 非零退出，不再打印"恢复完成"。
 #
-# 退出码：0 成功；1 前置检查失败；2 校验或恢复失败。
+# 退出码：0 成功；1 前置检查失败；2 校验/备份失败；3 替换失败（已回滚）；4 健康检查失败。
 
 set -euo pipefail
 
@@ -20,19 +26,23 @@ ARCHIVE=""
 TARGET=""
 SAFETY=1
 START=1
+HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-120}
+HEALTH_URL_OVERRIDE=${HEALTH_URL:-}
 
 die() { printf '[FAIL] %s\n' "$*" >&2; exit "${2:-1}"; }
 info() { printf '[ .. ] %s\n' "$*"; }
 ok() { printf '[ OK ] %s\n' "$*"; }
 warn() { printf '[WARN] %s\n' "$*"; }
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--target) TARGET=${2:?--target 需要目录}; shift ;;
 	--no-safety) SAFETY=0 ;;
 	--no-start) START=0 ;;
+	--health-timeout) HEALTH_TIMEOUT=${2:?需要秒数}; shift ;;
+	--health-url) HEALTH_URL_OVERRIDE=${2:?需要 URL}; shift ;;
 	-h | --help) usage; exit 0 ;;
 	-*) die "未知参数：$1" ;;
 	*) [ -z "$ARCHIVE" ] && ARCHIVE=$1 || die "只能指定一个归档" ;;
@@ -55,111 +65,196 @@ env_of() {
 	printf '%s' "${value:-$fallback}"
 }
 
+# 校验一个 SQLite 业务库：完整性 + projects 表存在 + 课题数 > 0。
+verify_db() {
+	local db=$1
+	"$PYTHON" - "$db" <<'PY'
+import sqlite3, sys
+
+path = sys.argv[1]
+conn = sqlite3.connect(path)
+try:
+    check = conn.execute("PRAGMA integrity_check").fetchone()[0]
+    if check != "ok":
+        raise SystemExit("完整性检查失败: %s" % check)
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "projects" not in tables:
+        raise SystemExit("缺少 projects 表，疑似空库或错误归档")
+    projects = conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+    if projects == 0:
+        raise SystemExit("库中没有任何课题数据")
+    print("integrity_check = ok")
+    for table in ("projects", "papers", "paper_pages", "experiments", "qa_messages"):
+        if table in tables:
+            print("  %-14s %d" % (table, conn.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]))
+finally:
+    conn.close()
+PY
+}
+
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/researchai-restore.XXXXXX")
 cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
 
+# ---------- 1. 解包与归档自校验（此时还没碰目标目录） ----------
 info "解包…"
-# 同样用相对名，避免 Windows 盘符被 GNU tar 解释成远程主机。
 ( cd "$(dirname "$ARCHIVE")" && tar -xzf "$(basename "$ARCHIVE")" -C "$STAGE" )
 
-# 1. 校验和：归档损坏时必须在写入任何目标之前就停下（此时还没碰数据目录）。
 if [ -f "$STAGE/SHA256SUMS" ]; then
-	( cd "$STAGE" && sha256sum -c --quiet SHA256SUMS ) || die "归档校验和不匹配，拒绝恢复" 2
+	( cd "$STAGE" && sha256sum -c --quiet SHA256SUMS ) || die "归档校验和不匹配，拒绝恢复（未改动任何数据）" 2
 	ok "校验和通过"
 else
 	warn "归档里没有 SHA256SUMS，跳过校验"
 fi
 
 DB_BACKUP=$(find "$STAGE/db" -maxdepth 1 -name '*.db' | head -n 1)
-[ -n "$DB_BACKUP" ] || die "归档里没有业务库文件" 2
-ok "归档内业务库：$(basename "$DB_BACKUP")"
+[ -n "$DB_BACKUP" ] || die "归档里没有业务库文件（未改动任何数据）" 2
 
+# ---------- 2. 在临时目录把要恢复的内容全部验一遍 ----------
+info "校验归档内业务库…"
+verify_db "$DB_BACKUP" || die "归档内业务库未通过校验，拒绝恢复（未改动任何数据）" 2
+ok "归档内业务库可恢复"
+
+PAYLOADS=()
+for name in uploads indexes; do
+	if [ -f "$STAGE/$name.tar.gz" ]; then
+		mkdir -p "$STAGE/$name.payload"
+		tar -xzf "$STAGE/$name.tar.gz" -C "$STAGE/$name.payload" ||
+			die "归档内 $name 解包失败，拒绝恢复（未改动任何数据）" 2
+		[ -d "$STAGE/$name.payload/$name" ] ||
+			die "归档内 $name 结构异常，拒绝恢复（未改动任何数据）" 2
+		PAYLOADS+=("$name")
+		ok "归档内 $name 已解包校验（$(find "$STAGE/$name.payload/$name" -type f | wc -l | tr -d ' ') 个文件）"
+	fi
+done
+
+# ---------- 3. 解析目标（放在校验之后：坏归档连目标都不问） ----------
 if [ -n "$TARGET" ]; then
 	DATA_ROOT=$TARGET
 else
-	# 注意：不能先给 DATA_ROOT 赋空值再回读，那会把环境变量本身覆盖成空串。
 	DATA_ROOT=$(env_of DATA_ROOT)
 fi
 [ -n "$DATA_ROOT" ] || die "未指定恢复目标：用 --target，或先 make init-local 生成 .env"
 
 DB_NAME=$(env_of DB_NAME research_ai.db)
 SQLITE_PATH="$DATA_ROOT/db/$DB_NAME"
+BACKUP_DIR=$(env_of BACKUP_DIR "$ROOT/backups")
 
 info "归档        $ARCHIVE"
 info "恢复目标    $DATA_ROOT"
 info "业务库      $SQLITE_PATH"
 
-# 2. 恢复前先给现状留一份，防止"越恢复越糟"。
-if [ "$SAFETY" = "1" ] && [ -f "$SQLITE_PATH" ]; then
-	info "恢复前安全备份现有数据…"
-	"$ROOT/scripts/backup.sh" >/dev/null && ok "安全备份已生成（见 backups/）" ||
+# ---------- 4. 安全备份：明确指向本次要覆盖的目录，不用备份子进程自己猜 ----------
+if [ "$SAFETY" = "1" ] && [ -d "$DATA_ROOT" ]; then
+	info "恢复前安全备份现有数据（目标：$DATA_ROOT）…"
+	if ! DATA_ROOT="$DATA_ROOT" SQLITE_PATH="$SQLITE_PATH" DB_NAME="$DB_NAME" \
+		BACKUP_DIR="$BACKUP_DIR" "$ROOT/scripts/backup.sh" >/dev/null; then
 		die "安全备份失败，已中止。确认可丢弃现状后加 --no-safety 重试" 2
+	fi
+	ok "安全备份已生成（$BACKUP_DIR，含本次将被覆盖的目录）"
 fi
 
-# 3. 停服务再动文件：SQLite 与索引目录都不允许半写状态。
-if [ "$START" = "1" ] && command -v docker >/dev/null 2>&1; then
+# ---------- 5. 停服：失败就退出，一个字节都不动 ----------
+STOPPED=0
+if command -v docker >/dev/null 2>&1; then
 	info "停止 go-server 与 rag-python…"
-	( cd "$ROOT" && docker compose stop go-server rag-python >/dev/null 2>&1 ) || true
+	if ! stop_output=$( cd "$ROOT" && docker compose stop go-server rag-python 2>&1 ); then
+		printf '%s\n' "$stop_output" >&2
+		die "停止服务失败，已中止恢复；目标库、PDF 与索引均未改动" 2
+	fi
+	STOPPED=1
 	ok "服务已停止"
+else
+	warn "找不到 docker：跳过停服。若服务仍在运行，请自行确认没有并发写入"
 fi
 
+# ---------- 6. 替换：先挪走旧数据，失败可回滚 ----------
+ASIDE="$DATA_ROOT/.restore-aside-$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$ASIDE/db"
+
+rollback_data() {
+	warn "正在回滚到恢复前的数据…"
+	for name in uploads indexes; do
+		if [ -e "$ASIDE/$name" ]; then
+			rm -rf "$DATA_ROOT/$name"
+			mv "$ASIDE/$name" "$DATA_ROOT/$name"
+			warn "已恢复 $name"
+		fi
+	done
+	if [ -e "$ASIDE/db/$DB_NAME" ]; then
+		rm -f "$SQLITE_PATH"
+		mkdir -p "$(dirname "$SQLITE_PATH")"
+		mv "$ASIDE/db/$DB_NAME" "$SQLITE_PATH"
+		warn "已恢复业务库"
+	fi
+}
+
+info "替换目标文件…"
+if [ -f "$SQLITE_PATH" ]; then
+	mv "$SQLITE_PATH" "$ASIDE/db/$DB_NAME" || die "无法移走旧业务库，恢复未开始" 3
+fi
 mkdir -p "$DATA_ROOT/db"
-cp "$DB_BACKUP" "$SQLITE_PATH"
+cp "$DB_BACKUP" "$SQLITE_PATH.tmp" && mv "$SQLITE_PATH.tmp" "$SQLITE_PATH" || {
+	rm -f "$SQLITE_PATH.tmp"
+	rollback_data
+	die "写入新业务库失败，已回滚" 3
+}
 ok "业务库已还原"
 
-if [ -f "$STAGE/uploads.tar.gz" ]; then
-	rm -rf "$DATA_ROOT/uploads"
-	tar -xzf "$STAGE/uploads.tar.gz" -C "$DATA_ROOT"
-	ok "PDF 原件已还原（$(find "$DATA_ROOT/uploads" -type f | wc -l | tr -d ' ') 个文件）"
+for name in "${PAYLOADS[@]}"; do
+	if [ -e "$DATA_ROOT/$name" ]; then
+		mv "$DATA_ROOT/$name" "$ASIDE/$name" || {
+			rollback_data
+			die "无法移走旧 $name，已回滚" 3
+		}
+	fi
+	# 用 cd 而不是 tar -C：Windows 盘符路径（D:/…）会被 GNU tar 解释成"远程主机:路径"。
+	( cd "$DATA_ROOT" && tar -xzf "$STAGE/$name.tar.gz" ) || {
+		rollback_data
+		die "解包新 $name 失败，已回滚" 3
+	}
+	ok "$name 已还原"
+done
+
+# 落盘后立刻用真实路径再验一次；这一步失败同样回滚。
+if ! verify_db "$SQLITE_PATH"; then
+	rollback_data
+	die "恢复后的业务库校验未通过，已回滚" 3
 fi
+ok "恢复后业务库校验通过"
 
-if [ -f "$STAGE/indexes.tar.gz" ]; then
-	rm -rf "$DATA_ROOT/indexes"
-	tar -xzf "$STAGE/indexes.tar.gz" -C "$DATA_ROOT"
-	ok "检索索引已还原"
-else
-	warn "归档内无索引：启动后需要重建 Chroma 与 BM25"
-fi
+rm -rf "$ASIDE"
 
-# 4. 还原后立刻验证：完整性 + 关键表行数。空库或表缺失必须判失败，
-#    否则"恢复了但恢复成空库"会被当成成功，现场才发现就晚了。
-info "验证业务库…"
-if ! "$PYTHON" - "$SQLITE_PATH" <<'PY'
-import sqlite3, sys
-
-path = sys.argv[1]
-conn = sqlite3.connect(path)
-check = conn.execute("PRAGMA integrity_check").fetchone()[0]
-if check != "ok":
-    raise SystemExit("完整性检查失败: %s" % check)
-print("integrity_check = ok")
-tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-if "projects" not in tables:
-    raise SystemExit("恢复后的库缺少 projects 表，疑似空库或错误归档")
-for table in ("projects", "papers", "paper_pages", "experiments", "qa_messages"):
-    if table in tables:
-        print("  %-14s %d" % (table, conn.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]))
-projects = conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
-conn.close()
-if projects == 0:
-    raise SystemExit("恢复后的库没有任何课题数据")
-PY
-then
-	die "业务库验证未通过，恢复已中止。原数据仍在安全备份里" 2
-fi
-ok "业务库验证通过"
-
+# ---------- 7. 起服务与健康门禁：不通过就非零退出 ----------
 if [ "$START" = "1" ] && command -v docker >/dev/null 2>&1; then
+	HTTP_PORT=$(env_of HTTP_PORT 8080)
+	HTTP_BIND=$(env_of HTTP_BIND 127.0.0.1)
+	case "$HTTP_BIND" in "" | 0.0.0.0 | "::") PROBE_HOST=127.0.0.1 ;; *) PROBE_HOST=$HTTP_BIND ;; esac
+	HEALTH_URL=${HEALTH_URL_OVERRIDE:-http://$PROBE_HOST:$HTTP_PORT/health}
+
 	info "启动服务…"
-	( cd "$ROOT" && docker compose up -d >/dev/null ) || die "服务启动失败，请查看 docker compose logs" 2
-	for _ in $(seq 1 60); do
-		if curl -fsS "http://127.0.0.1:${HTTP_PORT:-8080}/health" >/dev/null 2>&1; then
-			ok "健康检查通过"
+	( cd "$ROOT" && docker compose up -d >/dev/null ) || die "服务启动失败，请查看 docker compose logs" 4
+
+	info "等待健康检查（最多 ${HEALTH_TIMEOUT}s）：$HEALTH_URL"
+	healthy=0
+	deadline=$((SECONDS + HEALTH_TIMEOUT))
+	while [ $SECONDS -lt $deadline ]; do
+		resp=$(curl -sS --max-time 5 -w '\n%{http_code}' "$HEALTH_URL" 2>/dev/null || true)
+		code=${resp##*$'\n'}
+		body=${resp%$'\n'*}
+		if [ "$code" = "200" ] && printf '%s' "$body" | grep -q '"db":"ok"' && printf '%s' "$body" | grep -q '"rag_service":"ok"'; then
+			healthy=1
 			break
 		fi
-		sleep 2
+		sleep 3
 	done
+	if [ "$healthy" != "1" ]; then
+		printf '[FAIL] 健康检查未通过（最后一次：HTTP %s %s）\n' "${code:-无}" "${body:-无响应}" >&2
+		die "恢复完成但服务未健康，请检查 docker compose logs；数据已恢复，可安全重试" 4
+	fi
+	ok "健康检查通过"
+elif [ "$STOPPED" = "1" ]; then
+	warn "按 --no-start 要求，服务保持停止状态：docker compose start go-server rag-python"
 fi
 
 printf '\n恢复完成。建议立刻抽查一篇文章的引用页码能否回跳（见 docs/ops/backup-restore.md 的演练清单）。\n'

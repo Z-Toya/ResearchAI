@@ -13,13 +13,12 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-HTTP_PORT=${HTTP_PORT:-8080}
 PYTHON=${PYTHON:-python3}
-HEALTH_URL=${HEALTH_URL:-http://127.0.0.1:$HTTP_PORT/health}
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-180}
 GO_IMAGE=${GO_IMAGE:-researchai-ztoya-go:m0}
 RAG_IMAGE=${RAG_IMAGE:-researchai-ztoya-rag:m0}
 STATE="$ROOT/.runtime/deploy-state"
+DIST_PREV="$ROOT/.runtime/dist-prev"
 DO_FRONTEND=1
 DO_BACKUP=1
 FAST=0
@@ -29,6 +28,27 @@ die() { printf '[FAIL] %s\n' "$*" >&2; exit "${2:-1}"; }
 info() { printf '[ .. ] %s\n' "$*"; }
 ok() { printf '[ OK ] %s\n' "$*"; }
 warn() { printf '[WARN] %s\n' "$*"; }
+
+# 读取 .env 里的键；环境变量优先。部署脚本必须按"本次真正生效的配置"判断端口，
+# 否则 .env 里改了 HTTP_PORT 仍然会去探测默认的 8080。
+env_of() {
+	local name=$1 fallback=${2:-} value
+	value=$(printenv "$name" || true)
+	if [ -z "$value" ] && [ -f "$ROOT/.env" ]; then
+		value=$(sed -n "s/^${name}=//p" "$ROOT/.env" | tail -n 1 | tr -d '\r')
+		value=${value%\"}
+		value=${value#\"}
+	fi
+	printf '%s' "${value:-$fallback}"
+}
+
+HTTP_PORT=${HTTP_PORT:-$(env_of HTTP_PORT 8080)}
+HTTP_BIND=${HTTP_BIND:-$(env_of HTTP_BIND 127.0.0.1)}
+case "$HTTP_BIND" in
+"" | 0.0.0.0 | "::") PROBE_HOST=127.0.0.1 ;;
+*) PROBE_HOST=$HTTP_BIND ;;
+esac
+HEALTH_URL=${HEALTH_URL:-http://$PROBE_HOST:$HTTP_PORT/health}
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -75,9 +95,20 @@ if [ "$ROLLBACK" = "1" ]; then
 	if [ -n "$PREV_RAG" ]; then
 		docker tag "$PREV_RAG" "$RAG_IMAGE" || warn "rag 镜像回滚失败，保持当前版本"
 	fi
+	# 前端产物是宿主目录挂载给 Go 托管的，镜像回滚不会带回页面；
+	# 不回滚 dist 就会出现"旧后端 + 新前端"的错配。
+	PREV_DIST=$(sed -n 's/^prev_frontend=//p' "$STATE")
+	if [ -n "$PREV_DIST" ] && [ -d "$ROOT/$PREV_DIST" ]; then
+		info "回滚前端产物：$PREV_DIST -> frontend/dist"
+		rm -rf "$ROOT/frontend/dist"
+		cp -a "$ROOT/$PREV_DIST" "$ROOT/frontend/dist" || die "前端产物回滚失败" 2
+		ok "前端产物已回滚"
+	else
+		warn "没有可回滚的前端产物：页面仍是当前版本，可能与回滚后的后端不配套"
+	fi
 	compose up -d --no-build || die "容器重启失败" 2
 	wait_healthy || exit 3
-	ok "已回滚到上一次部署前的镜像"
+	ok "已回滚到上一次部署前的镜像与前端产物"
 	exit 0
 fi
 
@@ -129,6 +160,15 @@ fi
 # ---------- 前端 ----------
 if [ "$DO_FRONTEND" = "1" ]; then
 	command -v npm >/dev/null 2>&1 || die "找不到 npm"
+	# 构建会覆盖 frontend/dist，而它是宿主目录挂载给 Go 的：先把当前产物存一份，
+	# 否则 --rollback 只能回滚镜像、回滚不了页面。
+	if [ -d "$ROOT/frontend/dist" ]; then
+		rm -rf "$DIST_PREV"
+		mkdir -p "$(dirname "$DIST_PREV")"
+		cp -a "$ROOT/frontend/dist" "$DIST_PREV" || die "保存当前前端产物失败" 2
+		printf 'prev_frontend=.runtime/dist-prev\n' >>"$STATE"
+		ok "已保存当前前端产物用于回滚：.runtime/dist-prev"
+	fi
 	# 就绪表随每次部署刷新，前端据此把未实现的模块标成"演示数据"而不是"后端开发中"。
 	if [ -f "$ROOT/scripts/readiness.py" ] && command -v "$PYTHON" >/dev/null 2>&1; then
 		info "生成接口就绪表…"
