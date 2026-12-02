@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"researchai/internal/model"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -35,10 +36,13 @@ type RecommendationView struct {
 type RecommendationFixture struct {
 	Key           string   `json:"key"`
 	Domains       []string `json:"domains"`
+	Tags          []string `json:"tags"`
 	RecType       string   `json:"rec_type"`
 	Title         string   `json:"title"`
 	SourceVenue   string   `json:"source_venue"`
 	PubDate       string   `json:"pub_date"`
+	Summary       string   `json:"summary"`
+	SolvesGaps    string   `json:"solves_gaps"`
 	DefaultReason string   `json:"default_reason"`
 	DefaultTask   string   `json:"default_task"`
 }
@@ -236,77 +240,123 @@ func (s RecommendationService) Adopt(ctx context.Context, projectID, recID, targ
 	return toRecommendationView(rec), nil
 }
 
+func (s RecommendationService) loadProjectProfile(ctx context.Context, projectID string) (ProjectProfile, bool) {
+	var proj struct {
+		Name             string
+		Field            string
+		ResearchQuestion string
+		GPUSpec          string
+		CareerGoal       string
+	}
+	if err := s.DB.WithContext(ctx).Table("projects").
+		Select("name, field, research_question, gpu_spec, career_goal").
+		Where("id=?", projectID).
+		Take(&proj).Error; err != nil {
+		return ProjectProfile{}, false
+	}
+
+	profile := ProjectProfile{
+		ProjectID:        projectID,
+		Name:             proj.Name,
+		Field:            proj.Field,
+		ResearchQuestion: proj.ResearchQuestion,
+		GPUSpec:          proj.GPUSpec,
+		CareerGoal:       proj.CareerGoal,
+	}
+
+	var papers []struct {
+		Title      string
+		Focus      string
+		Limitation string
+	}
+	_ = s.DB.WithContext(ctx).Table("papers").
+		Select("title, focus, limitation").
+		Where("project_id=? AND parse_status NOT IN ('deleted','deleting')", projectID).
+		Find(&papers).Error
+	for _, p := range papers {
+		if p.Title != "" {
+			profile.PaperTitles = append(profile.PaperTitles, p.Title)
+		}
+		if p.Limitation != "" || p.Focus != "" {
+			profile.PaperLimitations = append(profile.PaperLimitations, strings.TrimSpace(p.Focus+" "+p.Limitation))
+		}
+	}
+
+	var stages []struct {
+		TaskCode     string
+		Title        string
+		Deliverable  string
+		ProgressNote string
+	}
+	_ = s.DB.WithContext(ctx).Table("plan_stages").
+		Select("task_code, title, deliverable, progress_note").
+		Where("project_id=? AND status IN ('in_progress','refining','pending')", projectID).
+		Order("task_code").
+		Find(&stages).Error
+	for _, st := range stages {
+		if st.TaskCode != "" {
+			profile.ActiveTaskCodes = append(profile.ActiveTaskCodes, st.TaskCode)
+		}
+		profile.ActiveTaskTexts = append(profile.ActiveTaskTexts, strings.TrimSpace(st.Title+" "+st.Deliverable+" "+st.ProgressNote))
+	}
+
+	var exps []struct {
+		Summary     string
+		DesignAlert string
+	}
+	_ = s.DB.WithContext(ctx).Table("experiments").
+		Select("summary, design_alert").
+		Where("project_id=?", projectID).
+		Find(&exps).Error
+	for _, x := range exps {
+		if x.DesignAlert != "" || x.Summary != "" {
+			profile.ExperimentAlerts = append(profile.ExperimentAlerts, strings.TrimSpace(x.DesignAlert+" "+x.Summary))
+		}
+	}
+
+	_ = s.DB.WithContext(ctx).Table("recommendations").
+		Where("project_id=? AND adopted=TRUE", projectID).
+		Pluck("title", &profile.AdoptedTitles).Error
+
+	return profile, true
+}
+
 func (s RecommendationService) populateFromFixtures(ctx context.Context, projectID string) ([]model.Recommendation, error) {
 	fixtures := s.loadFixtures()
 	if len(fixtures) == 0 {
 		return nil, nil
 	}
-	var proj struct {
-		Name             string
-		Field            string
-		ResearchQuestion string
-	}
-	if err := s.DB.WithContext(ctx).Table("projects").
-		Select("name, field, research_question").
-		Where("id=?", projectID).
-		Take(&proj).Error; err != nil {
+	profile, ok := s.loadProjectProfile(ctx, projectID)
+	if !ok {
 		return nil, nil
 	}
 
-	haystack := strings.ToLower(proj.Field + " " + proj.Name + " " + proj.ResearchQuestion)
-	selected := []RecommendationFixture{}
-	general := []RecommendationFixture{}
-	for _, f := range fixtures {
-		matched := false
-		isGeneral := false
-		for _, d := range f.Domains {
-			ld := strings.ToLower(d)
-			if ld == "通用" || ld == "general" {
-				isGeneral = true
-				continue
-			}
-			if strings.Contains(haystack, ld) {
-				matched = true
-				break
-			}
-		}
-		if matched {
-			selected = append(selected, f)
-		} else if isGeneral {
-			general = append(general, f)
-		}
+	// Execute 3-stage pure-Go hybrid recommendation:
+	// BM25 + TF-IDF Cosine RRF recall -> Time-Decay + Task/Alert + Gap rerank -> MMR diversity selection.
+	ranked := RankRecommendations(profile, fixtures, 3, time.Now().UTC())
+	if len(ranked) == 0 {
+		return nil, nil
 	}
-	// Guarantee up to 3 balanced entries (domain matches + general skill).
-	for _, g := range general {
-		if len(selected) >= 3 {
-			break
-		}
-		selected = append(selected, g)
-	}
-	if len(selected) == 0 {
-		for i := 0; i < len(fixtures) && i < 3; i++ {
-			selected = append(selected, fixtures[i])
-		}
+
+	selectedFixtures := make([]RecommendationFixture, 0, len(ranked))
+	for _, r := range ranked {
+		selectedFixtures = append(selectedFixtures, r.Fixture)
 	}
 
 	var tailored map[string]string
 	if s.RankReasons != nil {
-		summary := fmt.Sprintf("课题：%s；方向：%s；研究问题：%s", proj.Name, proj.Field, proj.ResearchQuestion)
-		tailored = s.RankReasons(ctx, projectID, summary, selected)
+		summary := fmt.Sprintf("课题：%s；方向：%s；研究问题：%s；硬件：%s", profile.Name, profile.Field, profile.ResearchQuestion, profile.GPUSpec)
+		tailored = s.RankReasons(ctx, projectID, summary, selectedFixtures)
 	}
 
-	activeTask := latestActiveTaskCode(s.DB.WithContext(ctx), projectID)
-	created := make([]model.Recommendation, 0, len(selected))
-	for _, f := range selected {
+	created := make([]model.Recommendation, 0, len(ranked))
+	for _, item := range ranked {
+		f := item.Fixture
 		id := deterministicID("rec", projectID+":"+f.Key)
 		pub := f.PubDate
-		reason := f.DefaultReason
+		reason := item.ExplainReason
 		if r := strings.TrimSpace(tailored[f.Key]); r != "" {
 			reason = r
-		}
-		task := f.DefaultTask
-		if activeTask != "" {
-			task = activeTask
 		}
 		// Strictly keep Title, SourceVenue, and PubDate from the curated fixture.
 		rec := model.Recommendation{
@@ -317,7 +367,7 @@ func (s RecommendationService) populateFromFixtures(ctx context.Context, project
 			SourceVenue: f.SourceVenue,
 			PubDate:     &pub,
 			Reason:      reason,
-			TargetTask:  task,
+			TargetTask:  item.MatchedTask,
 			Adopted:     false,
 		}
 		row := map[string]any{

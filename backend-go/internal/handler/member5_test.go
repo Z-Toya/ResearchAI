@@ -399,10 +399,18 @@ func TestMember5_Recommendations_And_IdempotentAdopt(t *testing.T) {
 		Data []service.RecommendationView `json:"data"`
 	}
 	_ = json.Unmarshal(newRecsRR.Body.Bytes(), &newRecs)
-	if len(newRecs.Data) == 0 {
-		t.Fatalf("expected fixture-backed recommendations for new project, got 0")
+	if len(newRecs.Data) != 3 {
+		t.Fatalf("expected 3 MMR-diversified recommendations for new project, got %d", len(newRecs.Data))
 	}
-	if !strings.Contains(newRecs.Data[0].Title, "RankZephyr") && !strings.Contains(newRecs.Data[0].Title, "Adaptive-RAG") {
-		t.Fatalf("expected curated NLP fixture title, got %+v", newRecs.Data)
+	nlpTitles := 0
+	recTypes := map[string]bool{}
+	for _, r := range newRecs.Data {
+		recTypes[r.RecType] = true
+		if strings.Contains(r.Title, "RankZephyr") || strings.Contains(r.Title, "Adaptive-RAG") || strings.Contains(r.Title, "BGE M3") || strings.Contains(r.Title, "Self-RAG") || strings.Contains(r.Title, "Lost in the Middle") {
+			nlpTitles++
+		}
+	}
+	if nlpTitles == 0 || len(recTypes) < 2 {
+		t.Fatalf("expected curated NLP/RAG titles with MMR type diversity, got %+v", newRecs.Data)
 	}
 }
