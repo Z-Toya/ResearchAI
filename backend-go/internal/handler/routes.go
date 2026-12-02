@@ -2,8 +2,6 @@ package handler
 
 import (
 	"context"
-	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,21 +15,52 @@ import (
 	"researchai/internal/service"
 	"strings"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type API struct {
-	DB        *gorm.DB
-	Cfg       config.Config
-	RAG       *ragclient.Client
-	Retrieval service.RetrievalService
-	Model     service.ModelRouter
-	Cache     *router.ChapterCache
+	DB            *gorm.DB
+	Cfg           config.Config
+	RAG           *ragclient.Client
+	Retrieval     service.RetrievalService
+	Model         service.ModelRouter
+	Cache         *router.ChapterCache
+	Evidence      service.EvidenceService
+	Notes         service.NoteService
+	Schedule      service.ScheduleService
+	Papers        service.PaperPlaceholderCreator
+	RecFixtureDir string
 }
 
 func New(db *gorm.DB, c config.Config) *API {
 	client := ragclient.New(c.RAG.URL, c.RAG.Token, c.RAG.Timeout)
-	return &API{DB: db, Cfg: c, RAG: client, Retrieval: client, Model: router.Channel{Config: c, HTTP: http.DefaultClient}, Cache: router.NewChapterCache(256)}
+	return &API{
+		DB:        db,
+		Cfg:       c,
+		RAG:       client,
+		Retrieval: client,
+		Model:     router.Channel{Config: c, HTTP: http.DefaultClient},
+		Cache:     router.NewChapterCache(256),
+		Evidence:  service.DefaultEvidenceService{DB: db},
+		Notes:     service.DefaultNoteService{DB: db},
+		Schedule:  service.DefaultScheduleService{DB: db},
+		Papers:    service.DefaultPaperPlaceholderCreator{DB: db},
+	}
 }
+
+func (a *API) engine() *router.Engine {
+	return router.NewEngine(a.Cfg, a.Model, a.Cache)
+}
+
+func (a *API) evidenceService() service.EvidenceService {
+	if a.Evidence != nil {
+		return a.Evidence
+	}
+	return service.DefaultEvidenceService{DB: a.DB}
+}
+
 func (a *API) Routes() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
@@ -69,6 +98,11 @@ func (a *API) Routes() *gin.Engine {
 		"POST /projects/:id/qa/stream":                a.qa,
 		"GET /projects/:id/qa/sessions":               a.sessions,
 		"GET /projects/:id/qa/sessions/:sid/messages": a.messages,
+		"POST /projects/:id/qa/messages/:mid/convert": a.convertMessage,
+		"GET /projects/:id/recommendations":           a.recommendations,
+		"POST /projects/:id/recommendations/:rid/adopt": a.adoptRecommendation,
+		"POST /router/simulate":                       a.simulateRouter,
+		"GET /router/metrics":                         a.routerMetrics,
 		"GET /projects/:id/papers":                    a.papers,
 		"GET /projects/:id/papers/:pid":               a.paper,
 		"GET /projects/:id/papers/:pid/pages":         a.pages,

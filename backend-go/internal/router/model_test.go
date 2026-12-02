@@ -46,3 +46,26 @@ func TestOpenAIStream(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIComplete(t *testing.T) {
+	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer test" {
+			t.Error("provider request mismatch")
+		}
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"structured ok"}}],"usage":{"prompt_tokens":12,"completion_tokens":5}}`))
+	}))
+	defer svc.Close()
+
+	var c config.Config
+	c.Router.Mode = "live"
+	c.Router.Primary = 2
+	c.Router.Tiers = map[string]config.Pair{
+		"light": {Primary: config.Endpoint{BaseURL: svc.URL + "/v1", Key: "test", Model: "complete-test"}},
+	}
+	ch := Channel{Config: c, HTTP: svc.Client()}
+	text, usage, err := ch.Complete(context.Background(), "light", "primary", "sys", "user")
+	if err != nil || text != "structured ok" || usage == nil || usage.In != 12 || usage.Out != 5 {
+		t.Fatalf("text=%q usage=%+v err=%v", text, usage, err)
+	}
+}
