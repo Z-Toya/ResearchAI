@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://researchai.local/schemas/benchmark-dataset.schema.json",
+  "title": "ResearchAI Benchmark Dataset Schema",
+  "type": "object",
+  "required": ["dataset_version", "projects", "questions"],
+  "additionalProperties": false,
+  "properties": {
+    "dataset_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "projects": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["project_key", "domain", "paper_keys"],
+        "additionalProperties": false,
+        "properties": {
+          "project_key": { "type": "string", "minLength": 1 },
+          "domain": { "type": "string", "minLength": 1 },
+          "paper_keys": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "question_id",
+          "category",
+          "project_key",
+          "query",
+          "scope",
+          "expected_tier",
+          "gold_citations",
+          "must_say_not_mentioned",
+          "forbidden_project_keys"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "pattern": "^Q[0-9]{2,3}$"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "retrieval_classify",
+              "long_extract",
+              "complex_reasoning",
+              "cross_project_distractor"
+            ]
+          },
+          "project_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "query": {
+            "type": "string",
+            "minLength": 4
+          },
+          "scope": {
+            "type": "object",
+            "required": ["paper_keys"],
+            "additionalProperties": false,
+            "properties": {
+              "paper_keys": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "include_conditions": {
+                "type": "boolean"
+              }
+            }
+          },
+          "expected_tier": {
+            "type": "string",
+            "enum": ["light", "long_context", "reasoning", "code"]
+          },
+          "gold_citations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["paper_key", "page_no", "excerpt_anchor"],
+              "additionalProperties": false,
+              "properties": {
+                "paper_key": { "type": "string", "minLength": 1 },
+                "page_no": { "type": "integer", "minimum": 1 },
+                "excerpt_anchor": { "type": "string", "minLength": 2 }
+              }
+            }
+          },
+          "must_say_not_mentioned": {
+            "type": "boolean"
+          },
+          "forbidden_project_keys": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
