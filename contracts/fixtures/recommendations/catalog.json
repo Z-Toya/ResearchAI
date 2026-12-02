@@ -1,0 +1,62 @@
+[
+  {
+    "key": "nlp-rag-listwise-distill",
+    "domains": ["自然语言处理", "信息检索", "检索", "问答", "rag", "nlp"],
+    "rec_type": "frontier",
+    "title": "RankZephyr: Effective and Robust Zero-Shot Listwise Reranking is a Breeze!",
+    "source_venue": "arXiv",
+    "pub_date": "2023-12",
+    "default_reason": "面向列表级蒸馏重排序的代表工作，可用于对照单卡低延迟重排策略。",
+    "default_task": "E02"
+  },
+  {
+    "key": "nlp-rag-adaptive-topk",
+    "domains": ["自然语言处理", "信息检索", "检索", "问答", "rag", "nlp"],
+    "rec_type": "similar",
+    "title": "Adaptive-RAG: Learning to Adapt Retrieval-Augmented Large Language Models through Question Complexity",
+    "source_venue": "NAACL",
+    "pub_date": "2024-06",
+    "default_reason": "按问题复杂度动态调整检索策略，与本课题控制候选与延迟的思路相近，建议纳入多篇对比表。",
+    "default_task": "E02"
+  },
+  {
+    "key": "cv-med-biomedparse",
+    "domains": ["计算机视觉", "医学图像", "医学影像", "分割", "cv", "medical"],
+    "rec_type": "frontier",
+    "title": "BiomedParse: a biomedical foundation model for image parsing of everything everywhere all at once",
+    "source_venue": "Nature Methods",
+    "pub_date": "2024-11",
+    "default_reason": "统一跨模态生物医学图像解析模型，可作为小样本分割课题的强对比基线。",
+    "default_task": "M01"
+  },
+  {
+    "key": "cv-med-medsam",
+    "domains": ["计算机视觉", "医学图像", "医学影像", "分割", "cv", "medical"],
+    "rec_type": "similar",
+    "title": "Segment Anything in Medical Images (MedSAM)",
+    "source_venue": "Nature Communications",
+    "pub_date": "2024-01",
+    "default_reason": "医学影像提示分割基准方法，适合纳入多篇实验条件与显存开销对比。",
+    "default_task": "M01"
+  },
+  {
+    "key": "general-stat-significance",
+    "domains": ["通用", "general"],
+    "rec_type": "skill",
+    "title": "配对 Bootstrap 与 Wilcoxon 符号秩显著性检验及延迟对比绘图规范",
+    "source_venue": "方法工具库",
+    "pub_date": "2026-09",
+    "default_reason": "用于检验对照实验指标提升是否具有统计显著性，并生成答辩规范对比图。",
+    "default_task": "E03"
+  },
+  {
+    "key": "general-ablation-checklist",
+    "domains": ["通用", "general"],
+    "rec_type": "skill",
+    "title": "单变量消融实验设计与随机种子复现核对清单",
+    "source_venue": "方法工具库",
+    "pub_date": "2026-08",
+    "default_reason": "帮助拆分耦合变量并固定测试口径，避免实验结论出现变量混淆。",
+    "default_task": "E03"
+  }
+]
