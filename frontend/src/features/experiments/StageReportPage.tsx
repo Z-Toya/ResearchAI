@@ -1,18 +1,48 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Lock } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  BookOpen,
+  Download,
+  FilePlus2,
+  FlaskConical,
+  Lock,
+  Sparkles,
+} from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import { CitationText } from '@/components/common/CitationText';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag } from '@/components/common/StatusTag';
+import { ReportCitationPanel } from '@/components/experiments/ReportCitationPanel';
+import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { useProjectId } from '@/hooks/useProjectId';
-import { generateReport, listReports, submitReport, updateReport } from '@/services/api/reports';
+import { listExperiments } from '@/services/api/experiments';
+import { listPapers } from '@/services/api/papers';
+import {
+  createReport,
+  generateReport,
+  listReports,
+  submitReport,
+  updateReport,
+} from '@/services/api/reports';
 import { classifyApiError } from '@/services/errorHandler';
+import {
+  buildReportMarkdown,
+  downloadMarkdownFile,
+  extractErrorMessage,
+  invalidateM4Downstream,
+  m4Routes,
+} from '@/services/m4CrossModule';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
+import type { StageReport } from '@/types/domain';
+
+type ReportSectionField = 'background' | 'results' | 'next_plan';
 
 export function StageReportPage() {
   const projectId = useProjectId();
+  const { reportId } = useParams<{ reportId?: string }>();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
 
@@ -26,32 +56,181 @@ export function StageReportPage() {
     queryFn: () => listReports(projectId),
   });
 
-  const activeReport = reports[0];
+  const { data: papers = [] } = useQuery({
+    queryKey: qk.papers(projectId),
+    queryFn: () => listPapers(projectId),
+  });
+
+  const { data: experiments = [] } = useQuery({
+    queryKey: qk.experiments(projectId),
+    queryFn: () => listExperiments(projectId),
+  });
+
+  const readyPapers = useMemo(
+    () => papers.filter((p) => p.parse_status === 'ready'),
+    [papers],
+  );
+
+  const activeReport = useMemo(
+    () => reports.find((r) => r.id === reportId) ?? reports[0],
+    [reports, reportId],
+  );
+
+  // 编辑态草稿表单
   const [editing, setEditing] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
   const [backgroundMd, setBackgroundMd] = useState('');
   const [resultsMd, setResultsMd] = useState('');
   const [nextPlanMd, setNextPlanMd] = useState('');
+  const [activeField, setActiveField] = useState<ReportSectionField>('background');
+
+  // 快捷插入引用锚点选择器
+  const [anchorPaperId, setAnchorPaperId] = useState('');
+  const [anchorPageNo, setAnchorPageNo] = useState('1');
+  const [anchorExpId, setAnchorExpId] = useState('');
+
+  // 弹窗开关：按范围自动生成 / 手动新建草稿 / 提交冻结二次确认
+  const [genDialogOpen, setGenDialogOpen] = useState(false);
+  const [selectedPaperIds, setSelectedPaperIds] = useState<string[]>([]);
+  const [selectedExpIds, setSelectedExpIds] = useState<string[]>([]);
+
+  const [manualDialogOpen, setManualDialogOpen] = useState(false);
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualBackground, setManualBackground] = useState('');
+  const [manualResults, setManualResults] = useState('');
+  const [manualNextPlan, setManualNextPlan] = useState('');
+
+  const [submitConfirmOpen, setSubmitConfirmOpen] = useState(false);
 
   useEffect(() => {
     if (activeReport) {
+      setTitleDraft(activeReport.title);
       setBackgroundMd(activeReport.background_md);
       setResultsMd(activeReport.results_md);
       setNextPlanMd(activeReport.next_plan_md);
+      if (activeReport.review_status !== 'draft') {
+        setEditing(false);
+      }
     }
   }, [activeReport]);
 
+  useEffect(() => {
+    if (!anchorPaperId && readyPapers.length > 0) {
+      setAnchorPaperId(readyPapers[0]!.id);
+    }
+  }, [anchorPaperId, readyPapers]);
+
+  useEffect(() => {
+    if (!anchorExpId && experiments.length > 0) {
+      setAnchorExpId(experiments[experiments.length - 1]!.id);
+    }
+  }, [anchorExpId, experiments]);
+
+  const isDirty = useMemo(() => {
+    if (!activeReport || activeReport.review_status !== 'draft') return false;
+    return (
+      titleDraft.trim() !== activeReport.title.trim() ||
+      backgroundMd !== activeReport.background_md ||
+      resultsMd !== activeReport.results_md ||
+      nextPlanMd !== activeReport.next_plan_md
+    );
+  }, [activeReport, titleDraft, backgroundMd, resultsMd, nextPlanMd]);
+
+  const openGenerateDialog = () => {
+    setSelectedPaperIds(readyPapers.map((p) => p.id));
+    setSelectedExpIds(experiments.map((e) => e.id));
+    setGenDialogOpen(true);
+  };
+
+  const openManualDialog = () => {
+    setManualTitle(`阶段研究进展报告（草稿 ${reports.length + 1}）`);
+    setManualBackground('');
+    setManualResults('');
+    setManualNextPlan('');
+    setManualDialogOpen(true);
+  };
+
+  const appendAnchorToActiveField = (anchorText: string) => {
+    const append = (prev: string) => {
+      const trimmedEnd = prev.replace(/\s+$/, '');
+      return trimmedEnd ? `${trimmedEnd} ${anchorText}` : anchorText;
+    };
+    if (activeField === 'background') {
+      setBackgroundMd(append);
+    } else if (activeField === 'results') {
+      setResultsMd(append);
+    } else {
+      setNextPlanMd(append);
+    }
+  };
+
+  const handleInsertPaperAnchor = () => {
+    const paper = readyPapers.find((p) => p.id === anchorPaperId);
+    if (!paper) {
+      pushToast('当前课题暂无已解析就绪的文献可供引用', 'warning');
+      return;
+    }
+    const page = Math.max(1, Math.floor(Number(anchorPageNo) || 1));
+    if (paper.page_count && page > paper.page_count) {
+      pushToast(`页码 ${page} 超出 ${paper.code} 总页数（共 ${paper.page_count} 页）`, 'warning');
+      return;
+    }
+    appendAnchorToActiveField(`[[paper:${paper.id}:${page}|${paper.code} p.${page}]]`);
+    pushToast(`已向当前段落插入引用 ${paper.code} p.${page}`, 'default');
+  };
+
+  const handleInsertExpAnchor = () => {
+    const exp = experiments.find((e) => e.id === anchorExpId);
+    if (!exp) {
+      pushToast('当前课题暂无实验版本可供引用', 'warning');
+      return;
+    }
+    appendAnchorToActiveField(
+      `[[exp:${exp.id}:${exp.version_tag}|实验 ${exp.exp_code} ${exp.version_tag}]]`,
+    );
+    pushToast(`已向当前段落插入引用 实验 ${exp.exp_code} ${exp.version_tag}`, 'default');
+  };
+
   const generateMut = useMutation({
-    mutationFn: () => generateReport(projectId, {}),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: qk.reports(projectId) });
-      pushToast('已基于本课题文献与实验档案生成阶段报告草稿', 'success');
+    mutationFn: (payload: { paper_ids?: string[]; experiment_ids?: string[] }) =>
+      generateReport(projectId, payload),
+    onSuccess: (created) => {
+      void invalidateM4Downstream(queryClient, projectId, ['reports']);
+      setGenDialogOpen(false);
+      setEditing(false);
+      pushToast('已基于勾选范围生成新的阶段报告草稿', 'success');
+      navigate(m4Routes.report(projectId, created.id));
+    },
+    onError: (err) => {
+      pushToast(extractErrorMessage(err, '生成阶段报告草稿失败'), 'error');
+    },
+  });
+
+  const createMut = useMutation({
+    mutationFn: () =>
+      createReport(projectId, {
+        title: manualTitle.trim(),
+        background_md: manualBackground,
+        results_md: manualResults,
+        next_plan_md: manualNextPlan,
+      }),
+    onSuccess: (created) => {
+      void invalidateM4Downstream(queryClient, projectId, ['reports']);
+      setManualDialogOpen(false);
+      setEditing(true);
+      pushToast('已新建阶段报告空白草稿，可直接编辑并插入证据锚点', 'success');
+      navigate(m4Routes.report(projectId, created.id));
+    },
+    onError: (err) => {
+      pushToast(extractErrorMessage(err, '新建阶段报告草稿失败'), 'error');
     },
   });
 
   const saveMut = useMutation({
     mutationFn: () => {
-      if (!activeReport) throw new Error('no report');
+      if (!activeReport) throw new Error('未选中报告');
       return updateReport(projectId, activeReport.id, {
+        title: titleDraft.trim() || activeReport.title,
         background_md: backgroundMd,
         results_md: resultsMd,
         next_plan_md: nextPlanMd,
@@ -59,20 +238,71 @@ export function StageReportPage() {
     },
     onSuccess: () => {
       setEditing(false);
-      void queryClient.invalidateQueries({ queryKey: qk.reports(projectId) });
-      pushToast('阶段报告草稿已保存', 'success');
+      void invalidateM4Downstream(queryClient, projectId, ['reports']);
+      pushToast('阶段报告草稿已保存并完成内联引文核验', 'success');
+    },
+    onError: (err) => {
+      pushToast(extractErrorMessage(err, '保存阶段报告草稿失败'), 'error');
     },
   });
 
   const submitMut = useMutation({
-    mutationFn: (reportId: string) => submitReport(projectId, reportId),
-    onSuccess: () => {
+    mutationFn: async (target: StageReport) => {
+      if (isDirty && target.review_status === 'draft') {
+        await updateReport(projectId, target.id, {
+          title: titleDraft.trim() || target.title,
+          background_md: backgroundMd,
+          results_md: resultsMd,
+          next_plan_md: nextPlanMd,
+        });
+      }
+      return submitReport(projectId, target.id);
+    },
+    onSuccess: (submitted) => {
+      setSubmitConfirmOpen(false);
       setEditing(false);
-      void queryClient.invalidateQueries({ queryKey: qk.reports(projectId) });
-      void queryClient.invalidateQueries({ queryKey: qk.mentorInspect(projectId) });
-      pushToast('报告已提交导师审阅，关联实验版本已冻结为只读快照', 'success');
+      void invalidateM4Downstream(queryClient, projectId, ['reports', 'mentor']);
+      pushToast('报告已提交导师审阅，正文与关联实验版本已冻结为只读快照', 'success');
+      navigate(m4Routes.report(projectId, submitted.id));
+    },
+    onError: (err) => {
+      pushToast(extractErrorMessage(err, '提交阶段报告失败'), 'error');
     },
   });
+
+  const handleExportMarkdown = () => {
+    if (!activeReport) return;
+    const effectiveReport: StageReport =
+      editing && !isLocked
+        ? {
+            ...activeReport,
+            title: titleDraft.trim() || activeReport.title,
+            background_md: backgroundMd,
+            results_md: resultsMd,
+            next_plan_md: nextPlanMd,
+          }
+        : activeReport;
+    const md = buildReportMarkdown(effectiveReport);
+    downloadMarkdownFile(`${effectiveReport.title}_${effectiveReport.id}.md`, md);
+    pushToast('已导出阶段报告 Markdown 文件', 'success');
+  };
+
+  const handleManualCreateSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!manualTitle.trim()) {
+      pushToast('请输入阶段报告标题', 'warning');
+      return;
+    }
+    createMut.mutate();
+  };
+
+  const toggleSelection = (list: string[], id: string, setter: (next: string[]) => void) => {
+    if (list.includes(id)) {
+      setter(list.filter((item) => item !== id));
+    } else {
+      setter([...list, id]);
+    }
+  };
 
   if (isLoading) {
     return <div className="py-8 text-[13px] text-[var(--muted)]">正在加载阶段报告…</div>;
@@ -89,174 +319,614 @@ export function StageReportPage() {
     );
   }
 
-  if (!activeReport) {
-    return (
-      <EmptyState
-        title="当前课题暂无阶段报告"
-        description="点击下方按钮可汇总已解析文献与实验版本生成报告草稿。"
-        action={
-          <button
-            type="button"
-            disabled={generateMut.isPending}
-            onClick={() => generateMut.mutate()}
-            className="rounded-[7px] bg-[var(--primary-navy)] px-4 py-2 text-[12.5px] font-medium text-white"
-          >
-            {generateMut.isPending ? '生成中…' : '生成阶段报告草稿'}
-          </button>
-        }
-      />
-    );
-  }
-
-  const isLocked = activeReport.review_status !== 'draft';
+  const isLocked = activeReport ? activeReport.review_status !== 'draft' : false;
+  const fieldLabelMap: Record<ReportSectionField, string> = {
+    background: '第 1 节：研究背景',
+    results: '第 2 节：阶段结果',
+    next_plan: '第 3 节：下一步计划',
+  };
 
   return (
-    <div className="grid grid-cols-[minmax(0,1.65fr)_minmax(300px,1fr)] items-start gap-4">
-      <div className="rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-[17px] font-bold text-[var(--navy-dark)]">{activeReport.title}</h2>
-            <div className="text-[12px] text-[var(--muted)]">
-              基于本课题文献记录与实验数据生成（点击内联引用可回跳原页或实验版本）
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {!isLocked && (
-              <>
+    <div className="space-y-3.5">
+      {/* 顶部多报告切换与常驻新建工具栏 */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[var(--line)] bg-white px-4 py-3 shadow-[var(--shadow-sm)]">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[12px] font-semibold text-[var(--muted)]">报告版本：</span>
+          {reports.length === 0 ? (
+            <span className="text-[12px] text-[var(--muted)]">尚未创建阶段报告</span>
+          ) : (
+            reports.map((rep, idx) => {
+              const selected = activeReport?.id === rep.id;
+              const locked = rep.review_status !== 'draft';
+              return (
                 <button
+                  key={rep.id}
                   type="button"
-                  onClick={() => setEditing((v) => !v)}
-                  className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12px] font-medium hover:bg-[var(--surface-hover)]"
+                  onClick={() => {
+                    setEditing(false);
+                    navigate(m4Routes.report(projectId, rep.id));
+                  }}
+                  className={`inline-flex max-w-[260px] items-center gap-1.5 rounded-[8px] border px-2.5 py-1.5 text-[12px] transition ${
+                    selected
+                      ? 'border-[#93b4dc] bg-[#f0f6ff] font-semibold text-[var(--navy-dark)]'
+                      : 'border-[var(--line)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:border-[#cbd5e1]'
+                  }`}
                 >
-                  {editing ? '预览引用视图' : '编辑草稿'}
-                </button>
-                {editing && (
-                  <button
-                    type="button"
-                    disabled={saveMut.isPending}
-                    onClick={() => saveMut.mutate()}
-                    className="rounded-[7px] border border-[#c9dbf3] bg-[var(--primary-soft)] px-3 py-1.5 text-[12px] font-medium text-[var(--primary-navy)]"
+                  <span className="truncate">{rep.title || `报告 #${idx + 1}`}</span>
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
+                      locked
+                        ? 'bg-[var(--green-soft)] text-[var(--green)]'
+                        : 'bg-[var(--amber-soft)] text-[var(--amber)]'
+                    }`}
                   >
-                    保存草稿
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={submitMut.isPending}
-                  onClick={() => submitMut.mutate(activeReport.id)}
-                  className="rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69]"
-                >
-                  {submitMut.isPending ? '提交中…' : '提交导师审阅'}
+                    {locked && <Lock className="h-2.5 w-2.5" />}
+                    {locked ? '已冻结' : '草稿'}
+                  </span>
                 </button>
-              </>
-            )}
-            {isLocked && (
-              <StatusTag tone="green">
-                <Lock className="h-3 w-3" />
-                已提交冻结（只读）
-              </StatusTag>
-            )}
-          </div>
+              );
+            })
+          )}
         </div>
 
-        <div className="my-3 h-px bg-[var(--line)]" />
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={openManualDialog}
+            className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12px] font-medium text-[var(--navy-dark)] hover:bg-[var(--surface-hover)]"
+          >
+            <FilePlus2 className="h-3.5 w-3.5" />
+            手动新建草稿
+          </button>
+          <button
+            type="button"
+            onClick={openGenerateDialog}
+            className="inline-flex items-center gap-1 rounded-[7px] bg-[var(--primary-navy)] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#163a69]"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            生成新草稿
+          </button>
+        </div>
+      </div>
 
-        {editing && !isLocked ? (
-          <div className="space-y-3.5">
+      {!activeReport ? (
+        <EmptyState
+          title="当前课题暂无阶段报告"
+          description="可勾选本课题已解析文献与实验版本自动汇总生成报告草稿，或手动创建空白草稿。"
+          action={
+            <div className="flex items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={openManualDialog}
+                className="rounded-[7px] border border-[var(--line-strong)] bg-white px-4 py-2 text-[12.5px] font-medium text-[var(--navy-dark)]"
+              >
+                手动新建草稿
+              </button>
+              <button
+                type="button"
+                onClick={openGenerateDialog}
+                className="rounded-[7px] bg-[var(--primary-navy)] px-4 py-2 text-[12.5px] font-medium text-white"
+              >
+                勾选文献与实验生成草稿
+              </button>
+            </div>
+          }
+        />
+      ) : (
+        <div className="grid grid-cols-[minmax(0,1.65fr)_minmax(310px,1fr)] items-start gap-4">
+          <div className="rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                {editing && !isLocked ? (
+                  <div>
+                    <label className="mb-1 block text-[11.5px] font-semibold text-[var(--muted)]">
+                      报告标题
+                    </label>
+                    <input
+                      value={titleDraft}
+                      onChange={(e) => setTitleDraft(e.target.value)}
+                      className="w-full rounded-[7px] border border-[var(--line-strong)] px-3 py-1.5 text-[15px] font-bold text-[var(--navy-dark)]"
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <h2 className="text-[17px] font-bold text-[var(--navy-dark)]">
+                      {activeReport.title}
+                    </h2>
+                    <div className="mt-0.5 text-[12px] text-[var(--muted)]">
+                      基于本课题文献记录与实验数据生成（点击内联引用徽章可回跳论文原页或冻结实验版本）
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {editing && isDirty && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--amber)]">
+                    ● 有未保存修改
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleExportMarkdown}
+                  className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--line-strong)] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--navy-dark)]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  导出 Markdown
+                </button>
+
+                {!isLocked && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setEditing((v) => !v)}
+                      className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12px] font-medium hover:bg-[var(--surface-hover)]"
+                    >
+                      {editing ? '预览引用视图' : '编辑草稿'}
+                    </button>
+                    {editing && (
+                      <button
+                        type="button"
+                        disabled={saveMut.isPending}
+                        onClick={() => saveMut.mutate()}
+                        className="rounded-[7px] border border-[#c9dbf3] bg-[var(--primary-soft)] px-3 py-1.5 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#dce8f8]"
+                      >
+                        {saveMut.isPending ? '保存中…' : '保存草稿'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={submitMut.isPending}
+                      onClick={() => setSubmitConfirmOpen(true)}
+                      className="rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69]"
+                    >
+                      提交导师审阅
+                    </button>
+                  </>
+                )}
+
+                {isLocked && (
+                  <StatusTag tone="green">
+                    <Lock className="h-3 w-3" />
+                    已提交冻结（只读）
+                  </StatusTag>
+                )}
+              </div>
+            </div>
+
+            <div className="my-3 h-px bg-[var(--line)]" />
+
+            {editing && !isLocked ? (
+              <div className="space-y-3.5">
+                {/* 快捷插入合法引用锚点工具条 */}
+                <div className="space-y-2 rounded-[9px] border border-[#dce6f2] bg-[#f7faff] p-3 text-[12px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--navy-dark)]">
+                      快捷插入可核验引用锚点
+                    </span>
+                    <span className="text-[11.5px] text-[var(--muted)]">
+                      当前追加目标：<strong>{fieldLabelMap[activeField]}</strong>（点击下方任一输入框切换）
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <BookOpen className="h-3.5 w-3.5 text-[var(--primary-navy)]" />
+                      <select
+                        value={anchorPaperId}
+                        onChange={(e) => setAnchorPaperId(e.target.value)}
+                        aria-label="选择引用文献"
+                        className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2 py-1 text-[12px]"
+                      >
+                        {readyPapers.length === 0 ? (
+                          <option value="">暂无已就绪文献</option>
+                        ) : (
+                          readyPapers.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.code} · {p.title.slice(0, 22)}
+                              {p.page_count ? ` (共${p.page_count}页)` : ''}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                      <input
+                        type="number"
+                        min={1}
+                        value={anchorPageNo}
+                        onChange={(e) => setAnchorPageNo(e.target.value)}
+                        aria-label="引用页码"
+                        placeholder="页码"
+                        className="w-[64px] rounded-[6px] border border-[var(--line-strong)] bg-white px-2 py-1 font-mono text-[12px]"
+                      />
+                      <button
+                        type="button"
+                        disabled={readyPapers.length === 0}
+                        onClick={handleInsertPaperAnchor}
+                        className="rounded-[6px] border border-[#93b4dc] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[var(--primary-navy)] hover:bg-[#edf4ff] disabled:opacity-45"
+                      >
+                        插入文献锚点
+                      </button>
+                    </div>
+
+                    <div className="h-4 w-px bg-[var(--line)]" />
+
+                    <div className="flex items-center gap-1.5">
+                      <FlaskConical className="h-3.5 w-3.5 text-[var(--teal)]" />
+                      <select
+                        value={anchorExpId}
+                        onChange={(e) => setAnchorExpId(e.target.value)}
+                        aria-label="选择引用实验版本"
+                        className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2 py-1 text-[12px]"
+                      >
+                        {experiments.length === 0 ? (
+                          <option value="">暂无实验版本</option>
+                        ) : (
+                          experiments.map((e) => (
+                            <option key={e.id} value={e.id}>
+                              {e.exp_code} {e.version_tag} · {e.title.slice(0, 18)}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={experiments.length === 0}
+                        onClick={handleInsertExpAnchor}
+                        className="rounded-[6px] border border-[#94d3c8] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[var(--teal)] hover:bg-[#effaf8] disabled:opacity-45"
+                      >
+                        插入实验锚点
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                    1. 研究背景与问题界定
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={backgroundMd}
+                    onFocus={() => setActiveField('background')}
+                    onChange={(e) => setBackgroundMd(e.target.value)}
+                    className="w-full rounded-[7px] border border-[var(--line-strong)] px-3 py-2 text-[12.5px] leading-[1.65]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                    2. 实验设置与阶段结果
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={resultsMd}
+                    onFocus={() => setActiveField('results')}
+                    onChange={(e) => setResultsMd(e.target.value)}
+                    className="w-full rounded-[7px] border border-[var(--line-strong)] px-3 py-2 text-[12.5px] leading-[1.65]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                    3. 下一步实验计划
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={nextPlanMd}
+                    onFocus={() => setActiveField('next_plan')}
+                    onChange={(e) => setNextPlanMd(e.target.value)}
+                    className="w-full rounded-[7px] border border-[var(--line-strong)] px-3 py-2 text-[12.5px] leading-[1.65]"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4 leading-[1.8]">
+                <div>
+                  <h4 className="font-bold text-[var(--navy-dark)]">1. 研究背景与问题界定</h4>
+                  <p className="mt-1 whitespace-pre-wrap text-[12.5px] text-[var(--ink)]">
+                    {activeReport.background_md ? (
+                      <CitationText
+                        text={activeReport.background_md}
+                        projectId={projectId}
+                        citations={activeReport.citations}
+                      />
+                    ) : (
+                      <span className="text-[var(--muted)]">（本节暂无内容）</span>
+                    )}
+                  </p>
+                </div>
+                <div>
+                  <h4 className="font-bold text-[var(--navy-dark)]">2. 实验设置与阶段结果</h4>
+                  <p className="mt-1 whitespace-pre-wrap text-[12.5px] text-[var(--ink)]">
+                    {activeReport.results_md ? (
+                      <CitationText
+                        text={activeReport.results_md}
+                        projectId={projectId}
+                        citations={activeReport.citations}
+                      />
+                    ) : (
+                      <span className="text-[var(--muted)]">（本节暂无内容）</span>
+                    )}
+                  </p>
+                </div>
+                <div>
+                  <h4 className="font-bold text-[var(--navy-dark)]">3. 下一步实验计划</h4>
+                  <p className="mt-1 whitespace-pre-wrap text-[12.5px] text-[var(--ink)]">
+                    {activeReport.next_plan_md ? (
+                      <CitationText
+                        text={activeReport.next_plan_md}
+                        projectId={projectId}
+                        citations={activeReport.citations}
+                      />
+                    ) : (
+                      <span className="text-[var(--muted)]">（本节暂无内容）</span>
+                    )}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <ReportCitationPanel report={activeReport} />
+        </div>
+      )}
+
+      {/* 弹窗 1：勾选文献与实验版本生成新草稿 */}
+      <Dialog open={genDialogOpen} onOpenChange={setGenDialogOpen}>
+        <DialogContent
+          title="勾选证据范围生成阶段报告草稿"
+          description="系统仅依据勾选的本课题已就绪文献与实验版本生成带内联引用锚点的报告草稿，严禁无依据扩写"
+          maxWidth="max-w-xl"
+        >
+          <div className="max-h-[70vh] space-y-3.5 overflow-y-auto pr-1 text-[12.5px]">
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="font-semibold text-[var(--ink-secondary)]">
+                  纳入文献范围（已选 {selectedPaperIds.length} / {readyPapers.length} 篇就绪文献）
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedPaperIds(
+                      selectedPaperIds.length === readyPapers.length
+                        ? []
+                        : readyPapers.map((p) => p.id),
+                    )
+                  }
+                  className="text-[11.5px] text-[var(--primary-navy)] hover:underline"
+                >
+                  {selectedPaperIds.length === readyPapers.length ? '清空选择' : '全选就绪文献'}
+                </button>
+              </div>
+              {readyPapers.length === 0 ? (
+                <div className="rounded-[7px] border border-dashed border-[var(--line-strong)] p-2.5 text-[12px] text-[var(--muted)]">
+                  当前课题暂无解析就绪（ready）的文献
+                </div>
+              ) : (
+                <div className="max-h-[150px] space-y-1.5 overflow-y-auto rounded-[8px] border border-[var(--line)] bg-[var(--surface-subtle)] p-2.5">
+                  {readyPapers.map((p) => (
+                    <label
+                      key={p.id}
+                      className="flex cursor-pointer items-start gap-2 rounded-[6px] bg-white px-2.5 py-1.5 text-[12px]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedPaperIds.includes(p.id)}
+                        onChange={() =>
+                          toggleSelection(selectedPaperIds, p.id, setSelectedPaperIds)
+                        }
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <strong>{p.code}</strong> · {p.title}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="font-semibold text-[var(--ink-secondary)]">
+                  纳入实验版本（已选 {selectedExpIds.length} / {experiments.length} 个版本）
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedExpIds(
+                      selectedExpIds.length === experiments.length
+                        ? []
+                        : experiments.map((e) => e.id),
+                    )
+                  }
+                  className="text-[11.5px] text-[var(--primary-navy)] hover:underline"
+                >
+                  {selectedExpIds.length === experiments.length ? '清空选择' : '全选实验版本'}
+                </button>
+              </div>
+              {experiments.length === 0 ? (
+                <div className="rounded-[7px] border border-dashed border-[var(--line-strong)] p-2.5 text-[12px] text-[var(--muted)]">
+                  当前课题暂无归档实验版本
+                </div>
+              ) : (
+                <div className="max-h-[150px] space-y-1.5 overflow-y-auto rounded-[8px] border border-[var(--line)] bg-[var(--surface-subtle)] p-2.5">
+                  {experiments.map((e) => (
+                    <label
+                      key={e.id}
+                      className="flex cursor-pointer items-start gap-2 rounded-[6px] bg-white px-2.5 py-1.5 text-[12px]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedExpIds.includes(e.id)}
+                        onChange={() => toggleSelection(selectedExpIds, e.id, setSelectedExpIds)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <strong>
+                          {e.exp_code} {e.version_tag}
+                        </strong>{' '}
+                        · {e.title}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setGenDialogOpen(false)}
+                className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-1.5 text-[12.5px]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={generateMut.isPending}
+                onClick={() =>
+                  generateMut.mutate({
+                    paper_ids: selectedPaperIds,
+                    experiment_ids: selectedExpIds,
+                  })
+                }
+                className="rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69]"
+              >
+                {generateMut.isPending ? '生成中…' : '立即生成草稿'}
+              </button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* 弹窗 2：手动新建空白草稿 */}
+      <Dialog open={manualDialogOpen} onOpenChange={setManualDialogOpen}>
+        <DialogContent
+          title="手动新建阶段报告草稿"
+          description="创建后将进入编辑视图，可自由撰写并插入本课题文献或实验版本锚点"
+          maxWidth="max-w-lg"
+        >
+          <form onSubmit={handleManualCreateSubmit} className="space-y-3 text-[12.5px]">
             <div>
               <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
-                1. 研究背景与问题界定
+                报告标题
               </label>
-              <textarea
-                rows={3}
-                value={backgroundMd}
-                onChange={(e) => setBackgroundMd(e.target.value)}
-                className="w-full rounded-[7px] border border-[var(--line-strong)] px-3 py-2 text-[12.5px]"
+              <input
+                value={manualTitle}
+                onChange={(e) => setManualTitle(e.target.value)}
+                placeholder="输入阶段报告标题"
+                className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
               />
             </div>
             <div>
               <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
-                2. 实验设置与阶段结果
-              </label>
-              <textarea
-                rows={3}
-                value={resultsMd}
-                onChange={(e) => setResultsMd(e.target.value)}
-                className="w-full rounded-[7px] border border-[var(--line-strong)] px-3 py-2 text-[12.5px]"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
-                3. 下一步实验计划
+                研究背景与问题界定（可选初稿）
               </label>
               <textarea
                 rows={2}
-                value={nextPlanMd}
-                onChange={(e) => setNextPlanMd(e.target.value)}
-                className="w-full rounded-[7px] border border-[var(--line-strong)] px-3 py-2 text-[12.5px]"
+                value={manualBackground}
+                onChange={(e) => setManualBackground(e.target.value)}
+                className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
               />
             </div>
-          </div>
-        ) : (
-          <div className="space-y-4 leading-[1.8]">
             <div>
-              <h4 className="font-bold text-[var(--navy-dark)]">1. 研究背景与问题界定</h4>
-              <p className="mt-1 text-[12.5px] text-[var(--ink)]">
-                <CitationText
-                  text={activeReport.background_md}
-                  projectId={projectId}
-                  citations={activeReport.citations}
-                />
-              </p>
+              <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                实验设置与阶段结果（可选初稿）
+              </label>
+              <textarea
+                rows={2}
+                value={manualResults}
+                onChange={(e) => setManualResults(e.target.value)}
+                className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
+              />
             </div>
             <div>
-              <h4 className="font-bold text-[var(--navy-dark)]">2. 实验设置与阶段结果</h4>
-              <p className="mt-1 text-[12.5px] text-[var(--ink)]">
-                <CitationText
-                  text={activeReport.results_md}
-                  projectId={projectId}
-                  citations={activeReport.citations}
-                />
-              </p>
+              <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                下一步实验计划（可选初稿）
+              </label>
+              <textarea
+                rows={2}
+                value={manualNextPlan}
+                onChange={(e) => setManualNextPlan(e.target.value)}
+                className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
+              />
             </div>
-            <div>
-              <h4 className="font-bold text-[var(--navy-dark)]">3. 下一步实验计划</h4>
-              <p className="mt-1 text-[12.5px] text-[var(--ink)]">
-                <CitationText
-                  text={activeReport.next_plan_md}
-                  projectId={projectId}
-                  citations={activeReport.citations}
-                />
-              </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setManualDialogOpen(false)}
+                className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-1.5"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={createMut.isPending}
+                className="rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 font-medium text-white hover:bg-[#163a69]"
+              >
+                {createMut.isPending ? '创建中…' : '创建并进入编辑'}
+              </button>
             </div>
-          </div>
-        )}
-      </div>
+          </form>
+        </DialogContent>
+      </Dialog>
 
-      <div className="rounded-[12px] border border-[var(--line)] bg-[var(--surface-subtle)] px-5 py-[18px]">
-        <h3 className="mb-3 text-[14.5px] font-bold text-[var(--navy-dark)]">引用与数据核对</h3>
-        <div className="space-y-1.5 text-[12.5px] leading-[1.9]">
-          <div>
-            关联文献：{activeReport.bound_paper_labels.length} 篇（
-            {activeReport.bound_paper_labels.join('、') || '暂无'}）
+      {/* 弹窗 3：防误触提交冻结二次确认 */}
+      <Dialog open={submitConfirmOpen} onOpenChange={setSubmitConfirmOpen}>
+        <DialogContent
+          title="确认提交导师审阅并冻结报告快照？"
+          description="请确认以下单向只读边界说明"
+        >
+          <div className="space-y-3 text-[12.5px] leading-[1.65] text-[var(--ink-secondary)]">
+            <div className="rounded-[8px] border border-[var(--line)] bg-[var(--surface-subtle)] px-3.5 py-2.5 space-y-1.5">
+              <div>
+                1. 提交后，本份报告《<strong>{titleDraft || activeReport?.title}</strong>
+                》的正文及关联文献、实验版本将<strong>永久冻结为只读快照</strong>，不可再次修改。
+              </div>
+              <div>
+                2. 提交阶段报告<strong>不会自动改变实验记录本身的导师同步状态</strong>
+                ；若需导师查看实验对照表详情，请在「实验档案」中同步对应版本。
+              </div>
+              <div>
+                3. 冻结后仍可随时通过顶部「生成新草稿」或「手动新建草稿」撰写下一阶段报告。
+              </div>
+            </div>
+
+            {isDirty && (
+              <div className="rounded-[8px] border border-[#f3d19e] bg-[var(--amber-soft)] px-3.5 py-2 text-[12px] text-[var(--amber)]">
+                检测到当前草稿有未保存的编辑改动：确认提交时将<strong>先自动保存最新修改</strong>
+                ，再执行提交冻结，不会丢失您刚输入的内容。
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setSubmitConfirmOpen(false)}
+                className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-1.5 text-[12.5px]"
+              >
+                返回检查
+              </button>
+              <button
+                type="button"
+                disabled={submitMut.isPending || !activeReport}
+                onClick={() => {
+                  if (activeReport) {
+                    submitMut.mutate(activeReport);
+                  }
+                }}
+                className="rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69]"
+              >
+                {submitMut.isPending
+                  ? '保存并冻结中…'
+                  : isDirty
+                    ? '自动保存并提交冻结'
+                    : '确认提交冻结'}
+              </button>
+            </div>
           </div>
-          <div>
-            关联实验（{isLocked ? '已冻结版本' : '待冻结'}）：
-            {activeReport.bound_exp_versions.join('、') || '暂无'}
-          </div>
-          {activeReport.pending_exp_note && <div>待补实验：{activeReport.pending_exp_note}</div>}
-          <div className="flex items-center gap-2 pt-1">
-            <span>审阅状态：</span>
-            <StatusTag tone={isLocked ? 'green' : 'amber'}>
-              {activeReport.review_status === 'reviewed'
-                ? '导师已审阅'
-                : activeReport.review_status === 'submitted'
-                  ? '已提交至导师端'
-                  : '草稿未提交'}
-            </StatusTag>
-          </div>
-        </div>
-      </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

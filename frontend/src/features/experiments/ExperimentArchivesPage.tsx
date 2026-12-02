@@ -1,18 +1,65 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Plus } from 'lucide-react';
+import { AlertTriangle, Copy, MessageSquare, Plus, Trash2 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
-import { MetricBar } from '@/components/common/MetricBar';
 import { StatusTag } from '@/components/common/StatusTag';
+import { ExperimentMetricsTable } from '@/components/experiments/ExperimentMetricsTable';
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog';
 import { useProjectId } from '@/hooks/useProjectId';
-import { createExperiment, listExperiments, syncExperimentToMentor } from '@/services/api/experiments';
+import {
+  createExperiment,
+  listExperiments,
+  syncExperimentToMentor,
+} from '@/services/api/experiments';
 import { classifyApiError } from '@/services/errorHandler';
+import {
+  computeNextExperimentVersion,
+  extractErrorMessage,
+  invalidateM4Downstream,
+  m4Routes,
+} from '@/services/m4CrossModule';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
+
+interface MetricDraftRow {
+  key: string;
+  group_name: string;
+  recall_at_10: string;
+  rank_acc: string;
+  latency_ms: string;
+  remark_tag: string;
+  is_ours: boolean;
+}
+
+function makeRowKey(): string {
+  return `row-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function defaultMetricRows(code: string, currentTitle: string): MetricDraftRow[] {
+  return [
+    {
+      key: makeRowKey(),
+      group_name: `${code || 'E02'} 基线对照`,
+      recall_at_10: '78.4',
+      rank_acc: '67.9',
+      latency_ms: '31',
+      remark_tag: '基线',
+      is_ours: false,
+    },
+    {
+      key: makeRowKey(),
+      group_name: currentTitle || '新增单变量改进组',
+      recall_at_10: '83.4',
+      rank_acc: '74.2',
+      latency_ms: '55',
+      remark_tag: '新增版本',
+      is_ours: true,
+    },
+  ];
+}
 
 export function ExperimentArchivesPage() {
   const projectId = useProjectId();
@@ -20,15 +67,20 @@ export function ExperimentArchivesPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
+  const openQuickQa = useUiStore((s) => s.openQuickQa);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [expCode, setExpCode] = useState('E02');
   const [title, setTitle] = useState('E02 · 仅查询重写单变量对照');
   const [envParams, setEnvParams] = useState('单卡 RTX 4090 · 半精度 · 种子 42');
   const [datasetVer, setDatasetVer] = useState('中文检索评测集 v1.2');
-  const [summary, setSummary] = useState('固定候选 20 条，仅启用查询重写后复杂题召回提升至 83.4%，耗时 55ms。');
-  const [recallInput, setRecallInput] = useState('83.4');
-  const [latencyInput, setLatencyInput] = useState('55');
+  const [summary, setSummary] = useState(
+    '固定候选 20 条，仅启用查询重写后复杂题召回提升至 83.4%，耗时 55ms。',
+  );
+  const [designAlert, setDesignAlert] = useState('');
+  const [metricRows, setMetricRows] = useState<MetricDraftRow[]>(() =>
+    defaultMetricRows('E02', 'E02 · 仅查询重写单变量对照'),
+  );
 
   const {
     data: experiments = [],
@@ -45,48 +97,112 @@ export function ExperimentArchivesPage() {
     experiments.find((e) => e.exp_code === 'E02') ||
     experiments[experiments.length - 1];
 
+  const trimmedCode = expCode.trim();
+  const sameCodeExps = experiments.filter((e) => e.exp_code.trim() === trimmedCode);
+  const latestSameCodeExp =
+    sameCodeExps.length > 0 ? sameCodeExps[sameCodeExps.length - 1] : undefined;
+  const previewNextVersion = computeNextExperimentVersion(
+    sameCodeExps.map((e) => e.version_tag),
+  );
+
+  const handleCopyFromLatest = () => {
+    if (!latestSameCodeExp) return;
+    setEnvParams(latestSameCodeExp.env_params);
+    setDatasetVer(latestSameCodeExp.dataset_version);
+    setDesignAlert(latestSameCodeExp.design_alert ?? '');
+    if (latestSameCodeExp.metrics.length > 0) {
+      setMetricRows(
+        latestSameCodeExp.metrics.map((m) => ({
+          key: makeRowKey(),
+          group_name: m.group_name,
+          recall_at_10: String(m.recall_at_10),
+          rank_acc: String(m.rank_acc),
+          latency_ms: String(m.latency_ms),
+          remark_tag: m.remark_tag,
+          is_ours: m.is_ours,
+        })),
+      );
+    }
+    pushToast(
+      `已复制 ${latestSameCodeExp.exp_code} ${latestSameCodeExp.version_tag} 的环境参数与对照基线`,
+      'default',
+    );
+  };
+
+  const updateRowField = <K extends keyof MetricDraftRow>(
+    rowKey: string,
+    field: K,
+    val: MetricDraftRow[K],
+  ) => {
+    setMetricRows((prev) =>
+      prev.map((row) => (row.key === rowKey ? { ...row, [field]: val } : row)),
+    );
+  };
+
+  const addMetricRow = () => {
+    setMetricRows((prev) => [
+      ...prev,
+      {
+        key: makeRowKey(),
+        group_name: `对照组 ${prev.length + 1}`,
+        recall_at_10: '80.0',
+        rank_acc: '70.0',
+        latency_ms: '45',
+        remark_tag: '对照消融',
+        is_ours: false,
+      },
+    ]);
+  };
+
+  const removeMetricRow = (rowKey: string) => {
+    setMetricRows((prev) => (prev.length <= 1 ? prev : prev.filter((r) => r.key !== rowKey)));
+  };
+
   const createMut = useMutation({
-    mutationFn: () =>
-      createExperiment(projectId, {
-        exp_code: expCode,
-        title,
-        env_params: envParams,
-        dataset_version: datasetVer,
-        summary,
-        metrics: [
-          {
-            group_name: `${expCode} 基线对照`,
-            recall_at_10: 78.4,
-            rank_acc: 67.9,
-            latency_ms: 31,
-            remark_tag: '基线',
-            is_ours: false,
-          },
-          {
-            group_name: title,
-            recall_at_10: Number(recallInput) || 83.4,
-            rank_acc: 74.2,
-            latency_ms: Number(latencyInput) || 55,
-            remark_tag: '新增版本',
-            is_ours: true,
-          },
-        ],
-      }),
+    mutationFn: () => {
+      const cleanedMetrics = metricRows
+        .filter((r) => r.group_name.trim().length > 0)
+        .map((r) => ({
+          group_name: r.group_name.trim(),
+          recall_at_10: Number(r.recall_at_10) || 0,
+          rank_acc: Number(r.rank_acc) || 0,
+          latency_ms: Number(r.latency_ms) || 0,
+          remark_tag: r.remark_tag.trim() || (r.is_ours ? '本方案' : '对照'),
+          is_ours: r.is_ours,
+        }));
+
+      return createExperiment(projectId, {
+        exp_code: trimmedCode,
+        title: title.trim(),
+        env_params: envParams.trim(),
+        dataset_version: datasetVer.trim(),
+        summary: summary.trim(),
+        design_alert: designAlert.trim() || undefined,
+        metrics: cleanedMetrics,
+      });
+    },
     onSuccess: (created) => {
-      void queryClient.invalidateQueries({ queryKey: qk.experiments(projectId) });
-      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      void invalidateM4Downstream(queryClient, projectId, ['experiments', 'overview', 'reports']);
       setCreateOpen(false);
-      pushToast(`已新增实验版本 ${created.exp_code} ${created.version_tag}（历史版本保持只读）`, 'success');
-      navigate(`/student/${projectId}/experiments/archives/${created.id}`);
+      pushToast(
+        `已新增实验版本 ${created.exp_code} ${created.version_tag}（历史版本保持只读）`,
+        'success',
+      );
+      navigate(m4Routes.experiment(projectId, created.id));
+    },
+    onError: (err) => {
+      pushToast(extractErrorMessage(err, '归档实验版本失败'), 'error');
     },
   });
 
   const syncMut = useMutation({
     mutationFn: (eid: string) => syncExperimentToMentor(projectId, eid),
     onSuccess: (exp) => {
-      void queryClient.invalidateQueries({ queryKey: qk.experiments(projectId) });
-      void queryClient.invalidateQueries({ queryKey: qk.mentorInspect(projectId) });
+      void invalidateM4Downstream(queryClient, projectId, ['experiments', 'mentor', 'reports']);
       pushToast(`${exp.exp_code} ${exp.version_tag} 已同步至导师端`, 'success');
+    },
+    onError: (err) => {
+      pushToast(extractErrorMessage(err, '同步实验版本至导师端失败'), 'error');
     },
   });
 
@@ -114,6 +230,14 @@ export function ExperimentArchivesPage() {
 
   const handleCreate = (e: FormEvent) => {
     e.preventDefault();
+    if (!trimmedCode || !title.trim()) {
+      pushToast('请填写实验编号与实验标题', 'warning');
+      return;
+    }
+    if (!metricRows.some((r) => r.group_name.trim().length > 0)) {
+      pushToast('请至少填写一行对照组指标名称', 'warning');
+      return;
+    }
     createMut.mutate();
   };
 
@@ -131,7 +255,7 @@ export function ExperimentArchivesPage() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => navigate(`/student/${projectId}/experiments/archives/${item.id}`)}
+                    onClick={() => navigate(m4Routes.experiment(projectId, item.id))}
                     className={`block w-full rounded-[10px] border px-3 py-2.5 text-left ${
                       selected
                         ? 'border-[#93b4dc] bg-[#f8fbff]'
@@ -171,9 +295,42 @@ export function ExperimentArchivesPage() {
             </DialogTrigger>
             <DialogContent
               title="新增实验记录版本"
-              description="同实验号新增批次将自动递增版本号，历史版本与其指标保持只读"
+              description="同实验号新增批次将自动递增版本号，历史版本与其指标保持只读不可覆写"
+              maxWidth="max-w-2xl"
             >
-              <form onSubmit={handleCreate} className="space-y-3">
+              <form
+                onSubmit={handleCreate}
+                className="max-h-[76vh] space-y-3 overflow-y-auto pr-1"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#c9dbf3] bg-[var(--primary-soft)] px-3 py-2 text-[12px] text-[var(--primary-navy)]">
+                  <span>
+                    {sameCodeExps.length > 0 ? (
+                      <>
+                        同编号已有 {sameCodeExps.length} 个版本，本次保存将递增生成{' '}
+                        <strong className="font-mono">
+                          {trimmedCode} {previewNextVersion}
+                        </strong>
+                        ，历史版本保持只读
+                      </>
+                    ) : (
+                      <>
+                        新实验组编号，本次保存将初始化为{' '}
+                        <strong className="font-mono">{trimmedCode || 'E0X'} v1.0</strong>
+                      </>
+                    )}
+                  </span>
+                  {latestSameCodeExp && (
+                    <button
+                      type="button"
+                      onClick={handleCopyFromLatest}
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-[#93b4dc] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[var(--primary-navy)] hover:bg-[#f0f6ff]"
+                    >
+                      <Copy className="h-3 w-3" />
+                      复制同编号最新版本参数与基线
+                    </button>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-3 gap-2.5">
                   <div>
                     <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
@@ -182,6 +339,7 @@ export function ExperimentArchivesPage() {
                     <input
                       value={expCode}
                       onChange={(e) => setExpCode(e.target.value)}
+                      placeholder="如 E02 / E03"
                       className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 font-mono text-[12.5px]"
                     />
                   </div>
@@ -192,52 +350,119 @@ export function ExperimentArchivesPage() {
                     <input
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
+                      placeholder="概括本批次单变量对照或消融主题"
                       className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 text-[12.5px]"
                     />
                   </div>
                 </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
-                    运行环境参数
-                  </label>
-                  <input
-                    value={envParams}
-                    onChange={(e) => setEnvParams(e.target.value)}
-                    className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 text-[12.5px]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
-                    评测数据集版本
-                  </label>
-                  <input
-                    value={datasetVer}
-                    onChange={(e) => setDatasetVer(e.target.value)}
-                    className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 text-[12.5px]"
-                  />
-                </div>
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
-                      前10召回率 (%)
+                      运行环境参数
                     </label>
                     <input
-                      value={recallInput}
-                      onChange={(e) => setRecallInput(e.target.value)}
-                      className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 font-mono text-[12.5px]"
+                      value={envParams}
+                      onChange={(e) => setEnvParams(e.target.value)}
+                      className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 text-[12.5px]"
                     />
                   </div>
                   <div>
                     <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
-                      单次响应耗时 (ms)
+                      评测数据集版本
                     </label>
                     <input
-                      value={latencyInput}
-                      onChange={(e) => setLatencyInput(e.target.value)}
-                      className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 font-mono text-[12.5px]"
+                      value={datasetVer}
+                      onChange={(e) => setDatasetVer(e.target.value)}
+                      className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 text-[12.5px]"
                     />
                   </div>
                 </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label className="text-[12px] font-semibold text-[var(--ink-secondary)]">
+                      对照组指标明细（支持多组基线与消融对比）
+                    </label>
+                    <button
+                      type="button"
+                      onClick={addMetricRow}
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[var(--navy-dark)] hover:bg-[var(--surface-hover)]"
+                    >
+                      <Plus className="h-3 w-3" />
+                      添加对照组
+                    </button>
+                  </div>
+
+                  <div className="space-y-2 rounded-[8px] border border-[var(--line)] bg-[var(--surface-subtle)] p-2.5">
+                    {metricRows.map((row, index) => (
+                      <div
+                        key={row.key}
+                        className="grid grid-cols-[minmax(0,1.5fr)_76px_76px_76px_96px_auto_auto] items-center gap-1.5 rounded-[7px] border border-[var(--line)] bg-white p-2 text-[12px]"
+                      >
+                        <input
+                          value={row.group_name}
+                          onChange={(e) => updateRowField(row.key, 'group_name', e.target.value)}
+                          placeholder={`对照组 ${index + 1} 名称`}
+                          aria-label={`第 ${index + 1} 行对照组名称`}
+                          className="w-full rounded-[6px] border border-[var(--line-strong)] px-2 py-1 text-[12px]"
+                        />
+                        <input
+                          value={row.recall_at_10}
+                          onChange={(e) => updateRowField(row.key, 'recall_at_10', e.target.value)}
+                          placeholder="召回%"
+                          title="前10召回率 (%)"
+                          className="w-full rounded-[6px] border border-[var(--line-strong)] px-2 py-1 font-mono text-[12px]"
+                        />
+                        <input
+                          value={row.rank_acc}
+                          onChange={(e) => updateRowField(row.key, 'rank_acc', e.target.value)}
+                          placeholder="排序%"
+                          title="排序准确率 (%)"
+                          className="w-full rounded-[6px] border border-[var(--line-strong)] px-2 py-1 font-mono text-[12px]"
+                        />
+                        <input
+                          value={row.latency_ms}
+                          onChange={(e) => updateRowField(row.key, 'latency_ms', e.target.value)}
+                          placeholder="耗时ms"
+                          title="单次响应耗时 (ms)"
+                          className="w-full rounded-[6px] border border-[var(--line-strong)] px-2 py-1 font-mono text-[12px]"
+                        />
+                        <input
+                          value={row.remark_tag}
+                          onChange={(e) => updateRowField(row.key, 'remark_tag', e.target.value)}
+                          placeholder="标记(如基线)"
+                          title="标记说明"
+                          className="w-full rounded-[6px] border border-[var(--line-strong)] px-2 py-1 text-[12px]"
+                        />
+                        <label className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap px-1 text-[11.5px] text-[var(--ink-secondary)]">
+                          <input
+                            type="checkbox"
+                            checked={row.is_ours}
+                            onChange={(e) => updateRowField(row.key, 'is_ours', e.target.checked)}
+                            className="rounded border-[var(--line-strong)]"
+                          />
+                          本方案
+                        </label>
+                        <button
+                          type="button"
+                          disabled={metricRows.length <= 1}
+                          onClick={() => removeMetricRow(row.key)}
+                          aria-label="删除对照行"
+                          title="删除此行"
+                          className="rounded-[5px] p-1 text-[var(--muted)] hover:bg-[#fff1f2] hover:text-[var(--crimson)] disabled:opacity-35"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                    <div className="flex justify-between px-1 text-[11px] text-[var(--muted)]">
+                      <span>列顺序：对照组名称 / 召回率(%) / 排序准确率(%) / 耗时(ms) / 标记</span>
+                      <span>耗时 &gt; 200ms 自动触发高延迟红色提示</span>
+                    </div>
+                  </div>
+                </div>
+
                 <div>
                   <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
                     结果小结
@@ -249,6 +474,19 @@ export function ExperimentArchivesPage() {
                     className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 text-[12.5px]"
                   />
                 </div>
+
+                <div>
+                  <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                    实验设计提醒（可选）
+                  </label>
+                  <input
+                    value={designAlert}
+                    onChange={(e) => setDesignAlert(e.target.value)}
+                    placeholder="如：尚未分离重排模块耗时，需在下一版本补充单变量消融"
+                    className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 text-[12.5px]"
+                  />
+                </div>
+
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     type="button"
@@ -260,9 +498,9 @@ export function ExperimentArchivesPage() {
                   <button
                     type="submit"
                     disabled={createMut.isPending}
-                    className="rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12.5px] font-medium text-white"
+                    className="rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69]"
                   >
-                    {createMut.isPending ? '归档中…' : '保存新版本'}
+                    {createMut.isPending ? '归档中…' : `归档 ${previewNextVersion}`}
                   </button>
                 </div>
               </form>
@@ -279,7 +517,9 @@ export function ExperimentArchivesPage() {
                 <StatusTag tone="blue">任务 {activeExp.exp_code}</StatusTag>
                 <StatusTag>{activeExp.version_tag}</StatusTag>
                 {activeExp.synced_to_mentor ? (
-                  <StatusTag tone="green">已同步至导师端 · {activeExp.synced_at}</StatusTag>
+                  <StatusTag tone="green">
+                    已同步至导师端{activeExp.synced_at ? ` · ${activeExp.synced_at}` : ''}
+                  </StatusTag>
                 ) : (
                   <StatusTag tone="neutral">未同步导师</StatusTag>
                 )}
@@ -297,14 +537,21 @@ export function ExperimentArchivesPage() {
                   onClick={() => syncMut.mutate(activeExp.id)}
                   className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px] font-medium hover:bg-[var(--surface-hover)]"
                 >
-                  同步此版本
+                  {syncMut.isPending ? '同步中…' : '同步此版本'}
                 </button>
               )}
               <button
                 type="button"
-                onClick={() => navigate(`/student/${projectId}/qa`)}
-                className="rounded-[6px] border border-[#c9dbf3] bg-[var(--primary-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#dce8f8]"
+                onClick={() =>
+                  openQuickQa({
+                    experiment_id: activeExp.id,
+                    experiment_label: `${activeExp.exp_code} ${activeExp.version_tag}`,
+                    preset_query: `结合 ${activeExp.exp_code} ${activeExp.version_tag} 的对照指标与设计提醒，分析当前瓶颈与下一步消融实验建议`,
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-[6px] border border-[#c9dbf3] bg-[var(--primary-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#dce8f8]"
               >
+                <MessageSquare className="h-3.5 w-3.5" />
                 在问答中分析此结果
               </button>
             </div>
@@ -323,94 +570,50 @@ export function ExperimentArchivesPage() {
           <div className="mb-3.5 grid grid-cols-2 gap-3.5">
             <div className="env-box">
               <div className="text-[11px] text-[var(--muted)]">运行环境与参数</div>
-              <div>{activeExp.env_params}</div>
+              <div>{activeExp.env_params || '未标注运行环境'}</div>
             </div>
             <div className="env-box">
               <div className="text-[11px] text-[var(--muted)]">评测数据集版本</div>
-              <div>{activeExp.dataset_version}</div>
+              <div>{activeExp.dataset_version || '未标注评测数据集'}</div>
             </div>
           </div>
 
-          <div className="mb-3.5 overflow-x-auto rounded-[9px] border border-[var(--line)]">
-            <table className="w-full border-collapse text-left text-[12.5px]">
-              <thead>
-                <tr className="border-b border-[var(--line)] bg-[#f7f9fc] text-[11.5px] font-semibold text-[var(--muted)]">
-                  <th className="px-3.5 py-2.5">对照组设置</th>
-                  <th className="w-[210px] px-3.5 py-2.5">前10召回率</th>
-                  <th className="px-3.5 py-2.5">排序准确率</th>
-                  <th className="w-[190px] px-3.5 py-2.5">单次响应耗时</th>
-                  <th className="px-3.5 py-2.5">标记</th>
-                </tr>
-              </thead>
-              <tbody>
-                {activeExp.metrics.map((m) => (
-                  <tr
-                    key={m.id}
-                    className={`border-b border-[#eef2f6] last:border-b-0 ${
-                      m.is_ours ? 'bg-[#f4fbf8] font-semibold' : 'hover:bg-[#fafcfe]'
-                    }`}
-                  >
-                    <td className="px-3.5 py-2.5">{m.group_name}</td>
-                    <td className="px-3.5 py-2.5">
-                      <MetricBar value={m.recall_at_10} max={100} label={`${m.recall_at_10}%`} tone="teal" />
-                    </td>
-                    <td className="tabular-nums px-3.5 py-2.5">{m.rank_acc}%</td>
-                    <td className="px-3.5 py-2.5">
-                      <MetricBar
-                        value={m.latency_ms}
-                        max={400}
-                        label={`${m.latency_ms}ms`}
-                        isLatencyOverThreshold={m.latency_ms > 200}
-                      />
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      <StatusTag
-                        tone={
-                          m.latency_ms > 200
-                            ? 'red'
-                            : m.is_ours
-                              ? 'green'
-                              : m.remark_tag.includes('掉点')
-                                ? 'amber'
-                                : 'neutral'
-                        }
-                      >
-                        {m.remark_tag}
-                      </StatusTag>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="mb-3.5">
+            <ExperimentMetricsTable metrics={activeExp.metrics} />
           </div>
 
-          <div className="mb-3.5 h-[180px] rounded-[9px] border border-[var(--line)] bg-[var(--surface-subtle)] p-3">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={activeExp.metrics.map((m) => ({
-                  name: m.group_name.slice(0, 12),
-                  召回率: m.recall_at_10,
-                  耗时ms: m.latency_ms,
-                }))}
-                margin={{ top: 8, right: 16, left: -12, bottom: 0 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#4b5c70' }} />
-                <YAxis tick={{ fontSize: 11, fill: '#7a8b9e' }} />
-                <Tooltip />
-                <Bar dataKey="召回率" fill="#0f766e" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="耗时ms" fill="#1e4b85" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {activeExp.metrics.length > 0 && (
+            <div className="mb-3.5 h-[180px] rounded-[9px] border border-[var(--line)] bg-[var(--surface-subtle)] p-3">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={activeExp.metrics.map((m) => ({
+                    name: m.group_name.slice(0, 14),
+                    召回率: m.recall_at_10,
+                    耗时ms: m.latency_ms,
+                  }))}
+                  margin={{ top: 8, right: 16, left: -12, bottom: 0 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#4b5c70' }} />
+                  <YAxis tick={{ fontSize: 11, fill: '#7a8b9e' }} />
+                  <Tooltip />
+                  <Bar dataKey="召回率" fill="#0f766e" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="耗时ms" fill="#1e4b85" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
 
           <div className="rounded-[10px] border border-[var(--line)] bg-[var(--surface-subtle)] px-4 py-3 text-[12.5px]">
             <strong>结果小结：</strong>
-            <span>{activeExp.summary}</span>
+            <span>{activeExp.summary || '暂无结果小结'}</span>
           </div>
         </div>
       ) : (
-        <EmptyState title="暂无实验档案" description="点击左侧「新增实验记录」归档第一组对照数据。" />
+        <EmptyState
+          title="暂无实验档案"
+          description="点击左侧「新增实验记录」归档第一组对照数据。"
+        />
       )}
     </div>
   );
