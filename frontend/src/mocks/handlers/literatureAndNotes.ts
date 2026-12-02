@@ -357,7 +357,7 @@ export const literatureAndNotesHandlers = [
       page_no: body.page_no || 1,
       quote: body.quote || '原文摘录',
       comment: body.comment,
-      task_ref: body.task_ref || 'E02',
+      task_ref: body.task_ref?.trim() ?? '',
       created_at: '刚刚',
     };
     resolved.project.annotations.unshift(ann);
@@ -402,7 +402,7 @@ export const literatureAndNotesHandlers = [
       project_id: resolved.project.overview.id,
       note_type: body.note_type || 'experiment',
       title: body.title || '新建实验记录',
-      task_ref: body.task_ref || 'E03',
+      task_ref: body.task_ref?.trim() ?? '',
       paper_refs: body.paper_refs || [],
       goal: body.goal || '',
       setup: body.setup || '',

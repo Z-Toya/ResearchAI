@@ -8,6 +8,7 @@ import { getProjectOverview } from '@/services/api/projects';
 import { listQaMessages, listQaSessions } from '@/services/api/qa';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
+import type { QaScopeInput } from '@/types/api';
 import { AnswerBubble } from './AnswerBubble';
 
 export function QuickQaDrawer({ projectId }: { projectId: string }) {
@@ -49,12 +50,28 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
     const q = input.trim();
     if (!q) return;
     setInput('');
+    const scope: QaScopeInput = {};
+    if (context?.paper_id) {
+      scope.paper_ids = [context.paper_id];
+    }
+    if (context?.experiment_id) {
+      scope.experiment_ids = [context.experiment_id];
+    }
+    if (context?.note_id) {
+      scope.note_ids = [context.note_id];
+    }
     void sendQuery({
       query: q,
-      scope: context?.paper_id ? { paper_ids: [context.paper_id] } : {},
+      scope,
       model_tier_override: null,
     });
   };
+
+  const focusTag = context?.paper_code
+    ? ` · 聚焦 ${context.paper_code} p.${context.page_no ?? 1}`
+    : context?.experiment_label
+      ? ` · 聚焦 实验 ${context.experiment_label}`
+      : '';
 
   const recentMessages = (messages ?? []).slice(-2);
 
@@ -65,9 +82,7 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
         if (!v) closeQuickQa();
       }}
       title="快捷科研问答"
-      subtitle={`当前范围：${overview?.name ?? projectId}${
-        context?.paper_code ? ` · 聚焦 ${context.paper_code} p.${context.page_no ?? 1}` : ''
-      }`}
+      subtitle={`当前范围：${overview?.name ?? projectId}${focusTag}`}
     >
       <div className="flex-1 overflow-y-auto px-[18px] py-3.5">
         {recentMessages.map((m) => (
@@ -127,7 +142,9 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
           <span>
             {context?.paper_code
               ? `预填范围：${context.paper_code} 第 ${context.page_no ?? 1} 页`
-              : '默认检索当前课题全部已解析资料'}
+              : context?.experiment_label
+                ? `预填范围：实验 ${context.experiment_label}`
+                : '默认检索当前课题全部已解析资料'}
           </span>
           <button
             type="button"

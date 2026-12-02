@@ -5,6 +5,9 @@ export interface QuickQaContext {
   paper_id?: string;
   paper_code?: string;
   page_no?: number;
+  experiment_id?: string;
+  experiment_label?: string;
+  note_id?: string;
   preset_query?: string;
 }
 
