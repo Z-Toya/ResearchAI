@@ -2,8 +2,10 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,17 +22,43 @@ import (
 )
 
 type API struct {
-	DB        *gorm.DB
-	Cfg       config.Config
-	RAG       *ragclient.Client
-	Retrieval service.RetrievalService
-	Model     service.ModelRouter
-	Cache     *router.ChapterCache
+	DB          *gorm.DB
+	Cfg         config.Config
+	RAG         *ragclient.Client
+	Retrieval   service.RetrievalService
+	Model       service.ModelRouter
+	Cache       *router.ChapterCache
+	Evidence    service.EvidenceService
+	Notes       *service.NoteSvc
+	Reading     *service.ReadingSvc
+	Experiments *service.ExperimentSvc
+	Reports     *service.ReportSvc
+	Candidate   service.CandidateService
 }
 
 func New(db *gorm.DB, c config.Config) *API {
 	client := ragclient.New(c.RAG.URL, c.RAG.Token, c.RAG.Timeout)
-	return &API{DB: db, Cfg: c, RAG: client, Retrieval: client, Model: router.Channel{Config: c, HTTP: http.DefaultClient}, Cache: router.NewChapterCache(256)}
+	modelRouter := router.Channel{Config: c, HTTP: http.DefaultClient}
+	cache := router.NewChapterCache(256)
+	isTemp := func(err error) bool { return errors.Is(err, router.ErrTemporary) }
+	ev := service.NewEvidenceService(db)
+	notes := service.NewNoteService(db, ev)
+	exps := service.NewExperimentService(db)
+	reading := service.NewReadingService(db, c, modelRouter, ev, cache, isTemp)
+	reports := service.NewReportService(db, c, modelRouter, ev, exps, isTemp)
+	return &API{
+		DB:          db,
+		Cfg:         c,
+		RAG:         client,
+		Retrieval:   client,
+		Model:       modelRouter,
+		Cache:       cache,
+		Evidence:    ev,
+		Notes:       notes,
+		Reading:     reading,
+		Experiments: exps,
+		Reports:     reports,
+	}
 }
 func (a *API) Routes() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
@@ -73,11 +101,35 @@ func (a *API) Routes() *gin.Engine {
 		"GET /projects/:id/papers/:pid":               a.paper,
 		"GET /projects/:id/papers/:pid/pages":         a.pages,
 		"GET /projects/:id/papers/:pid/file":          a.original,
+		"GET /projects/:id/papers/:pid/keypoints":     a.paperKeypoints,
+		"POST /projects/:id/papers/compare":           a.comparePapers,
+		"GET /projects/:id/annotations":               a.listAnnotations,
+		"POST /projects/:id/annotations":              a.createAnnotation,
+		"PATCH /projects/:id/annotations/:aid":        a.updateAnnotation,
+		"DELETE /projects/:id/annotations/:aid":       a.deleteAnnotation,
+		"GET /projects/:id/notes":                     a.listNotes,
+		"POST /projects/:id/notes":                    a.createNote,
+		"GET /projects/:id/notes/:nid":                a.getNote,
+		"PUT /projects/:id/notes/:nid":                a.updateNote,
+		"GET /projects/:id/experiments":               a.listExperiments,
+		"POST /projects/:id/experiments":              a.createExperiment,
+		"GET /projects/:id/experiments/:eid":          a.getExperiment,
+		"POST /projects/:id/experiments/:eid/sync":    a.syncExperiment,
+		"GET /projects/:id/reports":                   a.listReports,
+		"POST /projects/:id/reports":                  a.createReport,
+		"PUT /projects/:id/reports/:rid":              a.updateReport,
+		"POST /projects/:id/reports/generate":         a.generateReport,
+		"POST /projects/:id/reports/:rid/submit":      a.submitReport,
 	}
 	for _, route := range contracts.Routes() {
 		f := methods[route.Method+" "+strings.TrimPrefix(route.Path, "/api/v1")]
 		if f == nil {
-			f = func(c *gin.Context) { response.Fail(c, 501, 50101, "此业务接口将在后续联调阶段实现") }
+			f = func(c *gin.Context) {
+				if c.Request.Body != nil {
+					_, _ = io.Copy(io.Discard, c.Request.Body)
+				}
+				response.Fail(c, 501, 50101, "此业务接口将在后续联调阶段实现")
+			}
 		}
 		r.Handle(route.Method, route.Path, middleware.Authorize(a.DB, a.Cfg.Auth.Secret, route.Access), f)
 	}

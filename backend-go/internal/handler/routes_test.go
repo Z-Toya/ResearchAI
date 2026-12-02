@@ -117,7 +117,7 @@ func TestM0(t *testing.T) {
 	for _, c := range []struct {
 		path, tok, scope string
 		status           int
-	}{{"/projects", s, "", 200}, {"/projects/proj-a/overview", s, "proj-a", 200}, {"/projects/proj-a/overview", s, "proj-b", 403}, {"/projects/proj-zhang/overview", s, "", 403}, {"/projects/proj-a/notes", m, "", 403}, {"/projects/proj-a/notes", s, "", 501}, {"/projects", "", "", 401}} {
+	}{{"/projects", s, "", 200}, {"/projects/proj-a/overview", s, "proj-a", 200}, {"/projects/proj-a/overview", s, "proj-b", 403}, {"/projects/proj-zhang/overview", s, "", 403}, {"/projects/proj-a/notes", m, "", 403}, {"/projects/proj-a/notes", s, "", 200}, {"/projects/proj-a/planning/config", s, "", 501}, {"/projects", "", "", 401}} {
 		r := call("GET", c.path, "", c.tok, c.scope)
 		if r.Code != c.status {
 			t.Fatalf("%s %d %s", c.path, r.Code, r.Body)
