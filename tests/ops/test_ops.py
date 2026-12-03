@@ -475,6 +475,27 @@ def test_restore_offline_target_never_touches_services(box, state):
                db_projects(other / "db" / "research_ai.db"), out))
 
 
+def test_restore_exported_data_root_offline(box, state):
+    """R10：DATA_ROOT 已在终端/部署脚本里 export 时，--target 仍必须走离线恢复。"""
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    other = box.dir / "exported-target"
+    (other / "db").mkdir(parents=True, exist_ok=True)
+    seed_db(other / "db" / "research_ai.db", 5)
+    live_before = file_digest(box.data / "db" / "research_ai.db")
+    rc, out = box.restore(archive, "--target", other, "--no-safety",
+                          DATA_ROOT=str(box.data))  # 模拟 export DATA_ROOT=/线上目录
+    calls = box.docker_calls()
+    report("R10 已导出 DATA_ROOT 时，离线恢复仍不调用 docker、生产库不变",
+           rc == 0 and calls == [] and file_digest(box.data / "db" / "research_ai.db") == live_before
+           and db_projects(other / "db" / "research_ai.db") == 2,
+           "rc={} calls={} 生产课题数={} 备用课题数={}\n{}".format(
+               rc, calls, db_projects(box.data / "db" / "research_ai.db"),
+               db_projects(other / "db" / "research_ai.db"), out))
+
+
 def test_restore_live_manages_services(box, state):
     """R8 线上恢复：停服 → 恢复 → 起服 → 健康门禁，四件都要发生。"""
     box.reset()
@@ -570,6 +591,7 @@ def main():
         test_restore_safety_backup_targets_target(box)
         test_restore_health_gate(box, state)
         test_restore_offline_target_never_touches_services(box, state)
+        test_restore_exported_data_root_offline(box, state)
         test_restore_live_manages_services(box, state)
         test_restore_live_no_start_keeps_services_down(box, state)
         test_drill_sse(box, state)

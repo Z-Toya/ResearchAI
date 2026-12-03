@@ -136,10 +136,15 @@ for name in uploads indexes; do
 done
 
 # ---------- 3. 解析目标（放在校验之后：坏归档连目标都不问） ----------
+# 关键顺序：**先记住当前生效的数据目录，再给 DATA_ROOT 赋值**。
+# DATA_ROOT 若已被 export，赋值会同步进进程环境；等后面再回读，
+# 读到的就是 --target 的备用目录，于是把"离线恢复"误判成"线上恢复"、反手停掉生产。
+LIVE_DATA_ROOT=$(env_of DATA_ROOT)
+
 if [ -n "$TARGET" ]; then
 	DATA_ROOT=$TARGET
 else
-	DATA_ROOT=$(env_of DATA_ROOT)
+	DATA_ROOT=$LIVE_DATA_ROOT
 fi
 [ -n "$DATA_ROOT" ] || die "未指定恢复目标：用 --target，或先 make init-local 生成 .env"
 
@@ -164,8 +169,8 @@ fi
 # ---------- 5. 判断这次恢复是否会动到"正在运行的那套数据" ----------
 # 只有恢复到当前生效的 DATA_ROOT 时，才需要停服务：那是 Compose 挂载的目录。
 # 恢复到别的目录（--target /tmp/xxx 做演练）属于离线恢复，绝不能顺手把生产停掉。
+# LIVE_DATA_ROOT 在第 3 步（赋值之前）就取好了，这里不能重新读环境——那时已经被覆盖。
 norm_path() { ( cd "$1" 2>/dev/null && pwd -P ) || printf '%s' "$1"; }
-LIVE_DATA_ROOT=$(env_of DATA_ROOT)
 LIVE=0
 if [ -z "$TARGET" ]; then
 	LIVE=1
