@@ -271,6 +271,7 @@ export function PaperComparePage() {
                 {row.cells.map((cell) => {
                   const isNotMentioned = cell.text.trim().startsWith('原文未提及');
                   const isUnverified = Boolean(cell.page_no) && !cell.verified;
+                  const isMissingEvidence = !cell.page_no && !cell.verified && !isNotMentioned;
                   return (
                     <td key={cell.paper_id} className="px-3.5 py-2.5 leading-[1.6]">
                       <span
@@ -296,6 +297,11 @@ export function PaperComparePage() {
                           p.{cell.page_no}
                           {isUnverified ? ' · 待核实' : ''}
                         </button>
+                      ) : isMissingEvidence ? (
+                        <span className="ml-1.5 inline-flex items-center gap-0.5 rounded border border-[#f3d19e] bg-[var(--amber-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--amber)]">
+                          <AlertTriangle className="h-3 w-3" />
+                          证据不足 · 待核实
+                        </span>
                       ) : null}
                     </td>
                   );

@@ -58,17 +58,29 @@ func (s *EvidenceSvc) VerifyPage(ctx context.Context, projectID string, hit Hit)
 	if err != nil {
 		return false, err
 	}
-	if strings.TrimSpace(hit.Excerpt) != "" && !containsNormalized(page.Content, hit.Excerpt) {
+	if strings.TrimSpace(hit.Excerpt) == "" || !containsNormalized(page.Content, hit.Excerpt) {
 		return false, nil
 	}
 	return true, nil
 }
 
-// VerifyPaperExcerpt 核验论文指定页是否存在且就绪，可选比对摘录是否在页文本中。
-// 当论文在本课题不存在或状态为 deleting/deleted 时，返回 verified=false, sourceRemoved=true。
+// VerifyPaperExcerpt 核验论文指定页是否存在且就绪，并强制比对非空摘录是否在页文本中。
+// 空摘录一律返回 verified=false（证据不足）；当论文在本课题不存在或已删除时返回 sourceRemoved=true。
 func (s *EvidenceSvc) VerifyPaperExcerpt(ctx context.Context, projectID, paperID string, pageNo int, excerpt string) (bool, bool, error) {
-	if projectID == "" || strings.TrimSpace(paperID) == "" {
+	page, pageValid, removed, err := s.verifyPaperPage(ctx, projectID, paperID, pageNo)
+	if err != nil || removed || !pageValid {
+		return false, removed, err
+	}
+	if strings.TrimSpace(excerpt) == "" {
 		return false, false, nil
+	}
+	return containsNormalized(page.Content, excerpt), false, nil
+}
+
+// verifyPaperPage 仅核验论文属于当前课题、解析就绪且目标页码存在（供内联页码锚点与摘录核验共用）。
+func (s *EvidenceSvc) verifyPaperPage(ctx context.Context, projectID, paperID string, pageNo int) (model.PaperPage, bool, bool, error) {
+	if projectID == "" || strings.TrimSpace(paperID) == "" {
+		return model.PaperPage{}, false, false, nil
 	}
 	var paper model.Paper
 	err := s.DB.WithContext(ctx).
@@ -76,19 +88,19 @@ func (s *EvidenceSvc) VerifyPaperExcerpt(ctx context.Context, projectID, paperID
 		Where("id = ?", paperID).
 		Take(&paper).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, true, nil
+		return model.PaperPage{}, false, true, nil
 	}
 	if err != nil {
-		return false, false, err
+		return model.PaperPage{}, false, false, err
 	}
 	if paper.ParseStatus == "deleting" || paper.ParseStatus == "deleted" {
-		return false, true, nil
+		return model.PaperPage{}, false, true, nil
 	}
 	if paper.ParseStatus != "ready" || pageNo <= 0 {
-		return false, false, nil
+		return model.PaperPage{}, false, false, nil
 	}
 	if paper.PageCount != nil && pageNo > *paper.PageCount {
-		return false, false, nil
+		return model.PaperPage{}, false, false, nil
 	}
 
 	var page model.PaperPage
@@ -97,15 +109,12 @@ func (s *EvidenceSvc) VerifyPaperExcerpt(ctx context.Context, projectID, paperID
 		Where("paper_id = ? AND page_no = ?", paperID, pageNo).
 		Take(&page).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, false, nil
+		return model.PaperPage{}, false, false, nil
 	}
 	if err != nil {
-		return false, false, err
+		return model.PaperPage{}, false, false, err
 	}
-	if strings.TrimSpace(excerpt) == "" {
-		return true, false, nil
-	}
-	return containsNormalized(page.Content, excerpt), false, nil
+	return page, true, false, nil
 }
 
 // VerifyExperiment 核验实验版本是否存在且属于本课题（支持按 expID 或 expCode+versionTag）。
@@ -259,22 +268,16 @@ func (s *EvidenceSvc) VerifyAnchors(ctx context.Context, projectID string, texts
 				out = append(out, ref)
 				continue
 			}
-			verified, removed, err := s.VerifyPaperExcerpt(ctx, projectID, a.targetID, pageNo, "")
+			page, pageValid, removed, err := s.verifyPaperPage(ctx, projectID, a.targetID, pageNo)
 			if err != nil {
 				return nil, err
 			}
-			ref.Verified = verified
+			ref.Verified = pageValid
 			ref.SourceRemoved = removed
 			if removed {
 				ref.Excerpt = "来源已移除"
-			} else if verified {
-				var page model.PaperPage
-				if err := s.DB.WithContext(ctx).
-					Scopes(model.ScopeByProject(projectID)).
-					Where("paper_id = ? AND page_no = ?", a.targetID, pageNo).
-					Take(&page).Error; err == nil {
-					ref.Excerpt = truncateRunes(strings.TrimSpace(page.Content), 80)
-				}
+			} else if pageValid {
+				ref.Excerpt = truncateRunes(strings.TrimSpace(page.Content), 80)
 			}
 			out = append(out, ref)
 

@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gorm.io/gorm"
+	"researchai/internal/config"
 	"researchai/internal/model"
 )
 
@@ -188,5 +190,143 @@ func TestEvidenceService_VerifyExperimentNoteAndAnchors(t *testing.T) {
 	// n-exp-1 -> verified=true
 	if refs[6].Kind != "note" || !refs[6].Verified || refs[6].Excerpt == "" {
 		t.Fatalf("unexpected ref[6] n-exp-1: %+v", refs[6])
+	}
+}
+
+type raceHookEvidence struct {
+	EvidenceService
+	onVerifyAnchors func()
+}
+
+func (h *raceHookEvidence) VerifyAnchors(ctx context.Context, projectID string, texts ...string) ([]CitationRef, error) {
+	if h.onVerifyAnchors != nil {
+		fn := h.onVerifyAnchors
+		h.onVerifyAnchors = nil
+		fn()
+	}
+	return h.EvidenceService.VerifyAnchors(ctx, projectID, texts...)
+}
+
+type staticLiveModel struct {
+	reply string
+}
+
+func (m staticLiveModel) Stream(_ context.Context, _, _, _ string, write func(string) error) (*Usage, error) {
+	return &Usage{In: 20, Out: 40}, write(m.reply)
+}
+
+func TestEvidenceAndReading_StrictExcerptAndMissingEvidenceSeparation(t *testing.T) {
+	db := openSeededServiceDB(t)
+	ev := NewEvidenceService(db)
+	ctx := context.Background()
+
+	// 1. 存在的页码但摘录为空/空白时，VerifyPaperExcerpt 与 VerifyPage 均必须返回 verified=false
+	verified, removed, err := ev.VerifyPaperExcerpt(ctx, "proj-a", "pA", 4, "   ")
+	if err != nil || verified || removed {
+		t.Fatalf("expected empty excerpt on valid page to return verified=false removed=false, got verified=%v removed=%v err=%v", verified, removed, err)
+	}
+	pageOk, err := ev.VerifyPage(ctx, "proj-a", Hit{PaperID: "pA", PageNo: 4, Excerpt: ""})
+	if err != nil || pageOk {
+		t.Fatalf("expected VerifyPage with empty excerpt to return false, got ok=%v err=%v", pageOk, err)
+	}
+
+	// 2. Live 要点提取：区分 (a) 摘录匹配 (b) 页码有效但空摘录 (c) 缺页码证据不足 (d) 显式原文未提及
+	cfg := config.Config{}
+	cfg.Router.Mode = "live"
+	llmJSON := `{"items":[` +
+		`{"key":"matched","label":"研究问题","value":"大规模语料评测","page_no":4,"excerpt":"880 万文档","is_not_mentioned":false},` +
+		`{"key":"empty_excerpt","label":"空摘录项","value":"模型未给摘录","page_no":4,"excerpt":"","is_not_mentioned":false},` +
+		`{"key":"missing_page","label":"学习率设置","value":"采用余弦退火学习率 2e-5","page_no":null,"excerpt":"","is_not_mentioned":false},` +
+		`{"key":"not_mentioned","label":"温度参数","value":"原文未提及","page_no":null,"excerpt":"","is_not_mentioned":true}` +
+		`]}`
+	readSvc := NewReadingService(db, cfg, staticLiveModel{reply: llmJSON}, ev, nil, nil)
+	resp, err := readSvc.GetPaperKeypoints(ctx, "proj-a", "pA", "trace-pr5")
+	if err != nil || len(resp.Items) != 4 {
+		t.Fatalf("unexpected keypoints resp: %+v err=%v", resp, err)
+	}
+
+	// (a) 页码有效且摘录匹配 -> verified=true, is_not_mentioned=false
+	if !resp.Items[0].Verified || resp.Items[0].IsNotMentioned || resp.Items[0].PageNo == nil || *resp.Items[0].PageNo != 4 {
+		t.Fatalf("expected item[0] verified=true: %+v", resp.Items[0])
+	}
+	// (b) 页码有效但摘录为空 -> verified=false, is_not_mentioned=false
+	if resp.Items[1].Verified || resp.Items[1].IsNotMentioned || resp.Items[1].PageNo == nil || *resp.Items[1].PageNo != 4 {
+		t.Fatalf("expected item[1] empty excerpt verified=false: %+v", resp.Items[1])
+	}
+	// (c) 有结论但未定位到页码 -> verified=false, is_not_mentioned=false（绝不标成原文未提及）
+	if resp.Items[2].Verified || resp.Items[2].IsNotMentioned || resp.Items[2].PageNo != nil {
+		t.Fatalf("expected item[2] missing page to keep is_not_mentioned=false and verified=false: %+v", resp.Items[2])
+	}
+	// (d) 显式原文未提及 -> is_not_mentioned=true, verified=true, page_no=nil
+	if !resp.Items[3].IsNotMentioned || !resp.Items[3].Verified || resp.Items[3].PageNo != nil {
+		t.Fatalf("expected item[3] explicit not mentioned: %+v", resp.Items[3])
+	}
+}
+
+func TestReportService_ConcurrentSaveAndSubmit_Conflict409(t *testing.T) {
+	db := openSeededServiceDB(t)
+	ev := &raceHookEvidence{EvidenceService: NewEvidenceService(db)}
+	repSvc := NewReportService(db, config.Config{}, nil, ev, nil, nil)
+	ctx := context.Background()
+
+	// 场景 A：提交先落库 -> 并发晚到的保存必须返回 409/40901，不得伪造保存成功
+	rep1, err := repSvc.CreateReport(ctx, "proj-a", CreateReportInput{
+		Title:        "并发测试报告 1",
+		BackgroundMd: "初始背景 [[paper:pA:2|论文A p.2]]",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev.onVerifyAnchors = func() {
+		if _, subErr := repSvc.SubmitReport(ctx, "proj-a", rep1.ID); subErr != nil {
+			t.Errorf("concurrent submit failed: %v", subErr)
+		}
+	}
+	lateBg := "晚到的未入库修改 [[paper:pB:6|论文B p.6]]"
+	_, updErr := repSvc.UpdateReport(ctx, "proj-a", rep1.ID, UpdateReportInput{
+		BackgroundMd: &lateBg,
+	})
+	appErr, ok := AsAppError(updErr)
+	if !ok || appErr.Status != 409 || appErr.Code != 40901 {
+		t.Fatalf("expected 409/40901 when save loses race to submit, got err=%v", updErr)
+	}
+
+	// 场景 B：保存先落库 -> 拿着旧快照计算的并发提交必须返回 409/40901，绝不把新版正文和旧绑定混冻
+	rep2, err := repSvc.CreateReport(ctx, "proj-a", CreateReportInput{
+		Title:        "并发测试报告 2",
+		BackgroundMd: "旧版正文仅含 pA [[paper:pA:2|论文A p.2]]",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev.onVerifyAnchors = func() {
+		newerBg := "新版正文新增了 pB [[paper:pA:2|论文A p.2]] [[paper:pB:6|论文B p.6]]"
+		if _, saveErr := repSvc.UpdateReport(ctx, "proj-a", rep2.ID, UpdateReportInput{
+			BackgroundMd: &newerBg,
+		}); saveErr != nil {
+			t.Errorf("concurrent save failed: %v", saveErr)
+		}
+	}
+	_, subErr := repSvc.SubmitReport(ctx, "proj-a", rep2.ID)
+	appErr2, ok2 := AsAppError(subErr)
+	if !ok2 || appErr2.Status != 409 || appErr2.Code != 40901 {
+		t.Fatalf("expected 409/40901 when submit loses race to save, got err=%v", subErr)
+	}
+	var dbRow2 model.StageReport
+	if err := db.Where("id = ?", rep2.ID).Take(&dbRow2).Error; err != nil {
+		t.Fatal(err)
+	}
+	if dbRow2.ReviewStatus != "draft" || !strings.Contains(dbRow2.BoundPaperIDsJSON, "pB") {
+		t.Fatalf("expected rep2 to remain uncorrupted draft with pB binding, got status=%s bound=%s", dbRow2.ReviewStatus, dbRow2.BoundPaperIDsJSON)
+	}
+
+	// 场景 C：跨标签页携带陈旧 expected_background_md 提交时返回 409/40901
+	staleBg := "旧标签页看到的过时背景"
+	_, staleSubErr := repSvc.SubmitReport(ctx, "proj-a", rep2.ID, SubmitReportInput{
+		ExpectedBackgroundMd: &staleBg,
+	})
+	appErr3, ok3 := AsAppError(staleSubErr)
+	if !ok3 || appErr3.Status != 409 || appErr3.Code != 40901 {
+		t.Fatalf("expected 409/40901 for stale expected_background_md, got err=%v", staleSubErr)
 	}
 }

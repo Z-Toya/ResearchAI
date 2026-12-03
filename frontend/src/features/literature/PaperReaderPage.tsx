@@ -636,46 +636,61 @@ export function PaperReaderPage() {
               </div>
             ) : (
               (keypointsData?.items ?? []).map((kp) => {
-                const isUnverified = !kp.is_not_mentioned && kp.page_no !== null && !kp.verified;
+                const isExplicitNotMentioned = Boolean(kp.is_not_mentioned);
+                const isMissingEvidence = !isExplicitNotMentioned && kp.page_no === null;
+                const isUnverifiedPage =
+                  !isExplicitNotMentioned && kp.page_no !== null && !kp.verified;
+                const needsAttention = isMissingEvidence || isUnverifiedPage;
+
                 return (
                   <div
                     key={kp.key}
                     className={`rounded-[10px] border p-3 ${
-                      isUnverified
+                      needsAttention
                         ? 'border-[#f3d19e] bg-[#fffdf5]'
                         : 'border-[var(--line)] bg-[var(--surface-subtle)]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <strong className="text-[13px] text-[var(--navy-dark)]">{kp.label}</strong>
-                      {kp.is_not_mentioned || kp.page_no === null ? (
+                      {isExplicitNotMentioned ? (
                         <StatusTag>原文未提及</StatusTag>
+                      ) : isMissingEvidence ? (
+                        <StatusTag tone="amber">
+                          <AlertTriangle className="h-3 w-3" />
+                          证据不足 · 待核实
+                        </StatusTag>
                       ) : (
                         <button
                           type="button"
                           onClick={() => kp.page_no && jumpToPage(kp.page_no)}
                           className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
-                            isUnverified
+                            isUnverifiedPage
                               ? 'border border-[#f3d19e] bg-[var(--amber-soft)] text-[var(--amber)] hover:bg-[#fce8c3]'
                               : 'bg-[var(--primary-soft)] text-[var(--primary-navy)] hover:bg-[#dce8f8]'
                           }`}
                         >
-                          {isUnverified && <AlertTriangle className="h-3 w-3" />}
+                          {isUnverifiedPage && <AlertTriangle className="h-3 w-3" />}
                           p.{kp.page_no}
-                          {isUnverified ? ' · 待核实' : ''}
+                          {isUnverifiedPage ? ' · 待核实' : ''}
                         </button>
                       )}
                     </div>
                     <p
                       className={`mt-1 text-[12px] leading-[1.6] ${
-                        kp.is_not_mentioned ? 'italic text-[var(--muted)]' : 'text-[var(--ink)]'
+                        isExplicitNotMentioned ? 'italic text-[var(--muted)]' : 'text-[var(--ink)]'
                       }`}
                     >
                       {kp.value}
                     </p>
-                    {isUnverified && (
+                    {isMissingEvidence && (
                       <div className="mt-1.5 text-[11px] text-[var(--amber)]">
-                        提示：该条摘录未能与第 {kp.page_no} 页原文完全匹配，建议点击页码人工核对原页表述。
+                        提示：未定位到具体页码或原文摘录证据，不代表原文未涉及，请结合全文人工核对。
+                      </div>
+                    )}
+                    {isUnverifiedPage && (
+                      <div className="mt-1.5 text-[11px] text-[var(--amber)]">
+                        提示：缺少匹配原文摘录或摘录与第 {kp.page_no} 页原文不一致，建议点击页码人工核对原页表述。
                       </div>
                     )}
                   </div>

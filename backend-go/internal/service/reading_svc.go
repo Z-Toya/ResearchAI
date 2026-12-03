@@ -140,7 +140,7 @@ func (s *ReadingSvc) GetPaperKeypoints(ctx context.Context, projectID, paperID, 
 	if len(pages) > 0 {
 		pageRange = fmt.Sprintf("%d-%d", pages[0].PageNo, pages[len(pages)-1].PageNo)
 	}
-	cacheKey := sha256Hex(fmt.Sprintf("%s|%s|%d|%s|keypoints|v1", projectID, paper.ID, paper.IndexVersion, pageRange))
+	cacheKey := sha256Hex(fmt.Sprintf("%s|%s|%d|%s|keypoints|v2", projectID, paper.ID, paper.IndexVersion, pageRange))
 
 	// 1. 内存 LRU 缓存命中
 	if s.Cache != nil {
@@ -216,13 +216,23 @@ func (s *ReadingSvc) GetPaperKeypoints(ctx context.Context, projectID, paperID, 
 		if item.Label == "" {
 			item.Label = item.Key
 		}
-		if item.IsNotMentioned || item.PageNo == nil || strings.Contains(item.Value, "原文未提及") {
+		if item.IsNotMentioned || isExplicitNotMentionedText(item.Value) {
 			item.IsNotMentioned = true
 			item.PageNo = nil
 			item.Verified = true
 			if item.Value == "" {
 				item.Value = "原文未提及，需在复现实验中自行验证。"
 			}
+		} else if item.Value == "" {
+			item.Value = "证据不足，待人工核对原文。"
+			item.IsNotMentioned = false
+			item.PageNo = nil
+			item.Verified = false
+		} else if item.PageNo == nil || *item.PageNo <= 0 {
+			// 模型给出了结论但未给出有效页码：属于“缺少定位证据（证据不足）”，绝不伪装为“原文未提及”
+			item.IsNotMentioned = false
+			item.PageNo = nil
+			item.Verified = false
 		} else {
 			verified, _, verifyErr := s.Evidence.VerifyPaperExcerpt(ctx, projectID, paper.ID, *item.PageNo, r.Excerpt)
 			if verifyErr != nil {
@@ -345,15 +355,21 @@ func (s *ReadingSvc) ComparePapers(ctx context.Context, projectID string, paperI
 				PageNo:  rc.PageNo,
 			}
 			if !exists || cell.Text == "" {
-				cell.Text = "原文未提及"
+				cell.Text = "证据不足（待核对原文）"
 				cell.PageNo = nil
 				cell.Verified = false
-			} else if cell.PageNo != nil {
+			} else if isExplicitNotMentionedText(cell.Text) {
+				cell.PageNo = nil
+				cell.Verified = true
+			} else if cell.PageNo != nil && *cell.PageNo > 0 {
 				ok, _, verifyErr := s.Evidence.VerifyPaperExcerpt(ctx, projectID, p.ID, *cell.PageNo, rc.Excerpt)
 				if verifyErr != nil {
 					return PaperCompareResponse{}, verifyErr
 				}
 				cell.Verified = ok
+			} else {
+				cell.PageNo = nil
+				cell.Verified = false
 			}
 			verifiedCells = append(verifiedCells, cell)
 		}
@@ -465,12 +481,14 @@ func buildDeterministicKeypoints(paper model.Paper, pages []model.PaperPage) []r
 	// 检查原文是否真实给出了具体温度数值，若未提及或明确写“未报告”则标为 原文未提及
 	hyperVal := "原文未提及，需在复现实验中自行验证。"
 	var hyperPage *int
+	hyperExcerpt := ""
 	hyperNotMentioned := true
 	for _, pg := range pages {
 		if strings.Contains(pg.Content, "温度=") || strings.Contains(pg.Content, "temperature=") {
 			pno := pg.PageNo
 			hyperPage = &pno
 			hyperVal = truncateRunes(pg.Content, 60)
+			hyperExcerpt = extractShortSnippet(pg.Content, 24)
 			hyperNotMentioned = false
 			break
 		}
@@ -514,7 +532,7 @@ func buildDeterministicKeypoints(paper model.Paper, pages []model.PaperPage) []r
 			Label:          "负采样温度参数",
 			Value:          hyperVal,
 			PageNo:         hyperPage,
-			Excerpt:        "",
+			Excerpt:        hyperExcerpt,
 			IsNotMentioned: hyperNotMentioned,
 		},
 	}
@@ -636,6 +654,11 @@ func matchBestPage(pages []model.PaperPage, keywords []string) (*int, string) {
 	return &pno, excerpt
 }
 
+func isExplicitNotMentionedText(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return strings.HasPrefix(trimmed, "原文未提及") || trimmed == "未提及"
+}
+
 func extractShortSnippet(content string, maxRunes int) string {
 	clean := strings.TrimSpace(content)
 	if clean == "" {
@@ -653,7 +676,7 @@ func extractShortSnippet(content string, maxRunes int) string {
 func buildKeypointsPrompt(paper model.Paper, pages []model.PaperPage) string {
 	var b strings.Builder
 	b.WriteString("你是严谨的学术文献要点提取助手。仅依据下方提供的论文元信息与分页原文输出严格 JSON，绝不编造原文未出现的数值或页码。\n")
-	b.WriteString("若某项信息（如超参温度、算力配置等）原文未提及，必须输出 value=\"原文未提及\"、page_no=null、is_not_mentioned=true。\n")
+	b.WriteString("仅当原文确实未涉及某维度时，才输出 value=\"原文未提及\"、page_no=null、is_not_mentioned=true；若能归纳结论但不确定页码或找不到连续原文摘录，保持 is_not_mentioned=false 并将 page_no 置 null，严禁把缺少定位证据写成原文未提及。\n")
 	b.WriteString("返回格式（仅返回 JSON，不要附加解释）：\n")
 	b.WriteString(`{"items":[{"key":"focus|dataset|compute|limitation|hyperparams","label":"中文维度名","value":"提炼结论","page_no":4,"excerpt":"来自该页的连续原文片段","is_not_mentioned":false}]}` + "\n\n")
 	fmt.Fprintf(&b, "论文：%s《%s》（%s %s）\n", paper.Code, paper.Title, paper.Venue, paper.Year)
