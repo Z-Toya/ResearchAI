@@ -165,6 +165,47 @@ class Client(object):
         return resp, parse_sse(resp.text)
 
 
+def progress_rows(data):
+    """从导师总览的 data 里取出学生进度行。
+
+    契约（frontend/src/types/domain.ts 的 MentorOverviewResponse）：data 是对象，
+    进度在 data.students 数组里。早期实现直接返回数组，这里一并兼容，
+    但**绝不会把对象当成数组去遍历键名**——那会拿到字符串而不是记录。
+    """
+    if isinstance(data, dict):
+        rows = data.get("students")
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    if isinstance(data, list):
+        return [row for row in data if isinstance(row, dict)]
+    return []
+
+
+def selftest():
+    """形状自检：不联网，只验证解析器对契约形状与历史形状的处理。"""
+    cases = [
+        ("契约形状 data.students", {"students": [{"project_id": "proj-a"}, {"project_id": "proj-b"}]}, 2),
+        ("历史形状 data 为数组", [{"project_id": "proj-a"}], 1),
+        ("空对象", {}, 0),
+        ("students 不是数组", {"students": "oops"}, 0),
+        ("data 是字符串", "unexpected", 0),
+        ("数组里混入非对象", [{"project_id": "proj-a"}, "oops", 3], 1),
+    ]
+    ok_all = True
+    for label, payload, want in cases:
+        got = len(progress_rows(payload))
+        if got != want:
+            ok_all = False
+            print("✗ {}：期望 {} 行，实际 {} 行".format(label, want, got))
+        else:
+            print("✓ {}：{} 行".format(label, got))
+    row = progress_rows({"students": [{"project_id": "proj-a"}]})
+    if not row or row[0].get("project_id") != "proj-a":
+        ok_all = False
+        print("✗ 解析后的记录字段不可读（遍历到了键名？）")
+    print("形状自检{}".format("通过" if ok_all else "失败"))
+    return 0 if ok_all else 1
+
+
 def parse_sse(text):
     events = []
     for block in (text or "").strip().split("\n\n"):
@@ -541,8 +582,12 @@ def case_a07(ctx):
     if overview.unimplemented:
         ctx.skip("GET /mentor/overview 未实现")
     ctx.ok("导师总览可读", overview.ok)
+    # 契约见 frontend/src/types/domain.ts 的 MentorOverviewResponse：data 是对象，进度在 data.students。
+    # 早期版本把 data 当数组遍历，后端一旦按约定返回对象，遍历到的就是键名而不是记录。
+    payload = overview.data if isinstance(overview.data, dict) else {}
+    ctx.ok("导师总览按 data.students 返回数组", isinstance(payload.get("students"), list))
     ctx.ok("导师总览包含本课题", any(
-        (row.get("project_id") or row.get("id")) == project for row in (overview.data or [])))
+        row.get("project_id") == project for row in progress_rows(overview.data)))
 
     inspect = mentor.get("/api/v1/projects/{}/mentor/experiments".format(project))
     if inspect.unimplemented:
@@ -723,6 +768,7 @@ def build_parser():
     parser.add_argument("--admin-password")
     parser.add_argument("--only", help="只跑指定用例，逗号分隔，例如 A01,A05")
     parser.add_argument("--list", action="store_true", help="只列出用例清单")
+    parser.add_argument("--selftest", action="store_true", help="只跑响应形状自检，不联网")
     parser.add_argument("--reports-dir", default=str(ROOT / "reports"))
     parser.add_argument("--quiet", action="store_true", help="只输出汇总，不打印每条子项")
     return parser
@@ -835,6 +881,9 @@ def main(argv=None):
             pass
 
     args = build_parser().parse_args(argv)
+
+    if args.selftest:
+        return selftest()
 
     if args.list:
         for cid, title, owner, _ in CASES:
