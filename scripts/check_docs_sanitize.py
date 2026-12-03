@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -61,6 +62,24 @@ def password_rule(lineno_line: str):
 
 
 def markdown_files() -> list:
+    if (ROOT / ".git").exists():
+        proc = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            tracked_or_unignored = []
+            for raw in proc.stdout.decode("utf-8", errors="replace").split("\0"):
+                if not raw or not raw.endswith(".md"):
+                    continue
+                rel = Path(raw)
+                if len(rel.parts) == 1 or (rel.parts and rel.parts[0] == "docs"):
+                    full = ROOT / rel
+                    if full.is_file() and not any(part in EXCLUDE_DIRS for part in full.parts):
+                        tracked_or_unignored.append(full)
+            return sorted(tracked_or_unignored)
+
     files = sorted(ROOT.glob("*.md"))
     docs = ROOT / "docs"
     if docs.is_dir():
