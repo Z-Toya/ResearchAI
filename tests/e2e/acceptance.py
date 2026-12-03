@@ -599,18 +599,29 @@ def case_a07(ctx):
         {"target_ref": target, "category": "review", "content": "验收意见：请补齐对照组"},
     )
     ctx.ok("导师下发指导意见成功", feedback.ok)
+    # 契约见 frontend createFeedback：返回 MentorFeedback 对象，id 拿去核对回执。
+    created_id = (feedback.data or {}).get("id") if isinstance(feedback.data, dict) else None
+    ctx.ok("下发接口返回意见 id", bool(created_id))
+    need(bool(created_id), "新建指导意见没有返回 id，无法核对回执")
+
     student_view = student.get("/api/v1/projects/{}/feedbacks".format(project))
-    ctx.ok("学生可见未读意见", student_view.ok)
-    unread = [row for row in (student_view.data or []) if row.get("status") == "unread"]
-    ctx.ok("意见状态为 unread", bool(unread))
-    need(bool(unread), "缺少未读意见")
+    ctx.ok("学生可见指导意见列表", student_view.ok)
+    rows = [row for row in (student_view.data or []) if isinstance(row, dict)]
+    mine = [row for row in rows if row.get("id") == created_id]
+    # 必须核对"刚发的那一条"，不能拿列表里任意一条未读顶替：
+    # 否则新意见对学生不可见时，旧意见会让这条检查假通过。
+    ctx.ok("刚下发的意见对学生可见", bool(mine))
+    need(bool(mine), "学生列表里找不到刚下发的意见（id={}）".format(created_id))
+    ctx.ok("刚下发的意见状态为 unread", mine[0].get("status") == "unread")
+
     confirm = student.post(
-        "/api/v1/projects/{}/feedbacks/{}/confirm".format(project, unread[0]["id"]), {})
+        "/api/v1/projects/{}/feedbacks/{}/confirm".format(project, created_id), {})
     ctx.ok("学生确认回执成功", confirm.ok)
     refreshed = student.get("/api/v1/projects/{}/feedbacks".format(project))
-    confirmed = [row for row in (refreshed.data or []) if row.get("id") == unread[0]["id"]]
-    ctx.ok("确认后状态变为 confirmed",
-           bool(confirmed) and confirmed[0].get("status") == "confirmed")
+    updated = [row for row in (refreshed.data or [])
+               if isinstance(row, dict) and row.get("id") == created_id]
+    ctx.ok("确认后该条状态变为 confirmed",
+           bool(updated) and updated[0].get("status") == "confirmed")
 
 
 def case_a08(ctx):
