@@ -2,15 +2,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { ApiErrorFallback } from '@/components/common/ApiErrorFallback';
 import { EmptyState } from '@/components/common/EmptyState';
-import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag } from '@/components/common/StatusTag';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { useProjectId } from '@/hooks/useProjectId';
 import { deleteAnnotation, listAnnotations } from '@/services/api/annotations';
 import { createNote, listNotes, updateNote } from '@/services/api/notes';
 import { listPapers } from '@/services/api/papers';
-import { classifyApiError } from '@/services/errorHandler';
 import {
   extractErrorMessage,
   invalidateM4Downstream,
@@ -89,11 +88,20 @@ export function NotesPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [newNoteType, setNewNoteType] = useState<'experiment' | 'reading'>('experiment');
   const [newTitle, setNewTitle] = useState('');
-  const [newTaskRef, setNewTaskRef] = useState('E03');
+  const [newTaskRef, setNewTaskRef] = useState('');
   const [newSelectedCodes, setNewSelectedCodes] = useState<string[]>([]);
   const [newExtraRef, setNewExtraRef] = useState('');
   const [newGoal, setNewGoal] = useState('');
   const [newSetup, setNewSetup] = useState('');
+
+  // 切换课题空间时重置筛选、搜索与弹窗状态
+  useEffect(() => {
+    setFilterType('all');
+    setSearchKeyword('');
+    setConfirmDeleteAnnId(null);
+    setCreateOpen(false);
+    setCustomRefInput('');
+  }, [projectId]);
 
   useEffect(() => {
     if (activeNote) {
@@ -106,13 +114,23 @@ export function NotesPage() {
       setSetup(activeNote.setup);
       setObservation(activeNote.observation);
       setNextStep(activeNote.next_step);
+    } else {
+      setEditNoteType('experiment');
+      setTitle('');
+      setEditTaskRef('');
+      setEditPaperRefs([]);
+      setCustomRefInput('');
+      setGoal('');
+      setSetup('');
+      setObservation('');
+      setNextStep('');
     }
   }, [activeNote]);
 
   const openCreateDialog = () => {
     setNewNoteType('experiment');
     setNewTitle('');
-    setNewTaskRef(taskSuggestions[0]?.task_code ?? 'E03');
+    setNewTaskRef(taskSuggestions[0]?.task_code ?? '');
     setNewSelectedCodes(papers[0] ? [papers[0].code] : []);
     setNewExtraRef('');
     setNewGoal('');
@@ -231,11 +249,10 @@ export function NotesPage() {
   }
 
   if (error) {
-    const action = classifyApiError(error);
     return (
-      <ErrorState
-        message={action.kind === 'error_state' ? action.message : '加载研究笔记失败'}
-        traceId={action.kind === 'error_state' ? action.traceId : undefined}
+      <ApiErrorFallback
+        error={error}
+        fallbackMessage="加载研究笔记失败"
         onRetry={() => void refetch()}
       />
     );
@@ -492,7 +509,7 @@ export function NotesPage() {
                     value={editTaskRef}
                     onChange={(e) => setEditTaskRef(e.target.value)}
                     list={taskSuggestions.length > 0 ? taskDatalistId : undefined}
-                    placeholder="如 E02 / E03（可留空）"
+                    placeholder="关联任务号（可留空）"
                     className="w-full rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 font-mono text-[12px]"
                   />
                 </div>
@@ -531,7 +548,7 @@ export function NotesPage() {
                           addEditRef(customRefInput);
                         }
                       }}
-                      placeholder="输入如 论文A p.4 或 E02 v2.1"
+                      placeholder="输入本课题文献页码或实验版本引用"
                       className="w-full rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px]"
                     />
                     <button
@@ -665,7 +682,7 @@ export function NotesPage() {
                   value={newTaskRef}
                   onChange={(e) => setNewTaskRef(e.target.value)}
                   list={taskSuggestions.length > 0 ? taskDatalistId : undefined}
-                  placeholder="如 E02 / E03"
+                  placeholder="如 E01 / M01（可选）"
                   className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 font-mono"
                 />
               </div>
@@ -680,8 +697,8 @@ export function NotesPage() {
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder={
                   newNoteType === 'reading'
-                    ? '如：论文A/B 检索重排窗口策略精读笔记'
-                    : '如：E03 查询重写与窗口缩减单变量消融记录'
+                    ? '输入文献方法与实验条件精读标题'
+                    : '输入单变量对照或预实验记录标题'
                 }
                 className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
               />
@@ -747,7 +764,7 @@ export function NotesPage() {
               <input
                 value={newSetup}
                 onChange={(e) => setNewSetup(e.target.value)}
-                placeholder="如：中文检索评测集 v1.2 · 单卡 RTX 4090"
+                placeholder="填写本课题实验环境、数据集协议或文献评测背景"
                 className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
               />
             </div>

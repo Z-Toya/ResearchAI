@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Copy, MessageSquare, Plus, Trash2 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { ApiErrorFallback } from '@/components/common/ApiErrorFallback';
 import { EmptyState } from '@/components/common/EmptyState';
-import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag } from '@/components/common/StatusTag';
 import { ExperimentMetricsTable } from '@/components/experiments/ExperimentMetricsTable';
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog';
@@ -14,7 +14,6 @@ import {
   listExperiments,
   syncExperimentToMentor,
 } from '@/services/api/experiments';
-import { classifyApiError } from '@/services/errorHandler';
 import {
   computeNextExperimentVersion,
   extractErrorMessage,
@@ -23,6 +22,7 @@ import {
 } from '@/services/m4CrossModule';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
+import type { ExperimentItem } from '@/types/domain';
 
 interface MetricDraftRow {
   key: string;
@@ -38,24 +38,25 @@ function makeRowKey(): string {
   return `row-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function defaultMetricRows(code: string, currentTitle: string): MetricDraftRow[] {
+function createBlankMetricRows(codePrefix = ''): MetricDraftRow[] {
+  const labelPrefix = codePrefix.trim() ? `${codePrefix.trim()} ` : '';
   return [
     {
       key: makeRowKey(),
-      group_name: `${code || 'E02'} 基线对照`,
-      recall_at_10: '78.4',
-      rank_acc: '67.9',
-      latency_ms: '31',
+      group_name: `${labelPrefix}基线对照`,
+      recall_at_10: '75.0',
+      rank_acc: '68.0',
+      latency_ms: '40',
       remark_tag: '基线',
       is_ours: false,
     },
     {
       key: makeRowKey(),
-      group_name: currentTitle || '新增单变量改进组',
-      recall_at_10: '83.4',
-      rank_acc: '74.2',
+      group_name: `${labelPrefix}改进方案`,
+      recall_at_10: '82.0',
+      rank_acc: '74.0',
       latency_ms: '55',
-      remark_tag: '新增版本',
+      remark_tag: '本方案',
       is_ours: true,
     },
   ];
@@ -70,17 +71,25 @@ export function ExperimentArchivesPage() {
   const openQuickQa = useUiStore((s) => s.openQuickQa);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [expCode, setExpCode] = useState('E02');
-  const [title, setTitle] = useState('E02 · 仅查询重写单变量对照');
-  const [envParams, setEnvParams] = useState('单卡 RTX 4090 · 半精度 · 种子 42');
-  const [datasetVer, setDatasetVer] = useState('中文检索评测集 v1.2');
-  const [summary, setSummary] = useState(
-    '固定候选 20 条，仅启用查询重写后复杂题召回提升至 83.4%，耗时 55ms。',
-  );
+  const [expCode, setExpCode] = useState('');
+  const [title, setTitle] = useState('');
+  const [envParams, setEnvParams] = useState('');
+  const [datasetVer, setDatasetVer] = useState('');
+  const [summary, setSummary] = useState('');
   const [designAlert, setDesignAlert] = useState('');
-  const [metricRows, setMetricRows] = useState<MetricDraftRow[]>(() =>
-    defaultMetricRows('E02', 'E02 · 仅查询重写单变量对照'),
-  );
+  const [metricRows, setMetricRows] = useState<MetricDraftRow[]>(() => createBlankMetricRows());
+
+  // 切换课题空间时强制关闭新建弹窗并清空草稿，杜绝跨课题数据残留
+  useEffect(() => {
+    setCreateOpen(false);
+    setExpCode('');
+    setTitle('');
+    setEnvParams('');
+    setDatasetVer('');
+    setSummary('');
+    setDesignAlert('');
+    setMetricRows(createBlankMetricRows());
+  }, [projectId]);
 
   const {
     data: experiments = [],
@@ -93,9 +102,34 @@ export function ExperimentArchivesPage() {
   });
 
   const activeExp =
-    experiments.find((e) => e.id === experimentId) ||
-    experiments.find((e) => e.exp_code === 'E02') ||
-    experiments[experiments.length - 1];
+    experiments.find((e) => e.id === experimentId) || experiments[experiments.length - 1];
+
+  const initFormForCurrentProject = (seedExp?: ExperimentItem) => {
+    if (seedExp) {
+      setExpCode(seedExp.exp_code);
+      setTitle(`${seedExp.exp_code} · 单变量对照新批次`);
+      setEnvParams(seedExp.env_params);
+      setDatasetVer(seedExp.dataset_version);
+      setSummary('');
+      setDesignAlert('');
+      setMetricRows(createBlankMetricRows(seedExp.exp_code));
+    } else {
+      setExpCode('');
+      setTitle('');
+      setEnvParams('');
+      setDatasetVer('');
+      setSummary('');
+      setDesignAlert('');
+      setMetricRows(createBlankMetricRows());
+    }
+  };
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
+      initFormForCurrentProject(activeExp ?? experiments[experiments.length - 1]);
+    }
+    setCreateOpen(nextOpen);
+  };
 
   const trimmedCode = expCode.trim();
   const sameCodeExps = experiments.filter((e) => e.exp_code.trim() === trimmedCode);
@@ -211,11 +245,10 @@ export function ExperimentArchivesPage() {
   }
 
   if (error) {
-    const action = classifyApiError(error);
     return (
-      <ErrorState
-        message={action.kind === 'error_state' ? action.message : '加载实验档案失败'}
-        traceId={action.kind === 'error_state' ? action.traceId : undefined}
+      <ApiErrorFallback
+        error={error}
+        fallbackMessage="加载实验档案失败"
         onRetry={() => void refetch()}
       />
     );
@@ -263,7 +296,7 @@ export function ExperimentArchivesPage() {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <StatusTag tone={item.exp_code === 'E02' ? 'blue' : 'green'}>
+                      <StatusTag tone={item.synced_to_mentor ? 'green' : 'blue'}>
                         {item.exp_code}
                       </StatusTag>
                       <span className="font-mono text-[11px] text-[var(--muted)]">
@@ -283,7 +316,7 @@ export function ExperimentArchivesPage() {
             </div>
           ))}
 
-          <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+          <Dialog open={createOpen} onOpenChange={handleOpenChange}>
             <DialogTrigger asChild>
               <button
                 type="button"
@@ -306,16 +339,17 @@ export function ExperimentArchivesPage() {
                   <span>
                     {sameCodeExps.length > 0 ? (
                       <>
-                        同编号已有 {sameCodeExps.length} 个版本，本次保存将递增生成{' '}
+                        同编号已有 {sameCodeExps.length} 个版本，预计生成版本{' '}
                         <strong className="font-mono">
                           {trimmedCode} {previewNextVersion}
                         </strong>
-                        ，历史版本保持只读
+                        （最终版本号以服务端归档结果为准，历史版本保持只读）
                       </>
                     ) : (
                       <>
-                        新实验组编号，本次保存将初始化为{' '}
-                        <strong className="font-mono">{trimmedCode || 'E0X'} v1.0</strong>
+                        新实验组编号，预计生成版本{' '}
+                        <strong className="font-mono">{trimmedCode || '新实验组'} v1.0</strong>
+                        （最终版本号以服务端归档结果为准）
                       </>
                     )}
                   </span>
@@ -339,7 +373,7 @@ export function ExperimentArchivesPage() {
                     <input
                       value={expCode}
                       onChange={(e) => setExpCode(e.target.value)}
-                      placeholder="如 E02 / E03"
+                      placeholder="如 E01 / M01"
                       className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 font-mono text-[12.5px]"
                     />
                   </div>
@@ -364,6 +398,7 @@ export function ExperimentArchivesPage() {
                     <input
                       value={envParams}
                       onChange={(e) => setEnvParams(e.target.value)}
+                      placeholder="如：PyTorch 2.x · 单卡 GPU · 随机种子 42"
                       className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 text-[12.5px]"
                     />
                   </div>
@@ -374,6 +409,7 @@ export function ExperimentArchivesPage() {
                     <input
                       value={datasetVer}
                       onChange={(e) => setDatasetVer(e.target.value)}
+                      placeholder="填写本课题使用的公开或自建评测集版本"
                       className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 text-[12.5px]"
                     />
                   </div>
@@ -471,6 +507,7 @@ export function ExperimentArchivesPage() {
                     rows={2}
                     value={summary}
                     onChange={(e) => setSummary(e.target.value)}
+                    placeholder="简要归纳本批次对照实验的关键观察与指标变化…"
                     className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 text-[12.5px]"
                   />
                 </div>
@@ -482,7 +519,7 @@ export function ExperimentArchivesPage() {
                   <input
                     value={designAlert}
                     onChange={(e) => setDesignAlert(e.target.value)}
-                    placeholder="如：尚未分离重排模块耗时，需在下一版本补充单变量消融"
+                    placeholder="如：同时变动了两个超参，需在下一版本拆分为单变量消融"
                     className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 text-[12.5px]"
                   />
                 </div>
@@ -500,7 +537,7 @@ export function ExperimentArchivesPage() {
                     disabled={createMut.isPending}
                     className="rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69]"
                   >
-                    {createMut.isPending ? '归档中…' : `归档 ${previewNextVersion}`}
+                    {createMut.isPending ? '归档中…' : '保存新版本'}
                   </button>
                 </div>
               </form>

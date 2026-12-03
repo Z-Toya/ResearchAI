@@ -154,15 +154,17 @@ export function Topbar({
         ) : (
           <span>调度策略：按任务选用对应模型 · 已读章节自动缓存</span>
         )}
-        <button
-          type="button"
-          onClick={handleLogout}
-          title="退出当前登录账号"
-          className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--line)] bg-white px-2.5 py-1 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-subtle)] hover:text-[var(--navy)]"
-        >
-          <LogOut className="h-3.5 w-3.5" />
-          退出登录
-        </button>
+        {isRealMode && (
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="退出当前登录账号"
+            className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--line)] bg-white px-2.5 py-1 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-subtle)] hover:text-[var(--navy)]"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            退出登录
+          </button>
+        )}
       </div>
     </header>
   );

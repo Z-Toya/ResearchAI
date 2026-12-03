@@ -10,8 +10,8 @@ import {
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { CitationText } from '@/components/common/CitationText';
+import { ApiErrorFallback } from '@/components/common/ApiErrorFallback';
 import { EmptyState } from '@/components/common/EmptyState';
-import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag } from '@/components/common/StatusTag';
 import { ReportCitationPanel } from '@/components/experiments/ReportCitationPanel';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
@@ -25,7 +25,6 @@ import {
   submitReport,
   updateReport,
 } from '@/services/api/reports';
-import { classifyApiError } from '@/services/errorHandler';
 import {
   buildReportMarkdown,
   downloadMarkdownFile,
@@ -102,6 +101,24 @@ export function StageReportPage() {
 
   const [submitConfirmOpen, setSubmitConfirmOpen] = useState(false);
 
+  // 切换课题空间时立即清空编辑态、锚点选择与弹窗状态，杜绝跨课题残留
+  useEffect(() => {
+    setEditing(false);
+    setTitleDraft('');
+    setBackgroundMd('');
+    setResultsMd('');
+    setNextPlanMd('');
+    setActiveField('background');
+    setAnchorPaperId('');
+    setAnchorPageNo('1');
+    setAnchorExpId('');
+    setGenDialogOpen(false);
+    setSelectedPaperIds([]);
+    setSelectedExpIds([]);
+    setManualDialogOpen(false);
+    setSubmitConfirmOpen(false);
+  }, [projectId]);
+
   useEffect(() => {
     if (activeReport) {
       setTitleDraft(activeReport.title);
@@ -111,17 +128,30 @@ export function StageReportPage() {
       if (activeReport.review_status !== 'draft') {
         setEditing(false);
       }
+    } else {
+      setTitleDraft('');
+      setBackgroundMd('');
+      setResultsMd('');
+      setNextPlanMd('');
     }
   }, [activeReport]);
 
   useEffect(() => {
-    if (!anchorPaperId && readyPapers.length > 0) {
+    if (readyPapers.length === 0) {
+      if (anchorPaperId !== '') setAnchorPaperId('');
+      return;
+    }
+    if (!readyPapers.some((p) => p.id === anchorPaperId)) {
       setAnchorPaperId(readyPapers[0]!.id);
     }
   }, [anchorPaperId, readyPapers]);
 
   useEffect(() => {
-    if (!anchorExpId && experiments.length > 0) {
+    if (experiments.length === 0) {
+      if (anchorExpId !== '') setAnchorExpId('');
+      return;
+    }
+    if (!experiments.some((e) => e.id === anchorExpId)) {
       setAnchorExpId(experiments[experiments.length - 1]!.id);
     }
   }, [anchorExpId, experiments]);
@@ -309,11 +339,10 @@ export function StageReportPage() {
   }
 
   if (error) {
-    const action = classifyApiError(error);
     return (
-      <ErrorState
-        message={action.kind === 'error_state' ? action.message : '加载阶段报告失败'}
-        traceId={action.kind === 'error_state' ? action.traceId : undefined}
+      <ApiErrorFallback
+        error={error}
+        fallbackMessage="加载阶段报告失败"
         onRetry={() => void refetch()}
       />
     );

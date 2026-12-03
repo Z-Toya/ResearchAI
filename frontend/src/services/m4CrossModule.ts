@@ -85,15 +85,17 @@ export async function invalidateM4Downstream(
         tasks.push(queryClient.invalidateQueries({ queryKey: qk.mentorOverview() }));
         break;
       case 'annotations':
-        tasks.push(queryClient.invalidateQueries({ queryKey: ['p', projectId, 'annotations'] }));
+        tasks.push(queryClient.invalidateQueries({ queryKey: qk.annotationsPrefix(projectId) }));
         break;
       case 'notes':
         tasks.push(queryClient.invalidateQueries({ queryKey: qk.notes(projectId) }));
-        tasks.push(queryClient.invalidateQueries({ queryKey: ['p', projectId, 'note'] }));
+        tasks.push(queryClient.invalidateQueries({ queryKey: qk.noteDetailPrefix(projectId) }));
         break;
       case 'experiments':
         tasks.push(queryClient.invalidateQueries({ queryKey: qk.experiments(projectId) }));
-        tasks.push(queryClient.invalidateQueries({ queryKey: ['p', projectId, 'experiment'] }));
+        tasks.push(
+          queryClient.invalidateQueries({ queryKey: qk.experimentDetailPrefix(projectId) }),
+        );
         break;
       case 'reports':
         tasks.push(queryClient.invalidateQueries({ queryKey: qk.reports(projectId) }));

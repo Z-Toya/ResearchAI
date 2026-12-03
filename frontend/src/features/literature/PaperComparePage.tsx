@@ -2,13 +2,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Check, Copy, Sparkles } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ApiErrorFallback } from '@/components/common/ApiErrorFallback';
 import { EmptyState } from '@/components/common/EmptyState';
-import { ErrorState } from '@/components/common/ErrorState';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { useProjectId } from '@/hooks/useProjectId';
 import { comparePapers, listPapers } from '@/services/api/papers';
 import { createCandidate } from '@/services/api/planning';
-import { classifyApiError } from '@/services/errorHandler';
 import {
   extractErrorMessage,
   isNotImplementedError,
@@ -69,6 +68,14 @@ export function PaperComparePage() {
   const [planningDegraded501, setPlanningDegraded501] = useState(false);
 
   useEffect(() => {
+    setCandidateDialogOpen(false);
+    setPlanningDegraded501(false);
+    setCandTitle('');
+    setCandSourceTag('多篇文献对比衍生');
+    setCandReason('');
+  }, [projectId]);
+
+  useEffect(() => {
     if (data?.suggested_topic) {
       setCandTitle(data.suggested_topic);
       const paperCodes = data.papers.map((p) => p.paper_code).join('、');
@@ -110,7 +117,7 @@ export function PaperComparePage() {
     onSuccess: () => {
       setPlanningDegraded501(false);
       setCandidateDialogOpen(false);
-      void queryClient.invalidateQueries({ queryKey: ['p', projectId, 'candidates'] });
+      void queryClient.invalidateQueries({ queryKey: qk.candidatesPrefix(projectId) });
       pushToast('已将候选研究问题转入科研规划比选池', 'success');
       navigate(`/student/${projectId}/planning/candidates`);
     },
@@ -175,15 +182,10 @@ export function PaperComparePage() {
   }
 
   if (error || !data) {
-    const action = classifyApiError(error);
     return (
-      <ErrorState
-        message={
-          action.kind === 'error_state'
-            ? action.message
-            : extractErrorMessage(error, '加载多篇文献对比表失败')
-        }
-        traceId={action.kind === 'error_state' ? action.traceId : undefined}
+      <ApiErrorFallback
+        error={error ?? new Error('加载多篇文献对比表失败')}
+        fallbackMessage="加载多篇文献对比表失败"
         onRetry={() => void refetch()}
       />
     );

@@ -12,9 +12,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ErrorState } from '@/components/common/ErrorState';
+import { ApiErrorFallback } from '@/components/common/ApiErrorFallback';
 import { StatusTag } from '@/components/common/StatusTag';
 import { useProjectId } from '@/hooks/useProjectId';
 import {
@@ -24,7 +24,6 @@ import {
   updateAnnotation,
 } from '@/services/api/annotations';
 import { getPaperDetail, getPaperKeypoints, getPaperPages } from '@/services/api/papers';
-import { classifyApiError } from '@/services/errorHandler';
 import {
   extractErrorMessage,
   invalidateM4Downstream,
@@ -45,20 +44,33 @@ export function PaperReaderPage() {
   const openQuickQa = useUiStore((s) => s.openQuickQa);
   const pushToast = useUiStore((s) => s.pushToast);
 
-  const pageParam = Number(searchParams.get('page') || '4');
-  const currentPageNo = Number.isFinite(pageParam) && pageParam > 0 ? pageParam : 1;
+  const rawPageParam = searchParams.get('page');
+  const parsedPage = rawPageParam ? Number(rawPageParam) : NaN;
+  const requestedPageNo =
+    Number.isFinite(parsedPage) && parsedPage > 0 ? Math.floor(parsedPage) : null;
   const highlightId = searchParams.get('hl');
 
   const [rightTab, setRightTab] = useState<'annotations' | 'summary'>('annotations');
   const [annComment, setAnnComment] = useState('');
   const [selectedQuote, setSelectedQuote] = useState('');
-  const [taskRef, setTaskRef] = useState('E02');
+  const [taskRef, setTaskRef] = useState('');
 
   // 行内编辑与删除确认状态
   const [editingAnnId, setEditingAnnId] = useState<string | null>(null);
   const [editComment, setEditComment] = useState('');
   const [editTaskRef, setEditTaskRef] = useState('');
   const [confirmDeleteAnnId, setConfirmDeleteAnnId] = useState<string | null>(null);
+
+  // 切换课题或切换论文时重置局部表单与编辑确认态，避免残留上一文献状态
+  useEffect(() => {
+    setAnnComment('');
+    setSelectedQuote('');
+    setTaskRef('');
+    setEditingAnnId(null);
+    setEditComment('');
+    setEditTaskRef('');
+    setConfirmDeleteAnnId(null);
+  }, [projectId, paperId]);
 
   const { tasks: taskSuggestions } = useProjectTaskSuggestions(projectId);
   const taskDatalistId = `reader-task-suggestions-${projectId}`;
@@ -167,18 +179,22 @@ export function PaperReaderPage() {
   };
 
   if ((paperError && !isSourceRemoved) || (pagesError && !isNotFoundError(pagesError))) {
-    const rawErr = paperError || pagesError;
-    const action = classifyApiError(rawErr);
     return (
-      <ErrorState
-        message={action.kind === 'error_state' ? action.message : '无法读取文献正文'}
-        traceId={action.kind === 'error_state' ? action.traceId : undefined}
+      <ApiErrorFallback
+        error={paperError || pagesError}
+        fallbackMessage="无法读取文献正文"
       />
     );
   }
 
   const pages = pagesData?.pages ?? [];
-  const activePage = pages.find((pg) => pg.page_no === currentPageNo) || pages[0];
+  const activePage =
+    requestedPageNo !== null
+      ? pages.find((pg) => pg.page_no === requestedPageNo) || pages[0]
+      : pages[0];
+  const currentPageNo = paper?.has_file
+    ? (requestedPageNo ?? 1)
+    : (activePage?.page_no ?? requestedPageNo ?? 1);
   const totalPages = paper?.page_count ?? pagesData?.page_count ?? pages.length;
 
   const renderHighlightedContent = (content: string) => {
@@ -492,7 +508,7 @@ export function PaperReaderPage() {
                               value={editTaskRef}
                               onChange={(e) => setEditTaskRef(e.target.value)}
                               list={taskSuggestions.length > 0 ? taskDatalistId : undefined}
-                              placeholder="可选，如 E02"
+                              placeholder="可选任务号"
                               className="w-28 rounded border border-[var(--line-strong)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--ink)]"
                             />
                           </div>
@@ -540,7 +556,7 @@ export function PaperReaderPage() {
                       value={taskRef}
                       onChange={(e) => setTaskRef(e.target.value)}
                       list={taskSuggestions.length > 0 ? taskDatalistId : undefined}
-                      placeholder="可选(如E02)"
+                      placeholder="可选任务号"
                       className="w-24 rounded border border-[var(--line-strong)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink)]"
                       aria-label="关联任务号"
                     />
