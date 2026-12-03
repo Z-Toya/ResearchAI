@@ -8,7 +8,8 @@ export const qk = {
   projectOverview: (projectId: string) => ['p', projectId, 'overview'] as const,
   papers: (projectId: string) => ['p', projectId, 'papers'] as const,
   paperDetail: (projectId: string, paperId: string) => ['p', projectId, 'paper', paperId] as const,
-  paperPages: (projectId: string, paperId: string) => ['p', projectId, 'paper-pages', paperId] as const,
+  paperPages: (projectId: string, paperId: string, rangeKey = 'default') =>
+    ['p', projectId, 'paper-pages', paperId, rangeKey] as const,
   paperKeypoints: (projectId: string, paperId: string) => ['p', projectId, 'paper-keypoints', paperId] as const,
   paperCompare: (projectId: string, ids: string[]) => ['p', projectId, 'paper-compare', ids.join(',')] as const,
   search: (projectId: string, query: string, layers: string[]) =>

@@ -9,9 +9,9 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { CitationText } from '@/components/common/CitationText';
 import { ApiErrorFallback } from '@/components/common/ApiErrorFallback';
 import { EmptyState } from '@/components/common/EmptyState';
+import { MarkdownWithCitations } from '@/components/common/MarkdownWithCitations';
 import { StatusTag } from '@/components/common/StatusTag';
 import { ReportCitationPanel } from '@/components/experiments/ReportCitationPanel';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
@@ -651,45 +651,45 @@ export function StageReportPage() {
               <div className="space-y-4 leading-[1.8]">
                 <div>
                   <h4 className="font-bold text-[var(--navy-dark)]">1. 研究背景与问题界定</h4>
-                  <p className="mt-1 whitespace-pre-wrap text-[12.5px] text-[var(--ink)]">
+                  <div className="mt-1">
                     {activeReport.background_md ? (
-                      <CitationText
+                      <MarkdownWithCitations
                         text={activeReport.background_md}
                         projectId={projectId}
                         citations={activeReport.citations}
                       />
                     ) : (
-                      <span className="text-[var(--muted)]">（本节暂无内容）</span>
+                      <span className="text-[12.5px] text-[var(--muted)]">（本节暂无内容）</span>
                     )}
-                  </p>
+                  </div>
                 </div>
                 <div>
                   <h4 className="font-bold text-[var(--navy-dark)]">2. 实验设置与阶段结果</h4>
-                  <p className="mt-1 whitespace-pre-wrap text-[12.5px] text-[var(--ink)]">
+                  <div className="mt-1">
                     {activeReport.results_md ? (
-                      <CitationText
+                      <MarkdownWithCitations
                         text={activeReport.results_md}
                         projectId={projectId}
                         citations={activeReport.citations}
                       />
                     ) : (
-                      <span className="text-[var(--muted)]">（本节暂无内容）</span>
+                      <span className="text-[12.5px] text-[var(--muted)]">（本节暂无内容）</span>
                     )}
-                  </p>
+                  </div>
                 </div>
                 <div>
                   <h4 className="font-bold text-[var(--navy-dark)]">3. 下一步实验计划</h4>
-                  <p className="mt-1 whitespace-pre-wrap text-[12.5px] text-[var(--ink)]">
+                  <div className="mt-1">
                     {activeReport.next_plan_md ? (
-                      <CitationText
+                      <MarkdownWithCitations
                         text={activeReport.next_plan_md}
                         projectId={projectId}
                         citations={activeReport.citations}
                       />
                     ) : (
-                      <span className="text-[var(--muted)]">（本节暂无内容）</span>
+                      <span className="text-[12.5px] text-[var(--muted)]">（本节暂无内容）</span>
                     )}
-                  </p>
+                  </div>
                 </div>
               </div>
             )}

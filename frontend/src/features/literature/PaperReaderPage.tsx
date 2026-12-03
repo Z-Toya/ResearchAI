@@ -197,25 +197,39 @@ export function PaperReaderPage() {
     : (activePage?.page_no ?? requestedPageNo ?? 1);
   const totalPages = paper?.page_count ?? pagesData?.page_count ?? pages.length;
 
+  const resolvedPdfHighlight = highlightId
+    ? (annotations.find((a) => a.id === highlightId)?.quote ?? highlightId)
+    : null;
+
   const renderHighlightedContent = (content: string) => {
     const hls = activePage?.highlights ?? [];
-    if (hls.length === 0) return content;
-
-    const targetHl = (highlightId ? hls.find((h) => h.id === highlightId) : undefined) || hls[0];
-    if (!targetHl || !content.includes(targetHl.text)) {
-      return content;
+    const targetHl =
+      (highlightId ? hls.find((h) => h.id === highlightId) : undefined) || hls[0];
+    if (targetHl && content.includes(targetHl.text)) {
+      const idx = content.indexOf(targetHl.text);
+      const before = content.slice(0, idx);
+      const after = content.slice(idx + targetHl.text.length);
+      return (
+        <>
+          {before}
+          <span className="hl-excerpt">{targetHl.text}</span>
+          {after}
+        </>
+      );
     }
 
-    const idx = content.indexOf(targetHl.text);
-    const before = content.slice(0, idx);
-    const after = content.slice(idx + targetHl.text.length);
-    return (
-      <>
-        {before}
-        <span className="hl-excerpt">{targetHl.text}</span>
-        {after}
-      </>
-    );
+    if (resolvedPdfHighlight && content.includes(resolvedPdfHighlight)) {
+      const idx = content.indexOf(resolvedPdfHighlight);
+      return (
+        <>
+          {content.slice(0, idx)}
+          <span className="hl-excerpt">{resolvedPdfHighlight}</span>
+          {content.slice(idx + resolvedPdfHighlight.length)}
+        </>
+      );
+    }
+
+    return content;
   };
 
   const handleAddAnnotation = (e: FormEvent) => {
@@ -274,6 +288,7 @@ export function PaperReaderPage() {
           projectId={projectId}
           paperId={paperId}
           pageNo={currentPageNo}
+          highlightText={resolvedPdfHighlight}
           onPageChange={jumpToPage}
           onSelectQuote={setSelectedQuote}
         />
