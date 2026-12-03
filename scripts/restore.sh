@@ -3,18 +3,23 @@
 #
 # 用法：
 #   scripts/restore.sh backups/researchai-20261201-210000-1234-99.tar.gz
-#   scripts/restore.sh <归档> --target <数据根目录>     # 恢复到指定数据根目录
+#   scripts/restore.sh <归档> --target <数据根目录>     # 恢复到指定数据根目录（离线恢复）
 #   scripts/restore.sh <归档> --no-safety               # 跳过恢复前的安全备份（不建议）
-#   scripts/restore.sh <归档> --no-start                # 只还原文件，不拉起服务
+#   scripts/restore.sh <归档> --no-start                # 线上恢复后不拉起服务（会保持停止）
 #   scripts/restore.sh <归档> --health-timeout 60       # 健康门禁超时（秒）
+#   scripts/restore.sh <归档> --force-stop              # 强制：离线恢复也停掉当前服务（慎用）
 #
-# 安全契约（每条都有回归用例，见 tests/ops/test_ops.sh）：
+# 线上 / 离线：只有恢复到当前生效的 DATA_ROOT（Compose 挂载的那个目录）才算**线上恢复**，
+# 只有线上恢复才会停服、起服、跑健康门禁。恢复到别的目录（演练、对照、异地还原）
+# 一律按**离线恢复**处理：不碰任何正在运行的服务，也就不可能把生产停掉。
+#
+# 安全契约（每条都有回归用例，见 tests/ops/test_ops.py）：
 #   1. 归档校验和不对 → 直接拒绝，不碰目标目录；
 #   2. 归档里的库先在临时目录验完（完整性、projects 表、课题数 > 0），
 #      原件与索引也先解开再验，**全部通过后才替换目标**；
-#   3. 停服失败立即退出，目标库、PDF、索引保持原样；
+#   3. 线上恢复停服失败立即退出，目标库、PDF、索引保持原样；
 #   4. 停止服务后若替换中途失败，用挪走的旧目录回滚；
-#   5. 恢复后健康检查持续失败 → 非零退出，不再打印"恢复完成"。
+#   5. 线上恢复后健康检查持续失败 → 非零退出，不再打印"恢复完成"。
 #
 # 退出码：0 成功；1 前置检查失败；2 校验/备份失败；3 替换失败（已回滚）；4 健康检查失败。
 
@@ -26,6 +31,7 @@ ARCHIVE=""
 TARGET=""
 SAFETY=1
 START=1
+FORCE_STOP=0
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-120}
 HEALTH_URL_OVERRIDE=${HEALTH_URL:-}
 
@@ -34,13 +40,14 @@ info() { printf '[ .. ] %s\n' "$*"; }
 ok() { printf '[ OK ] %s\n' "$*"; }
 warn() { printf '[WARN] %s\n' "$*"; }
 
-usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--target) TARGET=${2:?--target 需要目录}; shift ;;
 	--no-safety) SAFETY=0 ;;
 	--no-start) START=0 ;;
+	--force-stop) FORCE_STOP=1 ;;
 	--health-timeout) HEALTH_TIMEOUT=${2:?需要秒数}; shift ;;
 	--health-url) HEALTH_URL_OVERRIDE=${2:?需要 URL}; shift ;;
 	-h | --help) usage; exit 0 ;;
@@ -154,21 +161,42 @@ if [ "$SAFETY" = "1" ] && [ -d "$DATA_ROOT" ]; then
 	ok "安全备份已生成（$BACKUP_DIR，含本次将被覆盖的目录）"
 fi
 
-# ---------- 5. 停服：失败就退出，一个字节都不动 ----------
-STOPPED=0
-if command -v docker >/dev/null 2>&1; then
-	info "停止 go-server 与 rag-python…"
-	if ! stop_output=$( cd "$ROOT" && docker compose stop go-server rag-python 2>&1 ); then
-		printf '%s\n' "$stop_output" >&2
-		die "停止服务失败，已中止恢复；目标库、PDF 与索引均未改动" 2
-	fi
-	STOPPED=1
-	ok "服务已停止"
-else
-	warn "找不到 docker：跳过停服。若服务仍在运行，请自行确认没有并发写入"
+# ---------- 5. 判断这次恢复是否会动到"正在运行的那套数据" ----------
+# 只有恢复到当前生效的 DATA_ROOT 时，才需要停服务：那是 Compose 挂载的目录。
+# 恢复到别的目录（--target /tmp/xxx 做演练）属于离线恢复，绝不能顺手把生产停掉。
+norm_path() { ( cd "$1" 2>/dev/null && pwd -P ) || printf '%s' "$1"; }
+LIVE_DATA_ROOT=$(env_of DATA_ROOT)
+LIVE=0
+if [ -z "$TARGET" ]; then
+	LIVE=1
+elif [ -n "$LIVE_DATA_ROOT" ] && [ "$(norm_path "$TARGET")" = "$(norm_path "$LIVE_DATA_ROOT")" ]; then
+	LIVE=1
+fi
+if [ "${FORCE_STOP:-0}" = "1" ] && [ "$LIVE" = "0" ]; then
+	warn "按 --force-stop 要求，即使目标是离线目录也会停掉当前服务"
+	LIVE=1
 fi
 
-# ---------- 6. 替换：先挪走旧数据，失败可回滚 ----------
+# ---------- 6. 停服：只对"线上目录"生效；失败就退出，一个字节都不动 ----------
+STOPPED=0
+if [ "$LIVE" = "1" ]; then
+	if command -v docker >/dev/null 2>&1; then
+		info "停止 go-server 与 rag-python…"
+		if ! stop_output=$( cd "$ROOT" && docker compose stop go-server rag-python 2>&1 ); then
+			printf '%s\n' "$stop_output" >&2
+			die "停止服务失败，已中止恢复；目标库、PDF 与索引均未改动" 2
+		fi
+		STOPPED=1
+		ok "服务已停止"
+	else
+		warn "找不到 docker：跳过停服。若服务仍在运行，请自行确认没有并发写入"
+	fi
+else
+	info "目标是离线目录（$DATA_ROOT），与当前服务挂载的数据目录不同"
+	ok "不回停、不启动任何服务，本次恢复不影响正在运行的系统"
+fi
+
+# ---------- 7. 替换：先挪走旧数据，失败可回滚 ----------
 ASIDE="$DATA_ROOT/.restore-aside-$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$ASIDE/db"
 
@@ -225,7 +253,13 @@ ok "恢复后业务库校验通过"
 
 rm -rf "$ASIDE"
 
-# ---------- 7. 起服务与健康门禁：不通过就非零退出 ----------
+# ---------- 8. 起服务与健康门禁：只对线上目录生效，不通过就非零退出 ----------
+if [ "$LIVE" != "1" ]; then
+	printf '\n离线恢复完成：文件已还原到 %s，未触碰任何正在运行的服务。\n' "$DATA_ROOT"
+	printf '需要验证服务读的是这份数据时，请用独立实例（不同端口/不同 Compose 项目）挂载该目录再核对。\n'
+	exit 0
+fi
+
 if [ "$START" = "1" ] && command -v docker >/dev/null 2>&1; then
 	HTTP_PORT=$(env_of HTTP_PORT 8080)
 	HTTP_BIND=$(env_of HTTP_BIND 127.0.0.1)
@@ -254,7 +288,8 @@ if [ "$START" = "1" ] && command -v docker >/dev/null 2>&1; then
 	fi
 	ok "健康检查通过"
 elif [ "$STOPPED" = "1" ]; then
-	warn "按 --no-start 要求，服务保持停止状态：docker compose start go-server rag-python"
+	warn "服务仍处于停止状态（--no-start）：这不是演练用法，线上会不可用"
+	warn "恢复完成后请手动拉起：docker compose start go-server rag-python"
 fi
 
 printf '\n恢复完成。建议立刻抽查一篇文章的引用页码能否回跳（见 docs/ops/backup-restore.md 的演练清单）。\n'

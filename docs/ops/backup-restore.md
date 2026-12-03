@@ -61,10 +61,25 @@ SKIP_INDEXES=1 scripts/backup.sh  # 跳过索引（体积小很多，恢复后�
 
 ```bash
 scripts/restore.sh backups/researchai-20261201-210000.tar.gz
-scripts/restore.sh <归档> --target $DATA_ROOT   # 恢复到别处做对照
+scripts/restore.sh <归档> --target <另一个目录>             # 离线恢复：绝不碰正在运行的服务
 scripts/restore.sh <归档> --no-safety                       # 跳过恢复前安全备份
-scripts/restore.sh <归档> --no-start                        # 只还原文件，不拉起服务
+scripts/restore.sh <归档> --no-start                        # 线上恢复后不拉起服务（会保持停止）
+scripts/restore.sh <归档> --force-stop                      # 强制：离线恢复也停掉当前服务（慎用）
 ```
+
+### 4.1 线上恢复与离线恢复是两件事
+
+| | 线上恢复（恢复到当前 `DATA_ROOT`） | 离线恢复（`--target` 到别的目录） |
+| --- | --- | --- |
+| 停服 / 起服 | 会（停服失败立即中止） | **完全不碰服务** |
+| 健康门禁 | 会，失败返回 4 | 不做 |
+| 安全备份 | 会（备份真正会被覆盖的目录） | 会（同样只备份目标目录） |
+| 典型用途 | 生产数据回滚 | 演练、对照、异地还原 |
+
+判断依据是**路径**：只有目标目录与当前生效的 `DATA_ROOT` 是同一个目录，才算线上恢复。所以
+`--target /tmp/restore` 这种演练**不可能把生产停掉**——这正是上一版的问题所在。
+
+> 特殊场景确实需要在离线恢复时停掉线上服务（例如磁盘只剩一份、必须原地替换），用 `--force-stop` 显式声明。
 
 脚本遵循"**先验证、后替换**"，任一步失败就停，并把现场留在可解释的状态：
 
@@ -124,7 +139,7 @@ scripts/offline_drill.sh
 python tests/ops/test_ops.py        # 16 条断言，约 1 分钟，不需要 docker
 ```
 
-用桩程序顶替 `docker` / `npm`，用进程内的假服务端顶替后端，覆盖：篡改归档、空库归档、停服失败、`--target` 安全备份、健康检查持续 503 / 最后一次成功、备份同名竞态、`DB_DRIVER=postgres`、断网演练的三种 SSE 终态、部署端口与前端产物回滚。
+用桩程序顶替 `docker` / `npm`，用进程内的假服务端顶替后端，覆盖：篡改归档、空库归档、停服失败、`--target` 安全备份、健康检查持续 503 / 最后一次成功、备份同名竞态、`DB_DRIVER=postgres`、**离线恢复不碰服务 / 线上恢复停起服务 / 线上 `--no-start` 保持停止**、断网演练的三种 SSE 终态、部署端口与前端产物回滚。
 
 ### 5.4 演练记录表（打印或复制到周报里）
 

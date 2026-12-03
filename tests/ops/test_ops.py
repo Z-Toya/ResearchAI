@@ -88,6 +88,7 @@ def new_archive(box, label="准备归档"):
 # --------------------------------------------------------------------------- 环境搭建
 
 DOCKER_STUB = """#!/usr/bin/env bash
+[ -n "${STUB_DOCKER_LOG:-}" ] && echo "$*" >>"$STUB_DOCKER_LOG"
 if [ "${1:-}" = "compose" ]; then shift; fi
 case "${1:-}" in
   stop)  echo "stub: compose stop"; exit "${STUB_DOCKER_STOP_RC:-0}" ;;
@@ -239,6 +240,7 @@ class Sandbox(object):
         self.bin = self.dir / "bin"
         self.data = self.dir / "data"
         self.backups = self.dir / "backups"
+        self.docker_log = self.dir / "docker-calls.log"
         for path in (self.repo / "scripts", self.repo / "frontend" / "dist", self.bin,
                      self.data / "db", self.data / "uploads" / "proj-0",
                      self.data / "indexes" / "chroma", self.backups):
@@ -264,14 +266,21 @@ class Sandbox(object):
         npm.chmod(npm.stat().st_mode | stat.S_IEXEC)
 
     def env(self, **extra):
+        self.docker_log.write_text("", encoding="utf-8")
         base = {
             "PATH": "{}:{}".format(self.bin, os.environ.get("PATH", "")),
             "PYTHON": sys.executable,
             "TMPDIR": str(self.dir / "tmp"),
+            "STUB_DOCKER_LOG": str(self.docker_log),
         }
         (self.dir / "tmp").mkdir(exist_ok=True)
         base.update({k: str(v) for k, v in extra.items()})
         return base
+
+    def docker_calls(self):
+        if not self.docker_log.exists():
+            return []
+        return [line.strip() for line in self.docker_log.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     def reset(self, projects=2, papers=1):
         shutil.rmtree(self.data, ignore_errors=True)
@@ -446,6 +455,58 @@ def test_restore_health_gate(box, state):
     state.reset_outage(True)
 
 
+def test_restore_offline_target_never_touches_services(box, state):
+    """R7 离线恢复：--target 到别的目录时，绝不能停掉/启动正在运行的服务。"""
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    other = box.dir / "offline-target"
+    (other / "db").mkdir(parents=True, exist_ok=True)
+    seed_db(other / "db" / "research_ai.db", 3)
+    live_before = file_digest(box.data / "db" / "research_ai.db")
+    rc, out = box.restore(archive, "--target", other, "--no-safety")
+    calls = box.docker_calls()
+    report("R7 离线恢复（--target）完全不碰 docker、生产库不变",
+           rc == 0 and calls == [] and file_digest(box.data / "db" / "research_ai.db") == live_before
+           and db_projects(other / "db" / "research_ai.db") == 2,
+           "rc={} calls={} 生产库课题数={} 离线库课题数={}\n{}".format(
+               rc, calls, db_projects(box.data / "db" / "research_ai.db"),
+               db_projects(other / "db" / "research_ai.db"), out))
+
+
+def test_restore_live_manages_services(box, state):
+    """R8 线上恢复：停服 → 恢复 → 起服 → 健康门禁，四件都要发生。"""
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    state.reset_outage(True)
+    rc, out = box.restore(archive, "--no-safety", "--health-timeout", "15",
+                          HEALTH_URL="http://127.0.0.1:{}/health".format(state.port))
+    calls = box.docker_calls()
+    has_stop = any(c.startswith("compose stop") for c in calls)
+    has_up = any(c.startswith("compose up") for c in calls)
+    report("R8 线上恢复：停服→恢复→起服→健康检查",
+           rc == 0 and has_stop and has_up,
+           "rc={} calls={}\n{}".format(rc, calls, out))
+
+
+def test_restore_live_no_start_keeps_services_down(box, state):
+    """R9 线上恢复 + --no-start：停服但不起服，并且必须给出明确警告。"""
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    rc, out = box.restore(archive, "--no-safety", "--no-start")
+    calls = box.docker_calls()
+    has_stop = any(c.startswith("compose stop") for c in calls)
+    has_up = any(c.startswith("compose up") for c in calls)
+    report("R9 线上 --no-start：停服但不起服并给出警告",
+           rc == 0 and has_stop and not has_up and "仍处于停止状态" in out,
+           "rc={} calls={}\n{}".format(rc, calls, out))
+
+
 def test_drill_sse(box, state):
     base = "http://127.0.0.1:{}".format(state.port)
     env = dict(BASE_URL=base, ACCESS_TOKEN="test-token", HEALTH_TIMEOUT="10")
@@ -508,6 +569,9 @@ def main():
         test_restore_stop_failure(box)
         test_restore_safety_backup_targets_target(box)
         test_restore_health_gate(box, state)
+        test_restore_offline_target_never_touches_services(box, state)
+        test_restore_live_manages_services(box, state)
+        test_restore_live_no_start_keeps_services_down(box, state)
         test_drill_sse(box, state)
         test_deploy_port_and_dist_rollback(box, state)
     finally:
