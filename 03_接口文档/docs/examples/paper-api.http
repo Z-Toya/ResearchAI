@@ -1,0 +1,61 @@
+@baseUrl = http://127.0.0.1:8080
+@projectId = proj-a
+@token = replace-with-your-student-token
+@paperId = replace-with-paper-id
+
+### 1 文献列表
+GET {{baseUrl}}/api/v1/projects/{{projectId}}/papers
+Authorization: Bearer {{token}}
+X-Project-ID: {{projectId}}
+
+### 2 上传 PDF：把文件路径改为你自己的本机文件
+POST {{baseUrl}}/api/v1/projects/{{projectId}}/papers
+Authorization: Bearer {{token}}
+X-Project-ID: {{projectId}}
+Content-Type: multipart/form-data; boundary=ResearchAIPaperBoundary
+
+--ResearchAIPaperBoundary
+Content-Disposition: form-data; name="title"
+
+Research paper
+--ResearchAIPaperBoundary
+Content-Disposition: form-data; name="file"; filename="paper.pdf"
+Content-Type: application/pdf
+
+< C:/replace-with-your-path/paper.pdf
+--ResearchAIPaperBoundary--
+
+### 3 科研规划读取所选文献资料
+GET {{baseUrl}}/api/v1/projects/{{projectId}}/papers/planning-materials?paper_ids={{paperId}}&limit=20&pages_per_paper=3
+Authorization: Bearer {{token}}
+X-Project-ID: {{projectId}}
+
+### 4 文献详情与解析状态
+GET {{baseUrl}}/api/v1/projects/{{projectId}}/papers/{{paperId}}
+Authorization: Bearer {{token}}
+X-Project-ID: {{projectId}}
+
+### 5 原件下载
+GET {{baseUrl}}/api/v1/projects/{{projectId}}/papers/{{paperId}}/file
+Authorization: Bearer {{token}}
+X-Project-ID: {{projectId}}
+
+### 6 页文本
+GET {{baseUrl}}/api/v1/projects/{{projectId}}/papers/{{paperId}}/pages?from=1&to=3
+Authorization: Bearer {{token}}
+X-Project-ID: {{projectId}}
+
+### 7 重新解析
+POST {{baseUrl}}/api/v1/projects/{{projectId}}/papers/{{paperId}}/reparse
+Authorization: Bearer {{token}}
+X-Project-ID: {{projectId}}
+
+### 8 三层检索
+GET {{baseUrl}}/api/v1/projects/{{projectId}}/search?q=evidence&layers=paper,annotation,note
+Authorization: Bearer {{token}}
+X-Project-ID: {{projectId}}
+
+### 9 删除文献：仅在确实要删除本机文献时手动运行这一条
+DELETE {{baseUrl}}/api/v1/projects/{{projectId}}/papers/{{paperId}}
+Authorization: Bearer {{token}}
+X-Project-ID: {{projectId}}
