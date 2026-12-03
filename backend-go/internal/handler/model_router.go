@@ -98,12 +98,13 @@ func (a *API) simulateRouter(c *gin.Context) {
 	}
 
 	dispatchRes := engine.DispatchComplete(c.Request.Context(), router.DispatchRequest{
-		ProjectID:  pid,
-		CallID:     model.ID(),
-		TraceID:    c.GetString("trace_id"),
-		Scene:      "simulate",
-		Tier:       simResp.ActiveTier,
-		UserPrompt: promptToRun,
+		ProjectID:    pid,
+		CallID:       model.ID(),
+		TraceID:      c.GetString("trace_id"),
+		Scene:        "simulate",
+		Tier:         simResp.ActiveTier,
+		SystemPrompt: simulateSystemPrompt(simResp.ActiveTier),
+		UserPrompt:   promptToRun,
 	})
 	if err := a.DB.Transaction(func(tx *gorm.DB) error {
 		return router.PersistAttemptLogs(tx, dispatchRes.Attempts)
@@ -307,4 +308,17 @@ func (a *API) firstAuthorizedProject(u service.User) (string, error) {
 func roundTo(v float64, decimals int) float64 {
 	p := math.Pow(10, float64(decimals))
 	return math.Round(v*p) / p
+}
+
+func simulateSystemPrompt(tier string) string {
+	switch tier {
+	case router.TierCode:
+		return "你是科研代码辅助助手。请直接给出简洁、规范、可执行的统计检验或数据绘图代码片段，不编造外部实验数据。"
+	case router.TierLongContext:
+		return "你是学术文献精读与多篇对比助手。请结构化提炼对比维度与核心要点，不编造未提供的文献数据。"
+	case router.TierReasoning:
+		return "你是科研方法与实验设计分析助手。请逻辑清晰地给出归因分析与可执行单变量对照建议。"
+	default:
+		return "你是轻量科研文本处理助手。请用简洁条目完成分类打标、关键词扩展或改写。"
+	}
 }
