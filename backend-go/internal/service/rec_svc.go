@@ -109,11 +109,12 @@ func (c DefaultPaperPlaceholderCreator) CreatePlaceholder(ctx context.Context, p
 type ReasonRanker func(ctx context.Context, projectID, projectSummary string, fixtures []RecommendationFixture) map[string]string
 
 type RecommendationService struct {
-	DB          *gorm.DB
-	Schedule    ScheduleService
-	Papers      PaperPlaceholderCreator
-	FixtureDir  string
-	RankReasons ReasonRanker
+	DB            *gorm.DB
+	Schedule      ScheduleService
+	Papers        PaperPlaceholderCreator
+	FixtureDir    string
+	RankReasons   ReasonRanker
+	OnlineFetcher AcademicFetcher
 }
 
 // AdoptTargetAndLabel maps rec_type to frontend adopt_target and action_label without altering SQL schema.
@@ -322,12 +323,21 @@ func (s RecommendationService) loadProjectProfile(ctx context.Context, projectID
 }
 
 func (s RecommendationService) populateFromFixtures(ctx context.Context, projectID string) ([]model.Recommendation, error) {
-	fixtures := s.loadFixtures()
-	if len(fixtures) == 0 {
-		return nil, nil
-	}
 	profile, ok := s.loadProjectProfile(ctx, projectID)
 	if !ok {
+		return nil, nil
+	}
+	fixtures := s.loadFixtures()
+	if s.OnlineFetcher != nil {
+		onlineFixtures, expandedTerms := s.OnlineFetcher.Fetch(ctx, profile)
+		if len(expandedTerms) > 0 {
+			profile.ExpandedTerms = append(profile.ExpandedTerms, expandedTerms...)
+		}
+		if len(onlineFixtures) > 0 {
+			fixtures = MergeCandidateFixtures(fixtures, onlineFixtures)
+		}
+	}
+	if len(fixtures) == 0 {
 		return nil, nil
 	}
 

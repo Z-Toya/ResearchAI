@@ -10,6 +10,7 @@ import (
 	"researchai/internal/router"
 	"researchai/internal/service"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -49,12 +50,43 @@ func (a *API) recommendationService() service.RecommendationService {
 		}
 	}
 	return service.RecommendationService{
-		DB:          a.DB,
-		Schedule:    a.Schedule,
-		Papers:      a.Papers,
-		FixtureDir:  a.RecFixtureDir,
-		RankReasons: ranker,
+		DB:            a.DB,
+		Schedule:      a.Schedule,
+		Papers:        a.Papers,
+		FixtureDir:    a.RecFixtureDir,
+		RankReasons:   ranker,
+		OnlineFetcher: a.RecOnline,
 	}
+}
+
+func (a *API) translateAcademicQuery(ctx context.Context, profile service.ProjectProfile) []string {
+	tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	prompt := fmt.Sprintf("将以下中文科研课题浓缩为 3 个最核心的英文学术检索短语，只用逗号分隔输出英文短语，不要解释：\n课题：%s；方向：%s；研究问题：%s",
+		profile.Name, profile.Field, profile.ResearchQuestion)
+	res := a.engine().DispatchComplete(tctx, router.DispatchRequest{
+		ProjectID:    profile.ProjectID,
+		CallID:       model.ID(),
+		TraceID:      "rec-query",
+		Scene:        "recommendation",
+		Tier:         router.TierLight,
+		SystemPrompt: "You extract concise English academic search phrases for arXiv and Semantic Scholar. Reply with comma-separated English phrases only.",
+		UserPrompt:   prompt,
+	})
+	_ = a.DB.Transaction(func(tx *gorm.DB) error {
+		return router.PersistAttemptLogs(tx, res.Attempts)
+	})
+	if res.Err != nil {
+		return nil
+	}
+	parts := strings.Split(strings.ReplaceAll(res.Text, "\n", ","), ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func (a *API) recommendations(c *gin.Context) {

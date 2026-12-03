@@ -24,6 +24,7 @@ type ProjectProfile struct {
 	ActiveTaskTexts  []string
 	ExperimentAlerts []string
 	AdoptedTitles    []string
+	ExpandedTerms    []string
 }
 
 // RankedRecommendation captures a selected recommendation and its explainable score breakdown.
@@ -329,6 +330,7 @@ func RankRecommendations(profile ProjectProfile, fixtures []RecommendationFixtur
 		strings.Join(profile.PaperLimitations, " "),
 		strings.Join(profile.ActiveTaskTexts, " "),
 		strings.Join(profile.ExperimentAlerts, " "),
+		strings.Join(profile.ExpandedTerms, " "),
 	}, " ")
 	coreTokens := tokenize(coreQueryText)
 	coreTF := termFreq(coreTokens)
@@ -339,6 +341,9 @@ func RankRecommendations(profile ProjectProfile, fixtures []RecommendationFixtur
 		strings.Join(profile.ExperimentAlerts, " "),
 		profile.GPUSpec,
 	}, " ")
+	if len(profile.ExpandedTerms) > 0 {
+		taskAlertText += " " + expandTextToEnglishTerms(taskAlertText)
+	}
 	taskVec, taskNorm := tfidfVector(termFreq(tokenize(taskAlertText)), tfidfIDF)
 
 	limitationText := strings.Join([]string{
@@ -346,6 +351,9 @@ func RankRecommendations(profile ProjectProfile, fixtures []RecommendationFixtur
 		profile.ResearchQuestion,
 		profile.GPUSpec,
 	}, " ")
+	if len(profile.ExpandedTerms) > 0 {
+		limitationText += " " + expandTextToEnglishTerms(limitationText)
+	}
 	limitVec, limitNorm := tfidfVector(termFreq(tokenize(limitationText)), tfidfIDF)
 
 	existingTitles := make([]string, 0, len(profile.PaperTitles)+len(profile.AdoptedTitles))

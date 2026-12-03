@@ -32,11 +32,12 @@ type API struct {
 	Schedule      service.ScheduleService
 	Papers        service.PaperPlaceholderCreator
 	RecFixtureDir string
+	RecOnline     service.AcademicFetcher
 }
 
 func New(db *gorm.DB, c config.Config) *API {
 	client := ragclient.New(c.RAG.URL, c.RAG.Token, c.RAG.Timeout)
-	return &API{
+	api := &API{
 		DB:        db,
 		Cfg:       c,
 		RAG:       client,
@@ -48,6 +49,13 @@ func New(db *gorm.DB, c config.Config) *API {
 		Schedule:  service.DefaultScheduleService{DB: db},
 		Papers:    service.DefaultPaperPlaceholderCreator{DB: db},
 	}
+	if onlineCfg := service.OnlineAcademicConfigFromEnv(); onlineCfg.Enabled() {
+		if c.Router.Mode == "live" {
+			onlineCfg.QueryTranslator = api.translateAcademicQuery
+		}
+		api.RecOnline = service.NewOnlineAcademicFetcher(onlineCfg)
+	}
+	return api
 }
 
 func (a *API) engine() *router.Engine {
