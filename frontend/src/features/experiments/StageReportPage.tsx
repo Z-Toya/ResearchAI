@@ -272,21 +272,28 @@ export function StageReportPage() {
       pushToast('阶段报告草稿已保存并完成内联引文核验', 'success');
     },
     onError: (err) => {
+      void invalidateM4Downstream(queryClient, projectId, ['reports']);
       pushToast(extractErrorMessage(err, '保存阶段报告草稿失败'), 'error');
     },
   });
 
   const submitMut = useMutation({
     mutationFn: async (target: StageReport) => {
+      let baseline: StageReport = target;
       if (isDirty && target.review_status === 'draft') {
-        await updateReport(projectId, target.id, {
+        baseline = await updateReport(projectId, target.id, {
           title: titleDraft.trim() || target.title,
           background_md: backgroundMd,
           results_md: resultsMd,
           next_plan_md: nextPlanMd,
         });
       }
-      return submitReport(projectId, target.id);
+      return submitReport(projectId, target.id, {
+        expected_title: baseline.title,
+        expected_background_md: baseline.background_md,
+        expected_results_md: baseline.results_md,
+        expected_next_plan_md: baseline.next_plan_md,
+      });
     },
     onSuccess: (submitted) => {
       setSubmitConfirmOpen(false);
@@ -296,6 +303,8 @@ export function StageReportPage() {
       navigate(m4Routes.report(projectId, submitted.id));
     },
     onError: (err) => {
+      setSubmitConfirmOpen(false);
+      void invalidateM4Downstream(queryClient, projectId, ['reports']);
       pushToast(extractErrorMessage(err, '提交阶段报告失败'), 'error');
     },
   });

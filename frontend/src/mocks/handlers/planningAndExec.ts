@@ -508,12 +508,30 @@ export const planningAndExecHandlers = [
     return ok(updated);
   }),
 
-  http.post('/api/v1/projects/:id/reports/:rid/submit', ({ request, params }) => {
+  http.post('/api/v1/projects/:id/reports/:rid/submit', async ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
     const idx = resolved.project.reports.findIndex((r) => r.id === params.rid);
     if (idx === -1) return fail(404, API_ERROR_CODES.NOT_FOUND, '报告不存在');
     const rep = resolved.project.reports[idx]!;
+    const body = (await request.json().catch(() => ({}))) as {
+      expected_title?: string;
+      expected_background_md?: string;
+      expected_results_md?: string;
+      expected_next_plan_md?: string;
+    };
+    if (
+      (body.expected_title !== undefined && body.expected_title !== rep.title) ||
+      (body.expected_background_md !== undefined && body.expected_background_md !== rep.background_md) ||
+      (body.expected_results_md !== undefined && body.expected_results_md !== rep.results_md) ||
+      (body.expected_next_plan_md !== undefined && body.expected_next_plan_md !== rep.next_plan_md)
+    ) {
+      return fail(
+        409,
+        API_ERROR_CODES.CONFLICT,
+        '报告草稿已被其他窗口更新，请刷新核对最新内容后再提交',
+      );
+    }
     if (rep.review_status === 'draft') {
       rep.review_status = 'submitted';
       rep.submitted_at = '刚刚';

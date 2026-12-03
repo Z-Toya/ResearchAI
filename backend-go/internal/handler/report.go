@@ -60,7 +60,12 @@ func (a *API) generateReport(c *gin.Context) {
 }
 
 func (a *API) submitReport(c *gin.Context) {
-	item, err := a.Reports.SubmitReport(c.Request.Context(), c.Param("id"), c.Param("rid"))
+	var body service.SubmitReportInput
+	if err := c.ShouldBindJSON(&body); err != nil && err != io.EOF {
+		bad(c)
+		return
+	}
+	item, err := a.Reports.SubmitReport(c.Request.Context(), c.Param("id"), c.Param("rid"), body)
 	if err != nil {
 		respondServiceError(c, err)
 		return

@@ -53,10 +53,21 @@ export function generateReport(
   });
 }
 
-export function submitReport(projectId: string, reportId: string): Promise<StageReport> {
+export type SubmitReportPayload = {
+  expected_title?: string;
+  expected_background_md?: string;
+  expected_results_md?: string;
+  expected_next_plan_md?: string;
+};
+
+export function submitReport(
+  projectId: string,
+  reportId: string,
+  payload: SubmitReportPayload = {},
+): Promise<StageReport> {
   return apiFetch<StageReport>(`/api/v1/projects/${projectId}/reports/${reportId}/submit`, {
     method: 'POST',
     projectId,
-    body: {},
+    body: payload,
   });
 }

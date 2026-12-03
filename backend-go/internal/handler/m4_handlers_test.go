@@ -468,6 +468,13 @@ func TestM4_ExperimentsAndReports_A06_A07_And_SourceRemoved(t *testing.T) {
 		t.Fatalf("unexpected generated report: %+v", genRep)
 	}
 
+	// 4b. 提交前若前端携带陈旧草稿基准（跨窗口已被保存修改），明确返回 409/40901
+	rrStaleSub := env.call("POST", "/projects/proj-a/reports/"+genRep.ID+"/submit", `{"expected_background_md":"过时的旧草稿内容"}`, env.stuTok, "proj-a")
+	staleCode, _ := decodeEnvelope[any](t, rrStaleSub)
+	if rrStaleSub.Code != 409 || staleCode != 40901 {
+		t.Fatalf("expected 409/40901 submitting with stale expected_background_md, got HTTP %d code=%d body=%s", rrStaleSub.Code, staleCode, rrStaleSub.Body.String())
+	}
+
 	// 5. 提交冻结（单向只读：不修改未同步的 E03 v1.0；重复 submit 幂等；冻结后 PUT 返回 409/40901）
 	rrSub1 := env.call("POST", "/projects/proj-a/reports/"+genRep.ID+"/submit", `{}`, env.stuTok, "proj-a")
 	if rrSub1.Code != 200 {

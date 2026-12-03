@@ -36,6 +36,13 @@ type GenerateReportInput struct {
 	ExperimentIDs []string `json:"experiment_ids"`
 }
 
+type SubmitReportInput struct {
+	ExpectedTitle        *string `json:"expected_title,omitempty"`
+	ExpectedBackgroundMd *string `json:"expected_background_md,omitempty"`
+	ExpectedResultsMd    *string `json:"expected_results_md,omitempty"`
+	ExpectedNextPlanMd   *string `json:"expected_next_plan_md,omitempty"`
+}
+
 // ReportSvc 管理阶段报告草稿、AI 自动生成、引用核验与提交冻结（单向只读边界）。
 type ReportSvc struct {
 	DB          *gorm.DB
@@ -133,7 +140,7 @@ func (s *ReportSvc) CreateReport(ctx context.Context, projectID string, in Creat
 	return s.hydrateReport(ctx, projectID, rep)
 }
 
-// UpdateReport 编辑阶段报告草稿；若报告已提交冻结则返回 409/40901，绝不反向修改实验数据。
+// UpdateReport 编辑阶段报告草稿；若报告已提交冻结或发生并发写冲突则返回 409/40901，绝不反向修改实验数据。
 func (s *ReportSvc) UpdateReport(ctx context.Context, projectID, reportID string, in UpdateReportInput) (StageReportDTO, error) {
 	var rep model.StageReport
 	err := s.DB.WithContext(ctx).
@@ -149,6 +156,7 @@ func (s *ReportSvc) UpdateReport(ctx context.Context, projectID, reportID string
 	if rep.ReviewStatus != "draft" {
 		return StageReportDTO{}, Conflict("已提交的报告处于冻结只读状态，禁止修改")
 	}
+	orig := rep
 
 	if in.Title != nil {
 		trimmed := strings.TrimSpace(*in.Title)
@@ -188,10 +196,19 @@ func (s *ReportSvc) UpdateReport(ctx context.Context, projectID, reportID string
 	rep.BoundPaperIDsJSON = mustMarshalJSON(mergedPapers)
 	rep.BoundExpVersionsJSON = mustMarshalJSON(mergedExps)
 
-	if err := s.DB.WithContext(ctx).
+	res := s.DB.WithContext(ctx).
 		Model(&model.StageReport{}).
 		Scopes(model.ScopeByProject(projectID)).
-		Where("id = ? AND review_status = 'draft'", reportID).
+		Where(
+			"id = ? AND review_status = 'draft' AND title = ? AND background_md = ? AND results_md = ? AND next_plan_md = ? AND bound_paper_ids_json = ? AND bound_exp_versions_json = ?",
+			reportID,
+			orig.Title,
+			orig.BackgroundMd,
+			orig.ResultsMd,
+			orig.NextPlanMd,
+			orig.BoundPaperIDsJSON,
+			orig.BoundExpVersionsJSON,
+		).
 		Updates(map[string]any{
 			"title":                   rep.Title,
 			"background_md":           rep.BackgroundMd,
@@ -199,8 +216,29 @@ func (s *ReportSvc) UpdateReport(ctx context.Context, projectID, reportID string
 			"next_plan_md":            rep.NextPlanMd,
 			"bound_paper_ids_json":    rep.BoundPaperIDsJSON,
 			"bound_exp_versions_json": rep.BoundExpVersionsJSON,
-		}).Error; err != nil {
-		return StageReportDTO{}, err
+		})
+	if res.Error != nil {
+		return StageReportDTO{}, res.Error
+	}
+	if res.RowsAffected == 0 {
+		var latest model.StageReport
+		reErr := s.DB.WithContext(ctx).
+			Scopes(model.ScopeByProject(projectID)).
+			Where("id = ?", reportID).
+			Take(&latest).Error
+		if errors.Is(reErr, gorm.ErrRecordNotFound) {
+			return StageReportDTO{}, NotFound("找不到已授权的阶段报告")
+		}
+		if reErr != nil {
+			return StageReportDTO{}, reErr
+		}
+		if latest.ReviewStatus != "draft" {
+			return StageReportDTO{}, Conflict("已提交的报告处于冻结只读状态，禁止修改")
+		}
+		if !sameReportDraftContent(latest, rep) {
+			return StageReportDTO{}, Conflict("报告草稿已被其他窗口并发更新，请刷新后重试")
+		}
+		rep = latest
 	}
 
 	return s.hydrateReport(ctx, projectID, rep)
@@ -307,8 +345,13 @@ func (s *ReportSvc) GenerateReport(ctx context.Context, projectID string, in Gen
 	return s.hydrateReport(ctx, projectID, rep)
 }
 
-// SubmitReport 固化关联文献与实验版本快照并冻结报告（幂等；绝不反向修改 experiments.synced_to_mentor）。
-func (s *ReportSvc) SubmitReport(ctx context.Context, projectID, reportID string) (StageReportDTO, error) {
+// SubmitReport 固化关联文献与实验版本快照并冻结报告（同版本幂等，草稿漂移冲突返回 409；绝不反向修改 experiments.synced_to_mentor）。
+func (s *ReportSvc) SubmitReport(ctx context.Context, projectID, reportID string, opts ...SubmitReportInput) (StageReportDTO, error) {
+	var expected SubmitReportInput
+	if len(opts) > 0 {
+		expected = opts[0]
+	}
+
 	var rep model.StageReport
 	err := s.DB.WithContext(ctx).
 		Scopes(model.ScopeByProject(projectID)).
@@ -321,10 +364,18 @@ func (s *ReportSvc) SubmitReport(ctx context.Context, projectID, reportID string
 		return StageReportDTO{}, err
 	}
 
-	// 重复 submit 幂等返回既有冻结快照，不覆写 submitted_at
+	if !matchesExpectedDraft(rep, expected) {
+		if rep.ReviewStatus != "draft" {
+			return StageReportDTO{}, Conflict("报告已被其他窗口更新并冻结，请刷新查看最新快照")
+		}
+		return StageReportDTO{}, Conflict("报告草稿已被其他窗口更新，请刷新核对最新内容后再提交")
+	}
+
+	// 同版本重复 submit 幂等返回既有冻结快照，不覆写 submitted_at
 	if rep.ReviewStatus != "draft" {
 		return s.hydrateReport(ctx, projectID, rep)
 	}
+	orig := rep
 
 	mergedPapers, mergedExps, err := s.mergeBindingsFromTexts(
 		ctx,
@@ -345,19 +396,76 @@ func (s *ReportSvc) SubmitReport(ctx context.Context, projectID, reportID string
 	rep.ReviewStatus = "submitted"
 	rep.SubmittedAt = &now
 
-	if err := s.DB.WithContext(ctx).
+	res := s.DB.WithContext(ctx).
 		Model(&model.StageReport{}).
 		Scopes(model.ScopeByProject(projectID)).
-		Where("id = ? AND review_status = 'draft'", reportID).
+		Where(
+			"id = ? AND review_status = 'draft' AND title = ? AND background_md = ? AND results_md = ? AND next_plan_md = ? AND bound_paper_ids_json = ? AND bound_exp_versions_json = ?",
+			reportID,
+			orig.Title,
+			orig.BackgroundMd,
+			orig.ResultsMd,
+			orig.NextPlanMd,
+			orig.BoundPaperIDsJSON,
+			orig.BoundExpVersionsJSON,
+		).
 		Updates(map[string]any{
 			"bound_paper_ids_json":    rep.BoundPaperIDsJSON,
 			"bound_exp_versions_json": rep.BoundExpVersionsJSON,
 			"review_status":           "submitted",
 			"submitted_at":            now,
-		}).Error; err != nil {
-		return StageReportDTO{}, err
+		})
+	if res.Error != nil {
+		return StageReportDTO{}, res.Error
 	}
+	if res.RowsAffected == 0 {
+		var latest model.StageReport
+		reErr := s.DB.WithContext(ctx).
+			Scopes(model.ScopeByProject(projectID)).
+			Where("id = ?", reportID).
+			Take(&latest).Error
+		if errors.Is(reErr, gorm.ErrRecordNotFound) {
+			return StageReportDTO{}, NotFound("找不到已授权的阶段报告")
+		}
+		if reErr != nil {
+			return StageReportDTO{}, reErr
+		}
+		if latest.ReviewStatus != "draft" &&
+			latest.Title == orig.Title &&
+			latest.BackgroundMd == orig.BackgroundMd &&
+			latest.ResultsMd == orig.ResultsMd &&
+			latest.NextPlanMd == orig.NextPlanMd {
+			return s.hydrateReport(ctx, projectID, latest)
+		}
+		return StageReportDTO{}, Conflict("报告草稿在提交期间发生变更，请刷新核对最新内容后再提交")
+	}
+
 	return s.hydrateReport(ctx, projectID, rep)
+}
+
+func matchesExpectedDraft(rep model.StageReport, exp SubmitReportInput) bool {
+	if exp.ExpectedTitle != nil && *exp.ExpectedTitle != rep.Title {
+		return false
+	}
+	if exp.ExpectedBackgroundMd != nil && *exp.ExpectedBackgroundMd != rep.BackgroundMd {
+		return false
+	}
+	if exp.ExpectedResultsMd != nil && *exp.ExpectedResultsMd != rep.ResultsMd {
+		return false
+	}
+	if exp.ExpectedNextPlanMd != nil && *exp.ExpectedNextPlanMd != rep.NextPlanMd {
+		return false
+	}
+	return true
+}
+
+func sameReportDraftContent(a, b model.StageReport) bool {
+	return a.Title == b.Title &&
+		a.BackgroundMd == b.BackgroundMd &&
+		a.ResultsMd == b.ResultsMd &&
+		a.NextPlanMd == b.NextPlanMd &&
+		a.BoundPaperIDsJSON == b.BoundPaperIDsJSON &&
+		a.BoundExpVersionsJSON == b.BoundExpVersionsJSON
 }
 
 // --- 内部校验、合并与 DTO 派生 ---
