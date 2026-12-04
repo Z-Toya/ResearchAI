@@ -39,7 +39,7 @@ type ModelRouter interface {
 // --- 成员 4 导出通用 DTO（与 frontend/src/types/domain.ts 字段精确一致） ---
 
 type CitationRef struct {
-	Kind          string `json:"kind"` // paper | experiment | note
+	Kind          string `json:"kind"` // paper | experiment | note | stage_file
 	TargetID      string `json:"target_id"`
 	Label         string `json:"label"`
 	PageNo        int    `json:"page_no,omitempty"`
@@ -89,6 +89,7 @@ type ExperimentDTO struct {
 type StageReportDTO struct {
 	ID               string        `json:"id"`
 	ProjectID        string        `json:"project_id"`
+	StageID          string        `json:"stage_id"` // 所属排期阶段，空字符串表示未绑定
 	Title            string        `json:"title"`
 	BackgroundMd     string        `json:"background_md"`
 	ResultsMd        string        `json:"results_md"`

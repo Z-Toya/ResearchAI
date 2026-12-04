@@ -17,7 +17,10 @@ import (
 	"researchai/migrations"
 )
 
-const Version = 1
+const Version = 3
+
+// migrationsSQL lists schema versions in order; each entry upgrades the database by one version.
+var migrationsSQL = []string{migrations.Initial, migrations.StageFiles, migrations.ReportStage}
 
 func ID() string  { return strings.ToLower(rand.Text()) }
 func Now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
@@ -82,17 +85,24 @@ func Migrate(db *gorm.DB) error {
 		if version == Version {
 			return nil
 		}
-		if version != 0 {
+		if version > Version {
 			return errors.New("unsupported schema version")
 		}
-		for _, s := range strings.Split(migrations.Initial, ";") {
-			if strings.TrimSpace(s) != "" {
-				if err := tx.Exec(s).Error; err != nil {
-					return fmt.Errorf("migration: %w", err)
+		for version < Version {
+			next := version + 1
+			for _, s := range strings.Split(migrationsSQL[next-1], ";") {
+				if strings.TrimSpace(s) != "" {
+					if err := tx.Exec(s).Error; err != nil {
+						return fmt.Errorf("migration %d: %w", next, err)
+					}
 				}
 			}
+			if err := tx.Exec("INSERT INTO schema_migrations(version) VALUES (?)", next).Error; err != nil {
+				return err
+			}
+			version = next
 		}
-		return tx.Exec("INSERT INTO schema_migrations(version) VALUES (?)", Version).Error
+		return nil
 	})
 }
 func Ready(db *gorm.DB) bool {
@@ -116,6 +126,7 @@ func BusinessModels() []interface{ TableName() string } {
 		CandidateTopic{},
 		PlanStage{},
 		PlanVersion{},
+		StageFile{},
 		Experiment{},
 		ExperimentMetric{},
 		StageReport{},
