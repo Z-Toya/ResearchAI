@@ -1,3 +1,4 @@
+import { Sparkles } from 'lucide-react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useProjectId } from '@/hooks/useProjectId';
 
@@ -10,14 +11,16 @@ export function PlanningLayout() {
     ? 'conditions'
     : location.pathname.includes('/planning/stages')
       ? 'stages'
-      : 'candidates';
+      : location.pathname.includes('/planning/studio')
+        ? 'studio'
+        : 'candidates';
 
   return (
     <div>
       <div className="mb-[18px]">
         <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">科研规划</h1>
         <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
-          结合导师要求、实验资源与毕业去向评估候选问题，生成阶段计划草案
+          完善导师课题/范围与关键词，结合文献与研究笔记进行 AI 方向评估或指定课题拆解，并生成阶段完成计划
         </p>
       </div>
 
@@ -55,9 +58,21 @@ export function PlanningLayout() {
         >
           阶段计划
         </button>
+        <button
+          type="button"
+          onClick={() => navigate(`/student/${projectId}/planning/studio`)}
+          className={`inline-flex items-center gap-1 rounded-[6px] px-3.5 py-1.5 text-[12.5px] font-semibold ${
+            tab === 'studio'
+              ? 'bg-white text-[var(--primary-navy)] shadow-[var(--shadow-sm)]'
+              : 'text-[var(--ink-secondary)]'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          AI 规划工坊
+        </button>
       </div>
 
-      <Outlet />
+      <Outlet key={projectId} />
     </div>
   );
 }

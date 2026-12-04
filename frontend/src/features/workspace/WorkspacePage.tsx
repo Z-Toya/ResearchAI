@@ -44,12 +44,16 @@ export function WorkspacePage() {
   }, [error, navigate, pushToast]);
 
   const confirmMut = useMutation({
-    mutationFn: (feedbackId: string) => confirmFeedback(projectId, feedbackId, true),
+    mutationFn: (feedbackId: string) =>
+      confirmFeedback(projectId, feedbackId, { placement_mode: 'acknowledge_only' }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.schedule(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.scheduleVersions(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.planningStagesDraft(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.mentorInspect(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.feedbacks(projectId) });
-      pushToast('已确认指导意见并更新至 E03 计划', 'success');
+      pushToast('已确认指导意见', 'success');
     },
     onError: (err) => {
       const action = classifyApiError(err);
@@ -314,14 +318,25 @@ export function WorkspacePage() {
                       {fb.content}
                     </p>
                     {unread ? (
-                      <div className="mt-2.5">
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigate(
+                              `/student/${projectId}/experiments/schedule?feedback=${encodeURIComponent(fb.id)}`,
+                            )
+                          }
+                          className="rounded-[6px] border border-[#c9dbf3] bg-[var(--primary-soft)] px-2.5 py-1 text-[12px] font-semibold text-[var(--primary-navy)] hover:bg-[#dce8f8]"
+                        >
+                          去排期查看详情并选位置确认
+                        </button>
                         <button
                           type="button"
                           disabled={confirmMut.isPending}
                           onClick={() => confirmMut.mutate(fb.id)}
-                          className="rounded-[6px] border border-[#c9dbf3] bg-[var(--primary-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#dce8f8]"
+                          className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                         >
-                          {confirmMut.isPending ? '同步中…' : '确认并同步至 E03 计划'}
+                          {confirmMut.isPending ? '处理中…' : '仅确认已读'}
                         </button>
                       </div>
                     ) : (

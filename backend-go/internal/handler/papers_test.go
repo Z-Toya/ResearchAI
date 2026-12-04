@@ -1,0 +1,296 @@
+package handler
+
+import (
+	"bytes"
+	"compress/zlib"
+	"encoding/json"
+	"fmt"
+	"mime/multipart"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	auth "researchai/internal/pkg/jwt"
+	"researchai/internal/service"
+)
+
+// buildTestPDFBytes constructs a valid multi-page PDF 1.4 binary with optional FlateDecode streams.
+func buildTestPDFBytes(pages []string, compressed bool) []byte {
+	var objs []string
+	// 1: Catalog, 2: Pages root, then pairs of (Page, Content) starting at obj 3
+	var kidRefs []string
+	for i := range pages {
+		pageObjNum := 3 + i*2
+		kidRefs = append(kidRefs, fmt.Sprintf("%d 0 R", pageObjNum))
+	}
+	objs = append(objs, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	objs = append(objs, fmt.Sprintf("2 0 obj\n<< /Type /Pages /Kids [%s] /Count %d >>\nendobj\n", strings.Join(kidRefs, " "), len(pages)))
+
+	for i, text := range pages {
+		pageObjNum := 3 + i*2
+		contentObjNum := pageObjNum + 1
+		objs = append(objs, fmt.Sprintf("%d 0 obj\n<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>\nendobj\n", pageObjNum, contentObjNum))
+
+		esc := strings.NewReplacer(`\`, `\\`, "(", `\(`, ")", `\)`).Replace(text)
+		lines := strings.Split(esc, "\n")
+		var streamBuf strings.Builder
+		streamBuf.WriteString("BT\n/F1 12 Tf\n72 720 Td\n")
+		for idx, ln := range lines {
+			if idx > 0 {
+				streamBuf.WriteString("0 -18 Td\n")
+			}
+			streamBuf.WriteString("(" + ln + ") Tj\n")
+		}
+		streamBuf.WriteString("ET\n")
+		rawStream := []byte(streamBuf.String())
+
+		if compressed {
+			var z bytes.Buffer
+			zw := zlib.NewWriter(&z)
+			_, _ = zw.Write(rawStream)
+			_ = zw.Close()
+			zBytes := z.Bytes()
+			objs = append(objs, fmt.Sprintf("%d 0 obj\n<< /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream\nendobj\n",
+				contentObjNum, len(zBytes), string(zBytes)))
+		} else {
+			objs = append(objs, fmt.Sprintf("%d 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n",
+				contentObjNum, len(rawStream), string(rawStream)))
+		}
+	}
+
+	var pdf bytes.Buffer
+	pdf.WriteString("%PDF-1.4\n")
+	for _, o := range objs {
+		pdf.WriteString(o)
+	}
+	pdf.WriteString("%%EOF\n")
+	return pdf.Bytes()
+}
+
+func TestPaperUploadLifecycleAndPlanningIntegration(t *testing.T) {
+	api, call, student, mentor := setupPlanningAPI(t)
+	api.PaperSvc.Papers = nil
+	srv := api.Routes()
+
+	otherStudent, err := auth.Issue("stu-zhang", api.Cfg.Auth.Secret)
+	if err != nil {
+		t.Fatalf("issue token for other student: %v", err)
+	}
+
+	// Create a clean project without seeded sample papers.
+	createProjRes := call("POST", "/projects", jsonText(map[string]any{
+		"name":              "文献驱动多模态检索优化",
+		"field":             "计算机科学 · 信息检索",
+		"gpu_spec":          "RTX 4090 (24GB) × 1",
+		"career_goal":       "算法工程就业",
+		"mentor_mode":       "open",
+		"degree_req":        "可复现实验与开题报告",
+		"research_question": "如何在单卡 RTX 4090 上加速多模态重排序并降低延迟？",
+	}), student, "")
+	if createProjRes.Code != 201 {
+		t.Fatalf("create project failed: %d %s", createProjRes.Code, createProjRes.Body)
+	}
+	_, createdProj := decodeEnvelope[struct {
+		ID string `json:"id"`
+	}](t, createProjRes)
+	projectID := createdProj.ID
+
+	uploadPDF := func(path string, token, scope, filename, title string, raw []byte) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		part, err := w.CreateFormFile("file", filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = part.Write(raw)
+		_ = w.WriteField("filename", filename)
+		if title != "" {
+			_ = w.WriteField("title", title)
+		}
+		_ = w.Close()
+
+		req := httptest.NewRequest("POST", "/api/v1"+path, &body)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if scope != "" {
+			req.Header.Set("X-Project-ID", scope)
+		}
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		return rr
+	}
+
+	pdf1 := buildTestPDFBytes([]string{
+		"We propose a lightweight cross-encoder reranking method on MS MARCO dataset.\nIt runs on 8x A100 GPUs.",
+		"Limitation: However, high compute overhead makes latency exceed 320ms on a single RTX 4090 GPU.",
+	}, true)
+	pdf2 := buildTestPDFBytes([]string{
+		"Dynamic early-exit distillation framework for passage retrieval benchmark.\nEvaluated on single RTX 4090 GPU with 24GB VRAM.",
+		"Limitation: Drawback is accuracy degradation on multi-hop retrieval queries.",
+	}, false)
+
+	// Access control checks on paper upload.
+	if res := uploadPDF("/projects/"+projectID+"/papers?sync=true", mentor, projectID, "p1.pdf", "Paper 1", pdf1); res.Code != 403 {
+		t.Fatalf("mentor must not upload paper: %d %s", res.Code, res.Body)
+	}
+	if res := uploadPDF("/projects/"+projectID+"/papers?sync=true", student, "proj-a", "p1.pdf", "Paper 1", pdf1); res.Code != 403 {
+		t.Fatalf("mismatched X-Project-ID expected 403: %d %s", res.Code, res.Body)
+	}
+	if res := uploadPDF("/projects/"+projectID+"/papers?sync=true", otherStudent, projectID, "p1.pdf", "Paper 1", pdf1); res.Code != 403 {
+		t.Fatalf("non-member student expected 403: %d %s", res.Code, res.Body)
+	}
+
+	// Upload Paper 1 (sync=true) and Paper 2 (async + Wait).
+	up1 := uploadPDF("/projects/"+projectID+"/papers?sync=true", student, projectID, "lightweight_rerank.pdf", "Lightweight Cross-Encoder Reranking", pdf1)
+	if up1.Code != 202 {
+		t.Fatalf("upload paper 1 failed: %d %s", up1.Code, up1.Body)
+	}
+	_, up1Data := decodeEnvelope[service.UploadPaperResult](t, up1)
+	if up1Data.Paper.ParseStatus != "ready" || up1Data.Paper.PageCount == nil || *up1Data.Paper.PageCount != 2 || !up1Data.Paper.HasFile {
+		t.Fatalf("unexpected paper 1 upload state: %+v", up1Data)
+	}
+
+	// Duplicate SHA-256 upload must be blocked with 409 / code 40011.
+	dupRes := uploadPDF("/projects/"+projectID+"/papers?sync=true", student, projectID, "copy.pdf", "Duplicate Copy", pdf1)
+	if dupRes.Code != 409 {
+		t.Fatalf("expected 409 duplicate conflict, got %d %s", dupRes.Code, dupRes.Body)
+	}
+	var dupEnv struct {
+		Code int `json:"code"`
+		Data struct {
+			PaperID string `json:"paper_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(dupRes.Body.Bytes(), &dupEnv); err != nil || dupEnv.Code != 40011 || dupEnv.Data.PaperID != up1Data.PaperID {
+		t.Fatalf("unexpected duplicate error body: %s", dupRes.Body.String())
+	}
+
+	up2 := uploadPDF("/projects/"+projectID+"/papers", student, projectID, "early_exit_rag.pdf", "Dynamic Early-Exit Distillation for Retrieval", pdf2)
+	if up2.Code != 202 {
+		t.Fatalf("upload paper 2 failed: %d %s", up2.Code, up2.Body)
+	}
+	_, up2Data := decodeEnvelope[service.UploadPaperResult](t, up2)
+	api.PaperSvc.Wait()
+
+	// Verify PDF download, extracted pages, keypoints, and reparse.
+	fileRes := call("GET", "/projects/"+projectID+"/papers/"+up1Data.PaperID+"/file", "", student, projectID)
+	if fileRes.Code != 200 || !bytes.HasPrefix(fileRes.Body.Bytes(), []byte("%PDF-")) {
+		t.Fatalf("download paper 1 file failed: %d", fileRes.Code)
+	}
+	pagesRes := call("GET", "/projects/"+projectID+"/papers/"+up2Data.PaperID+"/pages", "", student, projectID)
+	if pagesRes.Code != 200 || !strings.Contains(pagesRes.Body.String(), "Dynamic early-exit distillation framework") {
+		t.Fatalf("paper 2 extracted pages missing content: %d %s", pagesRes.Code, pagesRes.Body)
+	}
+	kpRes := call("GET", "/projects/"+projectID+"/papers/"+up1Data.PaperID+"/keypoints", "", student, projectID)
+	if kpRes.Code != 200 {
+		t.Fatalf("keypoints failed: %d %s", kpRes.Code, kpRes.Body)
+	}
+	_, kpData := decodeEnvelope[service.PaperKeypointsResult](t, kpRes)
+	if len(kpData.Items) < 3 {
+		t.Fatalf("expected >=3 extracted keypoints, got %+v", kpData.Items)
+	}
+
+	repRes := call("POST", "/projects/"+projectID+"/papers/"+up1Data.PaperID+"/reparse?sync=true", `{}`, student, projectID)
+	if repRes.Code != 200 {
+		t.Fatalf("reparse failed: %d %s", repRes.Code, repRes.Body)
+	}
+	_, repPaper := decodeEnvelope[service.PaperDetailDTO](t, repRes)
+	if repPaper.IndexVersion != 2 || repPaper.ParseStatus != "ready" {
+		t.Fatalf("expected index_version 2 ready after reparse, got %+v", repPaper)
+	}
+
+	// Verify paper compare matches verbatim extracted pages.
+	cmpRes := call("POST", "/projects/"+projectID+"/papers/compare", jsonText(map[string]any{
+		"paper_ids": []string{up1Data.PaperID, up2Data.PaperID},
+	}), student, projectID)
+	if cmpRes.Code != 200 {
+		t.Fatalf("compare failed: %d %s", cmpRes.Code, cmpRes.Body)
+	}
+	_, cmpData := decodeEnvelope[service.PaperComparison](t, cmpRes)
+	if len(cmpData.Rows) == 0 || !cmpData.Rows[0].Cells[0].Verified {
+		t.Fatalf("expected verified comparison cell against extracted PDF pages, got %+v", cmpData)
+	}
+
+	// Run Planning (candidates generate -> select) and Scheduling (stages generate -> confirm) backed by uploaded PDFs.
+	candRes := call("POST", "/projects/"+projectID+"/planning/candidates/generate", jsonText(map[string]any{
+		"prompt": "结合刚导入的两篇文献，围绕单卡低延迟检索重排序设计可行研究方向",
+		"count":  2,
+		"mode":   "job",
+	}), student, projectID)
+	if candRes.Code != 201 {
+		t.Fatalf("generate candidates failed: %d %s", candRes.Code, candRes.Body)
+	}
+	_, candData := decodeEnvelope[service.GenerateCandidatesResult](t, candRes)
+	if candData.Meta.LiteratureGuard == nil || candData.Meta.LiteratureGuard.LibraryPaperCount != 2 || candData.Meta.LiteratureGuard.LibraryPagesReadCount != 4 {
+		t.Fatalf("expected guard to read 2 uploaded papers (4 pages), got %+v", candData.Meta.LiteratureGuard)
+	}
+	if len(candData.Items) == 0 || candData.Items[0].WhatToResearch == "" || candData.Items[0].HowToResearch == "" || candData.Items[0].QuickCheckHint == "" {
+		t.Fatalf("expected full research synthesis fields on generated candidate: %+v", candData.Items)
+	}
+
+	selRes := call("POST", "/projects/"+projectID+"/planning/candidates/"+candData.Items[0].ID+"/select", `{}`, student, projectID)
+	if selRes.Code != 200 {
+		t.Fatalf("select candidate failed: %d %s", selRes.Code, selRes.Body)
+	}
+
+	stageGen := call("POST", "/projects/"+projectID+"/planning/stages/generate", jsonText(map[string]any{
+		"force_regenerate": true,
+		"stage_count":      4,
+		"total_weeks":      10,
+	}), student, projectID)
+	if stageGen.Code != 200 {
+		t.Fatalf("generate stages failed: %d %s", stageGen.Code, stageGen.Body)
+	}
+	_, drafts := decodeEnvelope[[]service.PlanningStageDraftDTO](t, stageGen)
+	if len(drafts) != 4 || drafts[0].PlanningBasis == "" || drafts[0].QuickValidation == "" || len(drafts[0].WorkMilestones) < 3 || drafts[0].DetailedWork == "" {
+		t.Fatalf("expected detailed schedule drafts grounded in planning: %+v", drafts)
+	}
+
+	confRes := call("POST", "/projects/"+projectID+"/planning/stages/confirm", jsonText(map[string]any{
+		"base_version":   drafts[0].BaseVersion,
+		"replace_stages": true,
+		"stages":         drafts,
+	}), student, projectID)
+	if confRes.Code != 200 {
+		t.Fatalf("confirm stages failed: %d %s", confRes.Code, confRes.Body)
+	}
+
+	schedRes := call("GET", "/projects/"+projectID+"/schedule", "", student, projectID)
+	if schedRes.Code != 200 {
+		t.Fatalf("get schedule failed: %d %s", schedRes.Code, schedRes.Body)
+	}
+	_, sched := decodeEnvelope[service.ScheduleResponseDTO](t, schedRes)
+	if len(sched.Stages) != 4 || sched.Stages[0].QuickValidation == "" || len(sched.Stages[0].WorkMilestones) < 3 {
+		t.Fatalf("expected persisted detailed work & quick validation on schedule: %+v", sched.Stages)
+	}
+
+	// Delete paper 2, confirm list shrinks, and allow re-upload afterward.
+	delRes := call("DELETE", "/projects/"+projectID+"/papers/"+up2Data.PaperID, "", student, projectID)
+	if delRes.Code != 202 {
+		t.Fatalf("delete paper 2 failed: %d %s", delRes.Code, delRes.Body)
+	}
+	listRes := call("GET", "/projects/"+projectID+"/papers", "", student, projectID)
+	_, list := decodeEnvelope[[]struct {
+		ID string `json:"id"`
+	}](t, listRes)
+	if len(list) != 1 || list[0].ID != up1Data.PaperID {
+		t.Fatalf("expected 1 remaining paper after delete, got %+v", list)
+	}
+	reup := uploadPDF("/projects/"+projectID+"/papers?sync=true", student, projectID, "early_exit_rag.pdf", "Reuploaded Paper", pdf2)
+	if reup.Code != 202 {
+		t.Fatalf("expected deleted paper SHA to be re-uploadable: %d %s", reup.Code, reup.Body)
+	}
+
+	// Empty-text PDF should transition cleanly to failed with actionable error message.
+	emptyPDF := []byte("%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n%%EOF\n")
+	emptyUp := uploadPDF("/projects/"+projectID+"/papers?sync=true", student, projectID, "scanned_only.pdf", "Scanned Paper", emptyPDF)
+	if emptyUp.Code != 202 {
+		t.Fatalf("expected 202 on scanned pdf upload, got %d %s", emptyUp.Code, emptyUp.Body)
+	}
+	_, emptyData := decodeEnvelope[service.UploadPaperResult](t, emptyUp)
+	if emptyData.Paper.ParseStatus != "failed" || emptyData.Paper.LastError == "" {
+		t.Fatalf("expected failed parse status on empty pdf, got %+v", emptyData)
+	}
+}

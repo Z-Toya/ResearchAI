@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, Search, Trash2 } from 'lucide-react';
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { ParseStatusTag } from '@/components/common/ParseStatusTag';
@@ -16,6 +16,8 @@ import { useUiStore } from '@/stores/useUiStore';
 export function LiteratureListPage() {
   const projectId = useProjectId();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const focusedPaperId = searchParams.get('paper_id');
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
 
@@ -34,13 +36,19 @@ export function LiteratureListPage() {
       const list = query.state.data;
       const hasInFlight = list?.some(
         (p) =>
-          p.parse_status === 'pending' ||
+          (p.parse_status === 'pending' && p.has_file) ||
           p.parse_status === 'processing' ||
           p.parse_status === 'deleting',
       );
       return hasInFlight ? 3000 : false;
     },
   });
+
+  useEffect(() => {
+    if (!isLoading && focusedPaperId) {
+      document.getElementById(`paper-${focusedPaperId}`)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [focusedPaperId, isLoading]);
 
   const { data: searchData } = useQuery({
     queryKey: qk.search(projectId, searchQuery, ['paper', 'annotation', 'note']),
@@ -125,75 +133,78 @@ export function LiteratureListPage() {
                 </tr>
               </thead>
               <tbody>
-                {papers.map((d) => (
-                  <tr key={d.id} className="border-b border-[#eef2f6] last:border-b-0 hover:bg-[#fafcfe]">
-                    <td className="px-3 py-2.5">
-                      <input
-                        type="checkbox"
-                        disabled={d.parse_status !== 'ready'}
-                        checked={selectedIds.includes(d.id)}
-                        onChange={() => toggleCompareId(d.id)}
-                        aria-label={`选择对比 ${d.code}`}
-                      />
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      <strong className="text-[var(--navy-dark)]">
-                        {d.code} · {d.title}
-                      </strong>
-                      <div className="text-[11.5px] text-[var(--muted)]">
-                        {d.authors} · {d.venue} {d.year} · {d.page_count ? `${d.page_count}页` : '解析中'}
-                      </div>
-                      {d.parse_status === 'failed' && d.last_error && (
-                        <div className="mt-1 text-[11.5px] text-[var(--crimson)]">
-                          失败原因：{d.last_error}
+                {papers.map((d) => {
+                  const awaitingFile = d.parse_status === 'pending' && !d.has_file;
+                  return (
+                    <tr key={d.id} id={`paper-${d.id}`} className={`border-b border-[#eef2f6] last:border-b-0 ${focusedPaperId === d.id ? 'bg-[var(--primary-soft)]' : 'hover:bg-[#fafcfe]'}`}>
+                      <td className="px-3 py-2.5">
+                        <input
+                          type="checkbox"
+                          disabled={d.parse_status !== 'ready' && !awaitingFile}
+                          checked={selectedIds.includes(d.id)}
+                          onChange={() => toggleCompareId(d.id)}
+                          aria-label={`选择对比 ${d.code}`}
+                        />
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        <strong className="text-[var(--navy-dark)]">
+                          {d.code} · {d.title}
+                        </strong>
+                        <div className="text-[11.5px] text-[var(--muted)]">
+                          {[d.authors, [d.venue, d.year].filter(Boolean).join(' '), d.page_count ? `${d.page_count}页` : ''].filter(Boolean).join(' · ')}
                         </div>
-                      )}
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      <div className="flex flex-col items-start gap-1">
-                        <ParseStatusTag status={d.parse_status} />
-                        <StatusTag tone="blue">{d.category}</StatusTag>
-                      </div>
-                    </td>
-                    <td className="px-3.5 py-2.5 text-[12px]">
-                      <div>{d.dataset_info}</div>
-                      <div className="text-[11.5px] text-[var(--muted)]">{d.compute_info}</div>
-                    </td>
-                    <td className="px-3.5 py-2.5">
-                      <div className="flex items-center gap-1.5">
-                        {d.parse_status === 'ready' && (
+                        {d.parse_status === 'failed' && d.last_error && (
+                          <div className="mt-1 text-[11.5px] text-[var(--crimson)]">
+                            失败原因：{d.last_error}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        <div className="flex flex-col items-start gap-1">
+                          {awaitingFile ? <StatusTag tone="amber">待上传原件</StatusTag> : <ParseStatusTag status={d.parse_status} />}
+                          <StatusTag tone="blue">{d.category}</StatusTag>
+                        </div>
+                      </td>
+                      <td className="px-3.5 py-2.5 text-[12px]">
+                        <div>{d.dataset_info}</div>
+                        <div className="text-[11.5px] text-[var(--muted)]">{d.compute_info}</div>
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        <div className="flex items-center gap-1.5">
+                          {d.parse_status === 'ready' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigate(`/student/${projectId}/literature/reader/${d.id}?page=4`)
+                              }
+                              className="rounded-[6px] border border-[#c9dbf3] bg-[var(--primary-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#dce8f8]"
+                            >
+                              阅读
+                            </button>
+                          )}
+                          {d.parse_status === 'failed' && (
+                            <button
+                              type="button"
+                              onClick={() => reparseMut.mutate(d.id)}
+                              className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--line-strong)] bg-white px-2 py-1 text-[11.5px] font-medium hover:bg-[var(--surface-hover)]"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              重新解析
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() =>
-                              navigate(`/student/${projectId}/literature/reader/${d.id}?page=4`)
-                            }
-                            className="rounded-[6px] border border-[#c9dbf3] bg-[var(--primary-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#dce8f8]"
+                            onClick={() => deleteMut.mutate(d.id)}
+                            aria-label={`移除 ${d.code}`}
+                            className="rounded-[6px] p-1 text-[var(--muted)] hover:bg-[var(--crimson-soft)] hover:text-[var(--crimson)]"
                           >
-                            阅读
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
-                        )}
-                        {d.parse_status === 'failed' && (
-                          <button
-                            type="button"
-                            onClick={() => reparseMut.mutate(d.id)}
-                            className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--line-strong)] bg-white px-2 py-1 text-[11.5px] font-medium hover:bg-[var(--surface-hover)]"
-                          >
-                            <RefreshCw className="h-3 w-3" />
-                            重新解析
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => deleteMut.mutate(d.id)}
-                          aria-label={`移除 ${d.code}`}
-                          className="rounded-[6px] p-1 text-[var(--muted)] hover:bg-[var(--crimson-soft)] hover:text-[var(--crimson)]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

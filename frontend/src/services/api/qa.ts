@@ -1,7 +1,13 @@
 import { apiFetch } from '@/services/http';
 import { streamQaSse, type QaStreamHandlers } from '@/services/sse';
 import type { QaStreamRequest } from '@/types/api';
-import type { QaMessage, QaSession } from '@/types/domain';
+import type {
+  QaConvertResult,
+  QaMessage,
+  QaPlanningIdeaPayload,
+  QaPlanningIdeaResult,
+  QaSession,
+} from '@/types/domain';
 
 export function listQaSessions(projectId: string): Promise<QaSession[]> {
   return apiFetch<QaSession[]>(`/api/v1/projects/${projectId}/qa/sessions`, {
@@ -19,14 +25,29 @@ export function listQaMessages(projectId: string, sessionId: string): Promise<Qa
 export function convertQaMessage(
   projectId: string,
   messageId: string,
-  target: 'note' | 'task',
-): Promise<{ target: 'note' | 'task'; created_id: string; title: string }> {
-  return apiFetch<{ target: 'note' | 'task'; created_id: string; title: string }>(
+  target: 'note' | 'task' | 'planning',
+  ideaOptions?: QaPlanningIdeaPayload,
+): Promise<QaConvertResult> {
+  return apiFetch<QaConvertResult>(
     `/api/v1/projects/${projectId}/qa/messages/${messageId}/convert`,
     {
       method: 'POST',
       projectId,
-      body: { target },
+      body: target === 'planning' ? { target, ...(ideaOptions ?? {}) } : { target },
+    },
+  );
+}
+
+export function pushQaIdeaToPlanning(
+  projectId: string,
+  payload: QaPlanningIdeaPayload,
+): Promise<QaPlanningIdeaResult> {
+  return apiFetch<QaPlanningIdeaResult>(
+    `/api/v1/projects/${projectId}/planning/qa-ideas`,
+    {
+      method: 'POST',
+      projectId,
+      body: { ...payload },
     },
   );
 }

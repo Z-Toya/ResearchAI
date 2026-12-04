@@ -150,7 +150,11 @@ export function NotesPage() {
                   <div className="mt-1.5 text-[12.5px] font-semibold text-[var(--navy-dark)]">
                     {n.title}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--muted)]">关联：{n.task_ref}</div>
+                  {(n.source_message_id || n.task_ref) && (
+                    <div className="mt-0.5 text-[11px] text-[var(--muted)]">
+                      {n.source_message_id ? '来自科研问答' : `关联：${n.task_ref}`}
+                    </div>
+                  )}
                 </button>
               );
             })}
@@ -183,18 +187,20 @@ export function NotesPage() {
           <div className="rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
             <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <StatusTag tone="teal">任务 {activeNote.task_ref}</StatusTag>
-                <StatusTag>来源：{activeNote.paper_refs.join(' / ') || '自建'}</StatusTag>
+                {activeNote.task_ref && <StatusTag tone="teal">任务 {activeNote.task_ref}</StatusTag>}
+                <StatusTag>来源：{activeNote.paper_refs.join(' / ') || (activeNote.source_message_id ? '科研问答' : '自建')}</StatusTag>
                 <StatusTag tone="neutral">学生私有</StatusTag>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => navigate(`/student/${projectId}/experiments/archives`)}
-                  className="rounded-[6px] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[var(--primary-soft)]"
-                >
-                  查看对应实验数据
-                </button>
+                {activeNote.task_ref && (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/student/${projectId}/experiments/archives`)}
+                    className="rounded-[6px] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[var(--primary-soft)]"
+                  >
+                    查看对应实验数据
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={saveMut.isPending}
@@ -214,10 +220,11 @@ export function NotesPage() {
 
             <div className="mb-3.5 grid grid-cols-2 gap-3.5">
               <div>
-                <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
-                  实验目的
+                <label htmlFor="note-goal" className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                  {activeNote.source_message_id ? '原始问题' : '实验目的'}
                 </label>
                 <textarea
+                  id="note-goal"
                   rows={3}
                   value={goal}
                   onChange={(e) => setGoal(e.target.value)}
@@ -238,10 +245,11 @@ export function NotesPage() {
             </div>
 
             <div className="mb-3.5">
-              <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
-                现象观察与问题分析
+              <label htmlFor="note-observation" className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                {activeNote.source_message_id ? '问答正文' : '现象观察与问题分析'}
               </label>
               <textarea
+                id="note-observation"
                 rows={4}
                 value={observation}
                 onChange={(e) => setObservation(e.target.value)}

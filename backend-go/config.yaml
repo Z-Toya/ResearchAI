@@ -29,6 +29,32 @@ llm_router:
   request_timeout_seconds: 120    # 含检索、两次尝试和来源核验的整轮预算
   price_version: "demo-example"   # 实际调用记录所用费率版本
   cache_ttl_hours: 72
+  models:
+    qwen-long:
+      provider: qwen
+      label: 通义千问 Long · 文献综述
+      tier: long_context
+      model: qwen-long
+      base_url: "${QWEN_BASE_URL}"
+      api_key: "${QWEN_API_KEY}"
+    qwen-max:
+      provider: qwen
+      tier: reasoning
+      model: qwen-max
+      base_url: "${QWEN_BASE_URL}"
+      api_key: "${QWEN_API_KEY}"
+    qwen-coder-plus:
+      provider: qwen
+      tier: code
+      model: qwen-coder-plus
+      base_url: "${QWEN_BASE_URL}"
+      api_key: "${QWEN_API_KEY}"
+    qwen-turbo:
+      provider: qwen
+      tier: light
+      model: qwen-turbo
+      base_url: "${QWEN_BASE_URL}"
+      api_key: "${QWEN_API_KEY}"
   tiers:
     light:
       primary:  { provider: "openai_compat", base_url: "${LLM_LIGHT_URL}", api_key: "${LLM_LIGHT_KEY}", model: "qwen-turbo", input_price_per_1m: 0.3, output_price_per_1m: 0.6 }

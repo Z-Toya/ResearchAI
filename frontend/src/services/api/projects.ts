@@ -1,8 +1,30 @@
 import { apiFetch } from '@/services/http';
-import type { ProjectOverview, ProjectSummary } from '@/types/domain';
+import type {
+  DeepSeekModelPreference,
+  IdeateProjectsResult,
+  MentorMode,
+  ProjectOverview,
+  ProjectSummary,
+} from '@/types/domain';
 
 export function listProjects(): Promise<ProjectSummary[]> {
   return apiFetch<ProjectSummary[]>('/api/v1/projects');
+}
+
+export function ideateProjects(payload: {
+  prompt: string;
+  field?: string;
+  gpu_spec?: string;
+  career_goal?: string;
+  mentor_mode?: MentorMode;
+  count?: number;
+  model?: string;
+  model_preference?: DeepSeekModelPreference;
+}): Promise<IdeateProjectsResult> {
+  return apiFetch<IdeateProjectsResult>('/api/v1/projects/ideate', {
+    method: 'POST',
+    body: payload,
+  });
 }
 
 export function createProject(payload: {
@@ -11,6 +33,11 @@ export function createProject(payload: {
   gpu_spec: string;
   career_goal: string;
   research_question: string;
+  mentor_mode?: MentorMode;
+  degree_req?: string;
+  skill_focus?: string;
+  datasets?: Array<{ name: string; status: 'ready' | 'pending' }>;
+  initial_candidates?: Array<{ title: string; source_tag: string; reason: string }>;
 }): Promise<ProjectSummary> {
   return apiFetch<ProjectSummary>('/api/v1/projects', {
     method: 'POST',

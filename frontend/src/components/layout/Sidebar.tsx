@@ -15,8 +15,9 @@ import {
 import type { ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { getMentorOverview } from '@/services/api/mentor';
-import { getProjectOverview, listProjects } from '@/services/api/projects';
+import { getProjectOverview } from '@/services/api/projects';
 import { qk } from '@/services/queryKeys';
+import { isMentorNoticeUnread, useMentorNoticeStore } from '@/stores/useMentorNoticeStore';
 import type { ViewMode } from '@/types/domain';
 import { ProjectSwitcher } from './ProjectSwitcher';
 
@@ -82,22 +83,30 @@ export function Sidebar({
     enabled: viewMode === 'student' && Boolean(projectId),
   });
 
-  const { data: projects = [] } = useQuery({
-    queryKey: qk.projects(),
-    queryFn: listProjects,
-    enabled: viewMode === 'mentor',
-  });
-
   const { data: mentorOverview } = useQuery({
     queryKey: qk.mentorOverview(),
     queryFn: getMentorOverview,
     enabled: viewMode === 'mentor',
   });
 
-  const activeMentorProjectId = projects[0]?.id || 'proj-a';
+  const mentorPathMatch = /^\/mentor\/projects\/([^/]+)/.exec(location.pathname);
+  const activeMentorProjectId =
+    mentorPathMatch?.[1] || mentorOverview?.students[0]?.project_id || 'proj-a';
+
+  const readNoticeIds = useMentorNoticeStore((s) => s.readIds);
 
   if (viewMode === 'mentor') {
     const attentionCount = mentorOverview?.attention_count ?? (import.meta.env.VITE_API_MODE === 'real' ? 0 : 2);
+    const unreadSubCount = (mentorOverview?.notifications ?? []).filter((n) =>
+      isMentorNoticeUnread(n, readNoticeIds),
+    ).length;
+    const progressReminderLabel =
+      unreadSubCount > 0
+        ? `${unreadSubCount}条新提交`
+        : attentionCount > 0
+          ? `${attentionCount}项提醒`
+          : undefined;
+    const hasProgressReminder = unreadSubCount > 0 || attentionCount > 0;
     return (
       <aside
         className="app-sidebar fixed bottom-0 left-0 top-0 z-40 flex w-[224px] flex-col px-3 pb-6 pt-[18px] text-[#d8e3ef]"
@@ -125,8 +134,8 @@ export function Sidebar({
           to="/mentor/overview"
           label="学生进度"
           icon={<LayoutGrid className="h-4 w-4" />}
-          count={attentionCount > 0 ? `${attentionCount}项提醒` : undefined}
-          dot={attentionCount > 0}
+          count={progressReminderLabel}
+          dot={hasProgressReminder}
         />
         <SidebarItem
           to={`/mentor/projects/${activeMentorProjectId}/experiments`}

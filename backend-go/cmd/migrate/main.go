@@ -33,5 +33,5 @@ func main() {
 			log.Fatal(e)
 		}
 	}
-	log.Print("schema v1 ready")
+	log.Printf("schema v%d ready", model.Version)
 }

@@ -11,6 +11,7 @@ import (
 	"researchai/internal/model"
 	"researchai/internal/pkg/response"
 	"researchai/internal/router"
+	"researchai/internal/service"
 	"sort"
 	"strings"
 	"time"
@@ -231,11 +232,79 @@ func (a *API) qa(c *gin.Context) {
 			lines = append(lines, "本轮缺少可核验的资料。")
 		}
 		if b.Scope.Conditions {
-			var condition struct{ GPUSpec, CareerGoal string }
-			if err := a.DB.Table("planning_configs").Where("project_id=?", pid).Take(&condition).Error; err != nil {
+			var condition struct {
+				GPUSpec             string
+				CareerGoal          string
+				MentorTopicDetail   string
+				Keywords            string
+				FixedAnalysisJSON   string
+				LiteratureGuardJSON string
+			}
+			if err := a.DB.Table("planning_configs").Where("project_id=?", pid).Take(&condition).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				code = 50001
 			} else {
-				lines = append(lines, "课题条件："+condition.GPUSpec+" "+condition.CareerGoal)
+				condLine := strings.TrimSpace("课题条件：" + condition.GPUSpec + " " + condition.CareerGoal)
+				if strings.TrimSpace(condition.Keywords) != "" {
+					condLine += " · 关键词：" + strings.TrimSpace(condition.Keywords)
+				}
+				if strings.TrimSpace(condition.MentorTopicDetail) != "" {
+					condLine += " · 课题要求：" + strings.TrimSpace(condition.MentorTopicDetail)
+				}
+				lines = append(lines, condLine)
+
+				var projRow struct{ ResearchQuestion string }
+				_ = a.DB.Table("projects").Select("research_question").Where("id=?", pid).Take(&projRow).Error
+				if strings.TrimSpace(projRow.ResearchQuestion) != "" {
+					lines = append(lines, "当前已选定研究问题："+strings.TrimSpace(projRow.ResearchQuestion))
+				}
+
+				var selCand struct {
+					Title        string
+					Reason       string
+					PlanMetaJSON string
+				}
+				if a.DB.Table("candidate_topics").Select("title, reason, plan_meta_json").Where("project_id=? AND is_selected=?", pid, true).Take(&selCand).Error == nil {
+					lines = append(lines, "已选定课题方向："+selCand.Title+"（"+selCand.Reason+"）")
+					if strings.TrimSpace(selCand.PlanMetaJSON) != "" {
+						var meta service.CandidatePlanMeta
+						if json.Unmarshal([]byte(selCand.PlanMetaJSON), &meta) == nil {
+							if meta.WhatToResearch != "" {
+								lines = append(lines, "已选课题做什么研究："+meta.WhatToResearch)
+							}
+							if meta.HowToResearch != "" {
+								lines = append(lines, "已选课题怎么做研究："+meta.HowToResearch)
+							}
+							if len(meta.BaselineMethods) > 0 {
+								lines = append(lines, "已选课题对照基线："+strings.Join(meta.BaselineMethods, "、"))
+							}
+							if len(meta.PrimaryMetrics) > 0 {
+								lines = append(lines, "已选课题主指标："+strings.Join(meta.PrimaryMetrics, "、"))
+							}
+							if meta.QuickCheckPassCriteria != "" {
+								lines = append(lines, "首轮快检通过条件："+meta.QuickCheckPassCriteria)
+							}
+						}
+					}
+				}
+
+				// Read hidden student background analysis archive (double re-search verification, synthesis summary, Step 1 & Step 2)
+				if strings.TrimSpace(condition.LiteratureGuardJSON) != "" {
+					var guard service.LiteratureGuardReportDTO
+					if json.Unmarshal([]byte(condition.LiteratureGuardJSON), &guard) == nil {
+						if strings.TrimSpace(guard.SynthesisWhat) != "" || strings.TrimSpace(guard.SynthesisHow) != "" {
+							lines = append(lines, fmt.Sprintf("隐藏选题综合摘要·做什么：%s；怎么做：%s", guard.SynthesisWhat, guard.SynthesisHow))
+						}
+						for _, vp := range guard.VerifiedPapers {
+							lines = append(lines, fmt.Sprintf("隐藏二次复搜已核实文献[%s · %s]《%s》(%s %s)", vp.RefID, vp.VerifyStatus, vp.Title, vp.Venue, vp.Year))
+						}
+						for _, syn := range guard.PaperSyntheses {
+							lines = append(lines, fmt.Sprintf("隐藏选题背景·文献精读[%s]《%s》方法：%s；局限：%s", syn.RefID, syn.Title, syn.CoreMethod, syn.KeyLimitation))
+						}
+						for _, gap := range guard.ResearchGaps {
+							lines = append(lines, fmt.Sprintf("隐藏选题背景·研究空白[%s %s]：%s（推导：%s）", gap.GapID, gap.Title, gap.Analysis, gap.SuggestedDirection))
+						}
+					}
+				}
 			}
 		}
 		prompt := strings.Join(lines, "\n") + "\n问题：" + b.Query

@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag } from '@/components/common/StatusTag';
@@ -16,8 +17,14 @@ const REC_META = {
 
 export function RecommendationsPage() {
   const projectId = useProjectId();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
+  const openPaper = (paperId: string, target: 'literature' | 'compare') => {
+    const id = encodeURIComponent(paperId);
+    const path = target === 'compare' ? `/compare?ids=${id}` : `?paper_id=${id}`;
+    navigate(`/student/${projectId}/literature${path}`);
+  };
 
   const {
     data: recs = [],
@@ -32,12 +39,22 @@ export function RecommendationsPage() {
   const adoptMut = useMutation({
     mutationFn: ({ id, target }: { id: string; target: 'literature' | 'compare' | 'schedule' }) =>
       adoptRecommendation(projectId, id, target),
-    onSuccess: (updated) => {
+    onSuccess: (updated, { target }) => {
       void queryClient.invalidateQueries({ queryKey: qk.recommendations(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.papers(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.schedule(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.scheduleVersions(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.planningStagesDraft(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
-      pushToast(`已采纳「${updated.title}」并加入当前课题`, 'success');
+      const destination = { schedule: '排期', literature: '文献库', compare: '对比表' }[target];
+      pushToast(`已将「${updated.title}」加入${destination}`, 'success');
+      if (target === 'compare' && updated.adopted_paper_id) {
+        openPaper(updated.adopted_paper_id, target);
+      }
+    },
+    onError: (err) => {
+      const action = classifyApiError(err);
+      pushToast(action.kind === 'error_state' || action.kind === 'toast' || action.kind === 'not_implemented' ? action.message : '采纳推荐失败', 'error');
     },
   });
 
@@ -71,6 +88,8 @@ export function RecommendationsPage() {
         <div className="grid grid-cols-3 gap-3.5">
           {recs.map((r) => {
             const meta = REC_META[r.rec_type];
+            const paperId = r.adopted_paper_id;
+            const paperTarget = r.adopt_target === 'compare' ? 'compare' : 'literature';
             return (
               <div
                 key={r.id}
@@ -93,15 +112,18 @@ export function RecommendationsPage() {
                   <span className="text-[11.5px] text-[var(--muted)]">需手动确认采纳</span>
                   <button
                     type="button"
-                    disabled={r.adopted || adoptMut.isPending}
-                    onClick={() => adoptMut.mutate({ id: r.id, target: r.adopt_target })}
+                    disabled={adoptMut.isPending || (r.adopted && !paperId)}
+                    onClick={() => {
+                      if (paperId) openPaper(paperId, paperTarget);
+                      else adoptMut.mutate({ id: r.id, target: r.adopt_target });
+                    }}
                     className={`rounded-[6px] border px-3 py-1 text-[12px] font-medium ${
                       r.adopted
                         ? 'border-[var(--line-strong)] bg-white text-[var(--ink)]'
                         : 'border-[var(--primary-navy)] bg-[var(--primary-navy)] text-white hover:bg-[#163a69]'
                     }`}
                   >
-                    {r.adopted ? '已加入课题' : r.action_label}
+                    {paperId ? (paperTarget === 'compare' ? '查看对比表' : '在文献库查看') : r.adopted ? '已加入课题' : r.action_label}
                   </button>
                 </div>
               </div>

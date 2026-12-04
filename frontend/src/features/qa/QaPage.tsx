@@ -1,21 +1,52 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Send, Square } from 'lucide-react';
-import { useState } from 'react';
+import { ArrowRight, CheckCircle2, Send, Sparkles, Square } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag } from '@/components/common/StatusTag';
 import { AnswerBubble } from '@/components/copilot/AnswerBubble';
+import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { useProjectId } from '@/hooks/useProjectId';
 import { useQaStream } from '@/hooks/useQaStream';
 import { listAnnotations } from '@/services/api/annotations';
 import { listExperiments } from '@/services/api/experiments';
 import { listNotes } from '@/services/api/notes';
 import { listPapers } from '@/services/api/papers';
-import { convertQaMessage, listQaMessages, listQaSessions } from '@/services/api/qa';
+import { getPlanningConfig } from '@/services/api/planning';
+import {
+  convertQaMessage,
+  listQaMessages,
+  listQaSessions,
+  pushQaIdeaToPlanning,
+} from '@/services/api/qa';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
-import type { ModelTier } from '@/types/domain';
+import type { ModelTier, QaConvertResult, QaMessage, QaPlanningIdeaPayload } from '@/types/domain';
+
+function cleanQaTextForPlanning(raw: string): string {
+  return raw
+    .replace(/\[\[(?:paper|exp):[^|\]]+\|([^\]]+)\]\]/g, '[$1]')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/\*\*/g, '')
+    .replace(/`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function suggestIdeaTitleFromTurn(question: string, answer: string, isFixedMode: boolean): string {
+  const cleanQ = question
+    .trim()
+    .replace(/[？?。！!；;\s]+$/g, '')
+    .replace(/^(请问|请帮我分析|帮我分析|请分析|如何|怎么|怎样|能否|能不能|结合[^，,：:]*[，,：:])\s*/, '')
+    .slice(0, 56);
+  const base = cleanQ || cleanQaTextForPlanning(answer).split(/[。；：:\n]/)[0]?.trim().slice(0, 56) || '';
+  if (!base) return '';
+  if (isFixedMode && !/方法|方案|策略|机制/.test(base)) {
+    return `${base} · 实现方案`;
+  }
+  return base;
+}
 
 const PRESET_QUESTIONS = [
   '对比论文A和论文B的实验条件，整理公平对比所需的控制变量',
@@ -35,6 +66,20 @@ export function QaPage() {
   const [includeExps, setIncludeExps] = useState(true);
   const [includeConditions, setIncludeConditions] = useState(true);
   const [tierOverride, setTierOverride] = useState<ModelTier | ''>('');
+
+  // QA -> Research Planning idea dialog & banner state
+  const [ideaDialogOpen, setIdeaDialogOpen] = useState(false);
+  const [ideaMessageId, setIdeaMessageId] = useState<string>('');
+  const [ideaTitle, setIdeaTitle] = useState('');
+  const [ideaSummary, setIdeaSummary] = useState('');
+  const [ideaKeywords, setIdeaKeywords] = useState('');
+  const [ideaAutoSelect, setIdeaAutoSelect] = useState(false);
+  const [lastImportedIdea, setLastImportedIdea] = useState<QaConvertResult | null>(null);
+
+  const { data: planningConfig } = useQuery({
+    queryKey: qk.planningConfig(projectId),
+    queryFn: () => getPlanningConfig(projectId),
+  });
 
   const { data: papers = [] } = useQuery({
     queryKey: qk.papers(projectId),
@@ -72,20 +117,110 @@ export function QaPage() {
 
   const { streamState, sendQuery, cancel, regenerate } = useQaStream(projectId, activeSessionId);
 
+  const isFixedMode = planningConfig?.mentor_mode === 'fixed';
+
   const convertMut = useMutation({
     mutationFn: ({ messageId, target }: { messageId: string; target: 'note' | 'task' }) =>
       convertQaMessage(projectId, messageId, target),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: qk.notes(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.schedule(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.scheduleVersions(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.planningStagesDraft(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
       pushToast(res.target === 'note' ? '已存入研究笔记' : '已添加至任务列表', 'success');
     },
     onError: (err) => {
       const action = classifyApiError(err);
-      pushToast(action.kind === 'error_state' ? action.message : '转存失败', 'error');
+      pushToast(action.kind === 'error_state' || action.kind === 'toast' || action.kind === 'not_implemented' ? action.message : '转存失败', 'error');
     },
   });
+
+  const importIdeaMut = useMutation({
+    mutationFn: async (vars: { messageId?: string; payload: QaPlanningIdeaPayload }) => {
+      if (vars.messageId) {
+        return convertQaMessage(projectId, vars.messageId, 'planning', vars.payload);
+      }
+      return pushQaIdeaToPlanning(projectId, vars.payload);
+    },
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['p', projectId, 'candidates'] });
+      void queryClient.invalidateQueries({ queryKey: qk.planningConfig(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.planningStagesDraft(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      setLastImportedIdea(res);
+      setIdeaDialogOpen(false);
+      pushToast(
+        res.candidate_kind === 'method'
+          ? `已作为具体实现方法输入科研规划：${res.title}`
+          : `已将问答灵感输入科研规划：${res.title}`,
+        'success',
+      );
+    },
+    onError: (err) => {
+      const action = classifyApiError(err);
+      pushToast(
+        action.kind === 'error_state' || action.kind === 'toast' || action.kind === 'not_implemented'
+          ? action.message
+          : '输入科研规划失败',
+        'error',
+      );
+    },
+  });
+
+  const openPlanningIdeaDialog = (sourceMsg?: QaMessage) => {
+    if (sourceMsg) {
+      const msgIdx = messages.findIndex((m) => m.id === sourceMsg.id);
+      const userQuestion =
+        msgIdx > 0
+          ? [...messages.slice(0, msgIdx)]
+              .reverse()
+              .find(
+                (m) =>
+                  m.role === 'user' &&
+                  (!sourceMsg.client_request_id || m.client_request_id === sourceMsg.client_request_id),
+              )?.content ?? ''
+          : '';
+      setIdeaMessageId(sourceMsg.id);
+      setIdeaTitle(suggestIdeaTitleFromTurn(userQuestion, sourceMsg.content, isFixedMode));
+      setIdeaSummary(cleanQaTextForPlanning(sourceMsg.content).slice(0, 360));
+    } else {
+      const latestAssistant = [...messages]
+        .reverse()
+        .find((m) => m.role === 'assistant' && m.status === 'completed');
+      const latestUser = [...messages].reverse().find((m) => m.role === 'user');
+      setIdeaMessageId('');
+      setIdeaTitle(
+        latestAssistant
+          ? suggestIdeaTitleFromTurn(latestUser?.content ?? '', latestAssistant.content, isFixedMode)
+          : '',
+      );
+      setIdeaSummary(latestAssistant ? cleanQaTextForPlanning(latestAssistant.content).slice(0, 360) : '');
+    }
+    setIdeaKeywords('');
+    setIdeaAutoSelect(false);
+    setIdeaDialogOpen(true);
+  };
+
+  const handleSubmitIdea = (e: FormEvent) => {
+    e.preventDefault();
+    const title = ideaTitle.trim();
+    const summary = ideaSummary.trim();
+    if (!ideaMessageId && !title && !summary) {
+      pushToast('请填写要输入科研规划的好想法名称或实现思路', 'error');
+      return;
+    }
+    importIdeaMut.mutate({
+      messageId: ideaMessageId || undefined,
+      payload: {
+        session_id: activeSessionId,
+        title: title || undefined,
+        idea_summary: summary || undefined,
+        keywords: ideaKeywords.trim() || undefined,
+        auto_select: ideaAutoSelect,
+      },
+    });
+  };
 
   const buildScope = () => ({
     paper_ids: papers.filter((p) => p.parse_status === 'ready').map((p) => p.id),
@@ -134,17 +269,53 @@ export function QaPage() {
         <div>
           <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">科研问答</h1>
           <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
-            基于当前课题文献、笔记与实验记录解答问题，回答附带具体页码与实验编号
+            基于当前课题文献、笔记与实验记录解答问题，回答附带具体页码与实验编号；遇到好想法可直接输入科研规划
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => navigate('/router/pipeline')}
-          className="rounded-[7px] border border-[var(--line-strong)] bg-white px-[13px] py-[6.5px] text-[12.5px] font-medium hover:bg-[var(--surface-hover)]"
-        >
-          模型路由详情
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => openPlanningIdeaDialog()}
+            className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#b9d6cf] bg-[#eef8f5] px-[13px] py-[6.5px] text-[12.5px] font-semibold text-[#156352] hover:bg-[#dff2ec]"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            好想法输入科研规划
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/router/pipeline')}
+            className="rounded-[7px] border border-[var(--line-strong)] bg-white px-[13px] py-[6.5px] text-[12.5px] font-medium hover:bg-[var(--surface-hover)]"
+          >
+            模型路由详情
+          </button>
+        </div>
       </div>
+
+      {lastImportedIdea && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#b9d6cf] bg-[#f3faf8] px-4 py-3 text-[12.5px] text-[#145345]">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[#156352]" />
+            <span>
+              已将科研问答想法
+              <strong className="mx-1 font-semibold text-[var(--navy-dark)]">「{lastImportedIdea.title}」</strong>
+              作为
+              {lastImportedIdea.candidate_kind === 'method' ? '具体实现方法' : '候选研究课题'}
+              输入科研规划
+              {lastImportedIdea.is_selected ? '（已直接设为当前选定方案）' : '（已完成实况三维评分并加入候选池）'}。
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              navigate(lastImportedIdea.destination_path || `/student/${projectId}/planning/candidates`)
+            }
+            className="inline-flex items-center gap-1 rounded-[6px] bg-[#156352] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#104d40]"
+          >
+            前往科研规划查看
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-[230px_minmax(0,1fr)_280px] items-start gap-4">
         <div className="rounded-[12px] border border-[var(--line)] bg-white px-4 py-3.5 shadow-[var(--shadow-sm)]">
@@ -170,13 +341,16 @@ export function QaPage() {
               />
               <span>实验记录 ({experiments.length}个版本)</span>
             </label>
-            <label className="flex items-center gap-2">
+            <label
+              className="flex items-center gap-2"
+              title="自动带入算力、课题要求、已选定课题方案及隐藏的文献精读拆解与研究空白档案"
+            >
               <input
                 type="checkbox"
                 checked={includeConditions}
                 onChange={(e) => setIncludeConditions(e.target.checked)}
               />
-              <span>算力与课题条件</span>
+              <span>算力、课题条件与隐藏选题档案</span>
             </label>
           </div>
 
@@ -218,7 +392,10 @@ export function QaPage() {
                 cost_complete={m.cost_complete}
                 is_mock={m.is_mock}
                 created_at={m.created_at}
-                converting={convertMut.isPending}
+                converting={convertMut.isPending || importIdeaMut.isPending}
+                onConvertPlanning={
+                  m.role === 'assistant' ? () => openPlanningIdeaDialog(m) : undefined
+                }
                 onConvertNote={
                   m.role === 'assistant'
                     ? () => convertMut.mutate({ messageId: m.id, target: 'note' })
@@ -245,7 +422,13 @@ export function QaPage() {
                   projectId={projectId}
                   role="assistant"
                   content={streamState.content}
-                  status={streamState.status === 'streaming' ? 'running' : 'failed'}
+                  status={
+                    streamState.status === 'streaming'
+                      ? 'running'
+                      : streamState.status === 'completed'
+                        ? 'completed'
+                        : 'failed'
+                  }
                   trace={streamState.trace}
                   citations={streamState.citations}
                   model_tier={streamState.done_meta?.model_tier}
@@ -256,6 +439,22 @@ export function QaPage() {
                   cost_complete={streamState.done_meta?.cost_complete}
                   is_mock={streamState.done_meta?.is_mock}
                   error_message={streamState.error_message}
+                  converting={importIdeaMut.isPending}
+                  onConvertPlanning={
+                    streamState.status === 'completed' && streamState.done_meta?.message_id
+                      ? () =>
+                          openPlanningIdeaDialog({
+                            id: streamState.done_meta!.message_id,
+                            session_id: streamState.done_meta!.session_id,
+                            role: 'assistant',
+                            status: 'completed',
+                            content: streamState.content,
+                            citations: streamState.citations,
+                            trace: streamState.trace,
+                            created_at: '刚刚',
+                          })
+                      : undefined
+                  }
                   onRegenerate={regenerate}
                 />
               </>
@@ -366,6 +565,109 @@ export function QaPage() {
           )}
         </div>
       </div>
+
+      <Dialog open={ideaDialogOpen} onOpenChange={setIdeaDialogOpen}>
+        <DialogContent
+          title={isFixedMode ? '将问答好想法输入科研规划（实现方法）' : '将科研问答好想法输入科研规划'}
+          description={
+            isFixedMode
+              ? '当前为「老师已指定具体课题」模式：该好想法将作为具体实现方法输入科研规划并按课题实况评估适配度，不会覆盖原定课题名称。'
+              : '将该好想法直接输入科研规划候选池，系统会自动绑定问答中的核验文献页码并按课题算力、数据与发展倾向计算三维评分。'
+          }
+          maxWidth="max-w-xl"
+        >
+          <form onSubmit={handleSubmitIdea} className="space-y-3.5 text-[12.5px]">
+            {isFixedMode && planningConfig?.mentor_topic_detail && (
+              <div className="rounded-[8px] border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2 text-[12px] text-[var(--ink-secondary)]">
+                既定课题题目：<strong className="text-[var(--navy-dark)]">{planningConfig.mentor_topic_detail}</strong>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="qa-idea-title"
+                className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]"
+              >
+                {isFixedMode ? '实现方法名称' : '研究想法 / 候选课题名称'}
+              </label>
+              <input
+                id="qa-idea-title"
+                value={ideaTitle}
+                onChange={(e) => setIdeaTitle(e.target.value)}
+                placeholder={
+                  isFixedMode
+                    ? '例如：基于页面布局感知的动态视觉 Token 预算重排方案'
+                    : '例如：面向低延迟单卡环境的两阶段查询重写与轻量重排研究'
+                }
+                className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-2 text-[12.5px] outline-none focus:border-[var(--primary-navy)]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="qa-idea-summary"
+                className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]"
+              >
+                核心思路与实验验证设想
+              </label>
+              <textarea
+                id="qa-idea-summary"
+                rows={4}
+                value={ideaSummary}
+                onChange={(e) => setIdeaSummary(e.target.value)}
+                placeholder="简要描述从科研问答中获得的关键改进点、对照实验做法或预期指标收益…"
+                className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-2 text-[12.5px] leading-relaxed outline-none focus:border-[var(--primary-navy)]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="qa-idea-keywords"
+                className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]"
+              >
+                补充规划关键词（可选，自动合并至选题分析信息）
+              </label>
+              <input
+                id="qa-idea-keywords"
+                value={ideaKeywords}
+                onChange={(e) => setIdeaKeywords(e.target.value)}
+                placeholder="多个关键词用逗号分隔，例如：查询重写，单变量消融，低延迟"
+                className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-2 text-[12.5px] outline-none focus:border-[var(--primary-navy)]"
+              />
+            </div>
+
+            <label className="flex items-start gap-2 rounded-[8px] border border-[#cde2dc] bg-[#f4faf8] px-3 py-2.5 text-[12px] text-[var(--ink)]">
+              <input
+                type="checkbox"
+                checked={ideaAutoSelect}
+                onChange={(e) => setIdeaAutoSelect(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                直接设为当前选定{isFixedMode ? '实现方法' : '课题方向'}（勾选后可在科研规划中直接围绕该方案生成阶段排期；不勾选则先放入比选池对比）
+              </span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIdeaDialogOpen(false)}
+                className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-1.5 text-[12.5px] font-medium hover:bg-[var(--surface-hover)]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={importIdeaMut.isPending}
+                className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69] disabled:opacity-60"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {importIdeaMut.isPending ? '正在输入规划…' : '确认输入科研规划'}
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

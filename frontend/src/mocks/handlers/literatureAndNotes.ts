@@ -51,7 +51,7 @@ export const literatureAndNotesHandlers = [
       category: '待分类',
       parse_status: 'pending',
       page_count: null,
-      has_file: false,
+      has_file: true,
       dataset_info: '解析完成后提取',
       compute_info: '解析完成后提取',
       focus: '解析完成后提取',
@@ -79,6 +79,7 @@ export const literatureAndNotesHandlers = [
         target.last_error = '扫描件无可提取文本，请启用 OCR 或更换可复制文本 PDF';
       } else {
         target.parse_status = 'ready';
+        target.has_file = false;
         target.page_count = 8;
         target.dataset_info = '自建评测子集（已提取）';
         target.compute_info = '单卡 RTX 4090';
@@ -203,19 +204,32 @@ export const literatureAndNotesHandlers = [
   }),
 
   http.post('/api/v1/projects/:id/papers/compare', async ({ request, params }) => {
+    if (isMentorRequest(request)) {
+      return fail(403, API_ERROR_CODES.PRIVATE_CONTENT_FORBIDDEN, '该内容为学生私有，不可查看');
+    }
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
     const body = (await request.json().catch(() => ({}))) as { paper_ids?: string[] };
     const project = resolved.project;
-    const activePapers = project.papers.filter((p) => p.parse_status !== 'deleted');
-    const selected =
-      body.paper_ids && body.paper_ids.length > 0
-        ? activePapers.filter((p) => body.paper_ids?.includes(p.id))
-        : activePapers.slice(0, 2);
-
-    if (selected.length < 2) {
-      return ok(project.compare_default);
+    const activePapers = project.papers.filter((p) => p.parse_status !== 'deleted' && p.parse_status !== 'deleting');
+    const selected: PaperItem[] = [];
+    if (body.paper_ids?.length) {
+      for (const id of new Set(body.paper_ids)) {
+        const paper = activePapers.find((p) => p.id === id);
+        if (!paper) return fail(404, API_ERROR_CODES.NOT_FOUND, '对比文献不存在或已移除');
+        selected.push(paper);
+      }
+    } else {
+      selected.push(...activePapers.filter((p) => p.parse_status === 'ready').sort((a, b) => a.code.localeCompare(b.code)).slice(0, 2));
     }
+    const normalize = (value: string) => value.replace(/\s+/g, '');
+    const [firstReady, secondReady] = selected.filter((p) => p.parse_status === 'ready');
+    const dimensions = [
+      { dimension: '研究重点', field: 'focus', insight: '对齐研究对象、目标与评价指标。' },
+      { dimension: '数据集与条件', field: 'dataset_info', insight: '核对数据版本、划分及评测口径。' },
+      { dimension: '算力配置', field: 'compute_info', insight: '比较硬件与训练或推理开销。' },
+      { dimension: '方法局限', field: 'limitation', insight: '结合原文缺口确定后续对照实验。' },
+    ] as const;
 
     return ok({
       papers: selected.map((p) => ({
@@ -224,40 +238,29 @@ export const literatureAndNotesHandlers = [
         title: p.title,
         venue: p.venue,
         year: p.year,
+        parse_status: p.parse_status,
+        has_file: p.has_file,
       })),
-      rows: [
-        {
-          dimension: '研究重点',
-          cells: selected.map((p) => ({
+      rows: selected.length ? dimensions.map(({ dimension, field, insight }) => ({
+        dimension,
+        insight,
+        cells: selected.map((p) => {
+          const value = p[field].trim();
+          const page = p.parse_status === 'ready' && value
+            ? project.paper_pages[p.id]?.find(({ content }) => normalize(content).includes(normalize(value)))
+            : undefined;
+          const awaitingFile = p.parse_status === 'pending' && !p.has_file;
+          return {
             paper_id: p.id,
-            text: p.focus,
-            page_no: 2,
-            verified: true,
-          })),
-          insight: '对齐研究目标与约束差异，定位可改进切入点。',
-        },
-        {
-          dimension: '数据集与条件',
-          cells: selected.map((p) => ({
-            paper_id: p.id,
-            text: p.dataset_info,
-            page_no: 4,
-            verified: true,
-          })),
-          insight: '样本规模与评测划分存在差异，需在统一子集复现对比。',
-        },
-        {
-          dimension: '算力与局限',
-          cells: selected.map((p) => ({
-            paper_id: p.id,
-            text: `${p.compute_info} · ${p.limitation}`,
-            page_no: 6,
-            verified: true,
-          })),
-          insight: '结合本课题硬件条件筛选可执行基线。',
-        },
-      ],
-      suggested_topic: project.compare_default.suggested_topic,
+            text: awaitingFile ? '原件待上传' : value || '文献台账暂无记录',
+            page_no: page?.page_no,
+            verified: !!page,
+          };
+        }),
+      })) : [],
+      suggested_topic: firstReady && secondReady
+        ? `在统一数据与算力条件下验证「${firstReady.title.slice(0, 40)}」与「${secondReady.title.slice(0, 40)}」的适用差异`
+        : '',
     });
   }),
 
@@ -428,12 +431,22 @@ export const literatureAndNotesHandlers = [
   }),
 
   http.put('/api/v1/projects/:id/notes/:nid', async ({ request, params }) => {
+    if (isMentorRequest(request)) {
+      return fail(403, API_ERROR_CODES.PRIVATE_CONTENT_FORBIDDEN, '该内容为学生私有，不可查看');
+    }
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
     const note = resolved.project.notes.find((n) => n.id === params.nid);
     if (!note) return fail(404, API_ERROR_CODES.NOT_FOUND, '笔记不存在');
     const body = (await request.json()) as Partial<NoteItem>;
-    Object.assign(note, body, { updated_at: '刚刚' });
+    if (body.title !== undefined && !body.title.trim()) {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '笔记标题不能为空');
+    }
+    for (const field of ['title', 'task_ref', 'goal', 'setup', 'observation', 'next_step'] as const) {
+      const value = body[field];
+      if (value !== undefined) note[field] = field === 'title' ? value.trim() : value;
+    }
+    note.updated_at = '刚刚';
     return ok(note);
   }),
 ];

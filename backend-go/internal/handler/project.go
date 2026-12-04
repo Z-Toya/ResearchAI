@@ -1,15 +1,19 @@
 package handler
 
 import (
-	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
 	"researchai/internal/middleware"
 	"researchai/internal/model"
 	"researchai/internal/pkg/response"
-	"strconv"
-	"strings"
+	"researchai/internal/service"
 )
 
 const projectFields = "p.id,p.code,p.name,p.field,COALESCE(u.name,'') AS mentor_name,p.mentor_mode,p.completion_pct,p.gpu_spec,p.career_goal,p.current_stage_idx,p.research_question,(SELECT COUNT(*) FROM papers WHERE project_id=p.id AND parse_status NOT IN ('deleted','deleting')) AS paper_count,(SELECT COUNT(DISTINCT exp_code) FROM experiments WHERE project_id=p.id) AS experiment_count"
@@ -25,24 +29,82 @@ func (a *API) projects(c *gin.Context) {
 	}
 	response.OK(c, out)
 }
+func (a *API) ideateProjects(c *gin.Context) {
+	var body service.IdeateProjectsInput
+	if err := c.ShouldBindJSON(&body); err != nil {
+		bad(c)
+		return
+	}
+	out, err := a.planningSvc().IdeateProjects(c.Request.Context(), c.GetString("trace_id"), body)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.OK(c, out)
+}
+
 func (a *API) create(c *gin.Context) {
 	var b struct {
-		Name, Field string
-		GPU         string `json:"gpu_spec"`
-		Goal        string `json:"career_goal"`
-		Question    string `json:"research_question"`
+		Name              string                         `json:"name"`
+		Field             string                         `json:"field"`
+		GPU               string                         `json:"gpu_spec"`
+		Goal              string                         `json:"career_goal"`
+		Question          string                         `json:"research_question"`
+		MentorMode        string                         `json:"mentor_mode"`
+		DegreeReq         string                         `json:"degree_req"`
+		SkillFocus        string                         `json:"skill_focus"`
+		Datasets          []service.DatasetItem          `json:"datasets"`
+		InitialCandidates []service.CreateCandidateInput `json:"initial_candidates"`
 	}
 	if c.ShouldBindJSON(&b) != nil || strings.TrimSpace(b.Name) == "" {
 		bad(c)
 		return
 	}
+	mode := strings.TrimSpace(b.MentorMode)
+	switch mode {
+	case "fixed", "multiple", "scoped", "open":
+	default:
+		mode = "open"
+	}
+	cleanDatasets := make([]service.DatasetItem, 0, len(b.Datasets))
+	for _, ds := range b.Datasets {
+		if strings.TrimSpace(ds.Name) == "" {
+			continue
+		}
+		st := ds.Status
+		if st != "ready" && st != "pending" {
+			st = "ready"
+		}
+		cleanDatasets = append(cleanDatasets, service.DatasetItem{Name: strings.TrimSpace(ds.Name), Status: st})
+	}
+	dsBytes, _ := json.Marshal(cleanDatasets)
+
 	id := model.ID()
 	u := middleware.Identity(c)
 	e := a.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("INSERT INTO projects(id,code,student_id,mentor_id,name,field,gpu_spec,career_goal,research_question) SELECT ?,?,?,advisor_id,?,?,?,?,? FROM users WHERE id=?", id, "课题 "+id[:6], u.ID, b.Name, b.Field, b.GPU, b.Goal, b.Question, u.ID).Error; err != nil {
+		if err := tx.Exec(
+			"INSERT INTO projects(id,code,student_id,mentor_id,name,field,gpu_spec,career_goal,mentor_mode,research_question) SELECT ?,?,?,advisor_id,?,?,?,?,?,? FROM users WHERE id=?",
+			id, "课题 "+id[:6], u.ID, strings.TrimSpace(b.Name), strings.TrimSpace(b.Field), strings.TrimSpace(b.GPU), strings.TrimSpace(b.Goal), mode, strings.TrimSpace(b.Question), u.ID,
+		).Error; err != nil {
 			return err
 		}
-		return tx.Exec("INSERT INTO planning_configs(id,project_id,gpu_spec,career_goal) VALUES(?,?,?,?)", model.ID(), id, b.GPU, b.Goal).Error
+		if err := tx.Exec(
+			"INSERT INTO planning_configs(id,project_id,mentor_mode,degree_req,gpu_spec,weekly_hours,datasets_json,career_goal,skill_focus) VALUES(?,?,?,?,?,20,?,?,?)",
+			"config-"+id, id, mode, strings.TrimSpace(b.DegreeReq), strings.TrimSpace(b.GPU), string(dsBytes), strings.TrimSpace(b.Goal), strings.TrimSpace(b.SkillFocus),
+		).Error; err != nil {
+			return err
+		}
+		cfgDTO := service.PlanningConfigDTO{
+			ProjectID:   id,
+			MentorMode:  mode,
+			DegreeReq:   strings.TrimSpace(b.DegreeReq),
+			GPUSpec:     strings.TrimSpace(b.GPU),
+			WeeklyHours: 20,
+			Datasets:    cleanDatasets,
+			CareerGoal:  strings.TrimSpace(b.Goal),
+			SkillFocus:  strings.TrimSpace(b.SkillFocus),
+		}
+		return service.SeedInitialCandidates(tx, id, cfgDTO, b.InitialCandidates)
 	})
 	if e != nil {
 		dbError(c)

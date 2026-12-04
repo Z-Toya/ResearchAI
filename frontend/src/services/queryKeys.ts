@@ -2,6 +2,7 @@ import type { PlanWeightMode } from '@/types/domain';
 
 export const qk = {
   me: () => ['global', 'me'] as const,
+  aiModels: () => ['global', 'ai-models'] as const,
   projects: () => ['global', 'projects'] as const,
 
   // All project-scoped keys start with ['p', projectId, ...]
@@ -19,9 +20,12 @@ export const qk = {
   noteDetail: (projectId: string, noteId: string) => ['p', projectId, 'note', noteId] as const,
   planningConfig: (projectId: string) => ['p', projectId, 'planning-config'] as const,
   candidates: (projectId: string, mode: PlanWeightMode) => ['p', projectId, 'candidates', mode] as const,
+  pendingCandidates: (projectId: string, mode: PlanWeightMode, scope: string) =>
+    ['p', projectId, 'candidates', 'pending', mode, scope] as const,
   planningStagesDraft: (projectId: string) => ['p', projectId, 'planning-stages-draft'] as const,
   schedule: (projectId: string) => ['p', projectId, 'schedule'] as const,
   scheduleVersions: (projectId: string) => ['p', projectId, 'schedule-versions'] as const,
+  scheduleArchiveMaterials: (projectId: string) => ['p', projectId, 'schedule-archive-materials'] as const,
   experiments: (projectId: string) => ['p', projectId, 'experiments'] as const,
   experimentDetail: (projectId: string, expId: string) => ['p', projectId, 'experiment', expId] as const,
   reports: (projectId: string) => ['p', projectId, 'reports'] as const,

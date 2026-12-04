@@ -1,4 +1,4 @@
-import { AlertCircle, BookmarkPlus, ListPlus, RotateCcw } from 'lucide-react';
+import { AlertCircle, BookmarkPlus, ListPlus, RotateCcw, Sparkles } from 'lucide-react';
 import type { ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
@@ -64,6 +64,7 @@ export interface AnswerBubbleProps {
   error_message?: string | null;
   onConvertNote?: () => void;
   onConvertTask?: () => void;
+  onConvertPlanning?: () => void;
   onRegenerate?: () => void;
   converting?: boolean;
   compact?: boolean;
@@ -87,6 +88,7 @@ export function AnswerBubble({
   error_message,
   onConvertNote,
   onConvertTask,
+  onConvertPlanning,
   onRegenerate,
   converting,
   compact = false,
@@ -188,9 +190,20 @@ export function AnswerBubble({
             ))}
           </div>
 
-          {!compact && (onConvertNote || onConvertTask) && (
-            <div className="flex items-center gap-2">
-              {onConvertNote && (
+          {(!compact || onConvertPlanning) && (onConvertNote || onConvertTask || onConvertPlanning) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {onConvertPlanning && (
+                <button
+                  type="button"
+                  disabled={!isCompleted || converting}
+                  onClick={onConvertPlanning}
+                  className="inline-flex items-center gap-1 rounded-[6px] border border-[#b9d6cf] bg-[#eef8f5] px-2.5 py-1 text-[12px] font-semibold text-[#156352] hover:bg-[#dff2ec]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  输入科研规划
+                </button>
+              )}
+              {!compact && onConvertNote && (
                 <button
                   type="button"
                   disabled={!isCompleted || converting}
@@ -201,7 +214,7 @@ export function AnswerBubble({
                   存入笔记
                 </button>
               )}
-              {onConvertTask && (
+              {!compact && onConvertTask && (
                 <button
                   type="button"
                   disabled={!isCompleted || converting}

@@ -16,6 +16,7 @@ export function ExperimentsLayout() {
   const { data: experiments = [] } = useQuery({
     queryKey: qk.experiments(projectId),
     queryFn: () => listExperiments(projectId),
+    retry: false,
   });
 
   const targetExp =

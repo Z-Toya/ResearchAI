@@ -4,7 +4,6 @@ import type {
   ExperimentItem,
   MentorFeedback,
   NoteItem,
-  PaperCompareResponse,
   PaperItem,
   PaperKeypointItem,
   PaperPage,
@@ -32,6 +31,7 @@ export interface ProjectSeed {
     CandidateTopic & {
       study_fit: number;
       job_fit: number;
+      pending_scope?: string;
     }
   >;
   stage_drafts: PlanningStageDraft[];
@@ -44,7 +44,6 @@ export interface ProjectSeed {
   feedbacks: MentorFeedback[];
   qa_sessions: QaSession[];
   qa_messages: Record<string, QaMessage[]>;
-  compare_default: PaperCompareResponse;
 }
 
 export const PROJECT_A_SEED: ProjectSeed = {
@@ -882,39 +881,5 @@ export const PROJECT_A_SEED: ProjectSeed = {
         ],
       },
     ],
-  },
-
-  compare_default: {
-    papers: [
-      { paper_id: 'pA', paper_code: '论文A', title: 'Dense-Rerank', venue: 'ACL', year: '2025' },
-      { paper_id: 'pB', paper_code: '论文B', title: 'LiteRewrite', venue: 'EMNLP', year: '2026' },
-    ],
-    rows: [
-      {
-        dimension: '研究重点',
-        cells: [
-          { paper_id: 'pA', text: '提升复杂查询召回率', page_no: 2, verified: true },
-          { paper_id: 'pB', text: '压缩重排序计算开销', page_no: 1, verified: true },
-        ],
-        insight: '分别侧重高精度与低延迟，存在平衡空间。',
-      },
-      {
-        dimension: '数据集',
-        cells: [
-          { paper_id: 'pA', text: 'MS-MARCO（880万段）', page_no: 4, verified: true },
-          { paper_id: 'pB', text: 'NQ-Small（50万段）', page_no: 5, verified: true },
-        ],
-        insight: '样本规模差异大，需先建立统一评测子集（E01）。',
-      },
-      {
-        dimension: '硬件与耗时',
-        cells: [
-          { paper_id: 'pA', text: '8×A100 · 单次 385ms', page_no: 4, verified: true },
-          { paper_id: 'pB', text: '1×RTX 4090 · 单次 48ms', page_no: 6, verified: true },
-        ],
-        insight: '论文B符合本课题单卡条件，但多跳问题掉点明显。',
-      },
-    ],
-    suggested_topic: '在单卡算力约束下，采用前置轻量查询重写配合窄窗口（Top-15）重排，能否兼顾召回率与响应速度？',
   },
 };

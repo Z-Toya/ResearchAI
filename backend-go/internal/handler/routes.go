@@ -26,11 +26,28 @@ type API struct {
 	Retrieval service.RetrievalService
 	Model     service.ModelRouter
 	Cache     *router.ChapterCache
+	Planning  *service.PlanningManager
+	Schedule  *service.ScheduleManager
+	Mentor    *service.MentorManager
+	PaperSvc  *service.PaperManager
 }
 
 func New(db *gorm.DB, c config.Config) *API {
 	client := ragclient.New(c.RAG.URL, c.RAG.Token, c.RAG.Timeout)
-	return &API{DB: db, Cfg: c, RAG: client, Retrieval: client, Model: router.Channel{Config: c, HTTP: http.DefaultClient}, Cache: router.NewChapterCache(256)}
+	modelCh := router.Channel{Config: c, HTTP: http.DefaultClient}
+	sched := service.NewScheduleManagerWithUpload(db, c.Server.Upload)
+	return &API{
+		DB:        db,
+		Cfg:       c,
+		RAG:       client,
+		Retrieval: client,
+		Model:     modelCh,
+		Cache:     router.NewChapterCache(256),
+		Planning:  service.NewPlanningManager(db, c, modelCh),
+		Schedule:  sched,
+		Mentor:    service.NewMentorManager(db, sched),
+		PaperSvc:  service.NewPaperManager(db, c.Server.Upload, client),
+	}
 }
 func (a *API) Routes() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
@@ -60,19 +77,70 @@ func (a *API) Routes() *gin.Engine {
 		c.JSON(status, payload)
 	})
 	methods := map[string]gin.HandlerFunc{
-		"POST /auth/login":                            a.login,
-		"POST /auth/demo-switch":                      a.demo,
-		"GET /me":                                     a.me,
-		"GET /projects":                               a.projects,
-		"POST /projects":                              a.create,
-		"GET /projects/:id/overview":                  a.overview,
-		"POST /projects/:id/qa/stream":                a.qa,
-		"GET /projects/:id/qa/sessions":               a.sessions,
-		"GET /projects/:id/qa/sessions/:sid/messages": a.messages,
-		"GET /projects/:id/papers":                    a.papers,
-		"GET /projects/:id/papers/:pid":               a.paper,
-		"GET /projects/:id/papers/:pid/pages":         a.pages,
-		"GET /projects/:id/papers/:pid/file":          a.original,
+		"POST /auth/login":                                              a.login,
+		"POST /auth/demo-switch":                                        a.demo,
+		"GET /me":                                                       a.me,
+		"GET /ai/models":                                                a.listAIModels,
+		"POST /ai/mock-chat/completions":                                a.mockChatCompletions,
+		"GET /projects":                                                 a.projects,
+		"POST /projects":                                                a.create,
+		"POST /projects/ideate":                                         a.ideateProjects,
+		"GET /projects/:id/overview":                                    a.overview,
+		"GET /projects/:id/planning/config":                             a.getPlanningConfig,
+		"PUT /projects/:id/planning/config":                             a.updatePlanningConfig,
+		"GET /projects/:id/planning/candidates":                         a.listCandidates,
+		"POST /projects/:id/planning/candidates":                        a.createCandidate,
+		"POST /projects/:id/planning/candidates/generate":               a.generateCandidates,
+		"POST /projects/:id/planning/candidates/:cid/select":            a.selectCandidate,
+		"POST /projects/:id/planning/candidates/:cid/approve":           a.approveCandidate,
+		"POST /projects/:id/planning/candidates/:cid/score-adjustments": a.adjustCandidateScore,
+		"DELETE /projects/:id/planning/candidates/:cid":                 a.deleteCandidate,
+		"POST /projects/:id/planning/fixed-analysis":                    a.analyzeFixedTopic,
+		"POST /projects/:id/planning/qa-ideas":                          a.importQaIdeaToPlanning,
+		"POST /projects/:id/planning/stages/generate":                   a.generatePlanningStages,
+		"POST /projects/:id/planning/stages/confirm":                    a.confirmPlanningStages,
+		"GET /projects/:id/schedule":                                    a.getSchedule,
+		"PUT /projects/:id/schedule":                                    a.updateSchedule,
+		"GET /projects/:id/schedule/versions":                           a.listScheduleVersions,
+		"GET /projects/:id/schedule/archive-materials":                  a.inspectArchiveMaterials,
+		"POST /projects/:id/schedule/sync-archives":                     a.syncScheduleFromArchives,
+		"POST /projects/:id/stages/:sid/deliverables":                   a.uploadStageDeliverable,
+		"PUT /projects/:id/stages/:sid/deliverables/:did":               a.updateStageDeliverable,
+		"DELETE /projects/:id/stages/:sid/deliverables/:did":            a.deleteStageDeliverable,
+		"GET /projects/:id/stages/:sid/deliverables/:did/file":          a.downloadStageDeliverable,
+		"GET /projects/:id/experiments":                                 a.listExperiments,
+		"POST /projects/:id/experiments":                                a.createExperiment,
+		"GET /projects/:id/experiments/:eid":                            a.getExperiment,
+		"POST /projects/:id/experiments/:eid/sync":                      a.syncExperiment,
+		"GET /projects/:id/reports":                                     a.listReports,
+		"POST /projects/:id/reports":                                    a.createReport,
+		"PUT /projects/:id/reports/:rid":                                a.updateReport,
+		"POST /projects/:id/reports/generate":                           a.generateReport,
+		"POST /projects/:id/reports/:rid/submit":                        a.submitReport,
+		"GET /mentor/overview":                                          a.mentorOverview,
+		"GET /projects/:id/mentor/experiments":                          a.mentorExperiments,
+		"GET /projects/:id/mentor/reports":                              a.mentorReports,
+		"GET /projects/:id/feedbacks":                                   a.listFeedbacks,
+		"POST /projects/:id/feedbacks":                                  a.createFeedback,
+		"POST /projects/:id/feedbacks/:fid/confirm":                     a.confirmFeedback,
+		"POST /projects/:id/qa/stream":                                  a.qa,
+		"GET /projects/:id/qa/sessions":                                 a.sessions,
+		"GET /projects/:id/qa/sessions/:sid/messages":                   a.messages,
+		"POST /projects/:id/qa/messages/:mid/convert":                   a.convertQaMessage,
+		"GET /projects/:id/recommendations":                             a.listRecommendations,
+		"POST /projects/:id/recommendations/:rid/adopt":                 a.adoptRecommendation,
+		"GET /projects/:id/papers":                                      a.papers,
+		"POST /projects/:id/papers":                                     a.uploadPaper,
+		"POST /projects/:id/papers/compare":                             a.comparePapers,
+		"GET /projects/:id/papers/:pid":                                 a.paper,
+		"GET /projects/:id/papers/:pid/pages":                           a.pages,
+		"GET /projects/:id/papers/:pid/file":                            a.original,
+		"POST /projects/:id/papers/:pid/reparse":                        a.reparsePaper,
+		"DELETE /projects/:id/papers/:pid":                              a.deletePaper,
+		"GET /projects/:id/papers/:pid/keypoints":                       a.paperKeypoints,
+		"GET /projects/:id/notes":                                       a.listNotes,
+		"GET /projects/:id/notes/:nid":                                  a.getNote,
+		"PUT /projects/:id/notes/:nid":                                  a.updateNote,
 	}
 	for _, route := range contracts.Routes() {
 		f := methods[route.Method+" "+strings.TrimPrefix(route.Path, "/api/v1")]

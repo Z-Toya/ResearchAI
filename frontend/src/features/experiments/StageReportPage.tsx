@@ -26,7 +26,8 @@ export function StageReportPage() {
     queryFn: () => listReports(projectId),
   });
 
-  const activeReport = reports[0];
+  const [selectedReportId, setSelectedReportId] = useState('');
+  const activeReport = reports.find((report) => report.id === selectedReportId) ?? reports[0];
   const [editing, setEditing] = useState(false);
   const [backgroundMd, setBackgroundMd] = useState('');
   const [resultsMd, setResultsMd] = useState('');
@@ -42,10 +43,13 @@ export function StageReportPage() {
 
   const generateMut = useMutation({
     mutationFn: () => generateReport(projectId, {}),
-    onSuccess: () => {
+    onSuccess: (report) => {
+      setSelectedReportId(report.id);
+      setEditing(false);
       void queryClient.invalidateQueries({ queryKey: qk.reports(projectId) });
       pushToast('已基于本课题文献与实验档案生成阶段报告草稿', 'success');
     },
+    onError: (err) => pushToast(err instanceof Error ? err.message : '生成阶段报告失败', 'error'),
   });
 
   const saveMut = useMutation({
@@ -62,6 +66,7 @@ export function StageReportPage() {
       void queryClient.invalidateQueries({ queryKey: qk.reports(projectId) });
       pushToast('阶段报告草稿已保存', 'success');
     },
+    onError: (err) => pushToast(err instanceof Error ? err.message : '保存报告失败', 'error'),
   });
 
   const submitMut = useMutation({
@@ -69,9 +74,11 @@ export function StageReportPage() {
     onSuccess: () => {
       setEditing(false);
       void queryClient.invalidateQueries({ queryKey: qk.reports(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.experiments(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.mentorInspect(projectId) });
       pushToast('报告已提交导师审阅，关联实验版本已冻结为只读快照', 'success');
     },
+    onError: (err) => pushToast(err instanceof Error ? err.message : '提交报告失败', 'error'),
   });
 
   if (isLoading) {
@@ -121,6 +128,31 @@ export function StageReportPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {reports.length > 1 && (
+              <select
+                aria-label="选择阶段报告"
+                value={activeReport.id}
+                onChange={(event) => {
+                  setSelectedReportId(event.target.value);
+                  setEditing(false);
+                }}
+                className="max-w-56 rounded-[7px] border border-[var(--line-strong)] px-2 py-1 text-[12px]"
+              >
+                {reports.map((report) => (
+                  <option key={report.id} value={report.id}>
+                    {report.title}（{report.review_status === 'draft' ? '草稿' : '已提交'}）
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              disabled={generateMut.isPending}
+              onClick={() => generateMut.mutate()}
+              className="rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1 text-[12px] font-medium"
+            >
+              {generateMut.isPending ? '生成中…' : '生成阶段报告草稿'}
+            </button>
             {!isLocked && (
               <>
                 <button
@@ -220,7 +252,7 @@ export function StageReportPage() {
               </p>
             </div>
             <div>
-              <h4 className="font-bold text-[var(--navy-dark)]">3. 下一步实验计划</h4>
+              <h4 className="font-bold text-[14px] text-[var(--navy-dark)]">3. 下一步实验计划</h4>
               <p className="mt-1 text-[12.5px] text-[var(--ink)]">
                 <CitationText
                   text={activeReport.next_plan_md}

@@ -16,6 +16,7 @@ func TestOpenAIStream(t *testing.T) {
 		wantUsage, wantErr bool
 	}{
 		{"complete", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: {\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n", 200, true, false},
+		{"reasoner_thinking", "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking...\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n", 200, true, false},
 		{"unreported", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n", 200, false, false},
 		{"interrupted", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n", 200, false, true},
 		{"throttled", "", 429, false, true},

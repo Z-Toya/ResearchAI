@@ -1,15 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Plus } from 'lucide-react';
+import { AlertTriangle, FolderOpen, Plus } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { MetricBar } from '@/components/common/MetricBar';
+import { StageDeliverablesBox } from '@/components/common/StageDeliverablesBox';
 import { StatusTag } from '@/components/common/StatusTag';
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog';
 import { useProjectId } from '@/hooks/useProjectId';
 import { createExperiment, listExperiments, syncExperimentToMentor } from '@/services/api/experiments';
+import { fetchScheduleSlotsForArchive } from '@/services/api/schedule';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
@@ -38,6 +40,11 @@ export function ExperimentArchivesPage() {
   } = useQuery({
     queryKey: qk.experiments(projectId),
     queryFn: () => listExperiments(projectId),
+  });
+
+  const { data: scheduleArchiveSlots } = useQuery({
+    queryKey: qk.scheduleArchiveMaterials(projectId),
+    queryFn: () => fetchScheduleSlotsForArchive(projectId),
   });
 
   const activeExp =
@@ -74,11 +81,13 @@ export function ExperimentArchivesPage() {
       }),
     onSuccess: (created) => {
       void queryClient.invalidateQueries({ queryKey: qk.experiments(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.scheduleArchiveMaterials(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
       setCreateOpen(false);
       pushToast(`已新增实验版本 ${created.exp_code} ${created.version_tag}（历史版本保持只读）`, 'success');
       navigate(`/student/${projectId}/experiments/archives/${created.id}`);
     },
+    onError: (err) => pushToast(err instanceof Error ? err.message : '创建实验批次失败', 'error'),
   });
 
   const syncMut = useMutation({
@@ -117,8 +126,97 @@ export function ExperimentArchivesPage() {
     createMut.mutate();
   };
 
+  const autoScheduleSections = scheduleArchiveSlots?.stages ?? [];
+
   return (
-    <div className="grid grid-cols-[270px_minmax(0,1fr)] items-start gap-4">
+    <div className="space-y-4">
+      {/* Auto-generated File Sections Bound to Current Schedule Stages */}
+      <div
+        role="region"
+        aria-label="排期自动生成的实验档案文件板块"
+        className="rounded-[12px] border border-[var(--line)] bg-white p-5 shadow-[var(--shadow-sm)]"
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <FolderOpen className="h-4 w-4 text-[var(--primary-navy)]" />
+              <h2 className="text-[14.5px] font-bold text-[var(--navy-dark)]">
+                按进度排期自动生成的阶段文件归档板块
+              </h2>
+              <StatusTag tone="blue">
+                读取排期 {scheduleArchiveSlots?.schedule_version ?? 'v1.0'} · 自动生成{' '}
+                {autoScheduleSections.length} 个阶段文件板块
+              </StatusTag>
+              <StatusTag tone="teal">支持 Word / PDF / 图片 / Excel</StatusTag>
+            </div>
+            <p className="mt-1 text-[12px] text-[var(--muted)]">
+              实时读取「进度排期」中的全部阶段任务，每新增或调整一个排期阶段即在此处自动生成对应文件存放板块，可直接按阶段归档上传 Word、PDF、图片、Excel 等实验材料并与排期双向同步。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate(`/student/${projectId}/experiments/schedule`)}
+            className="rounded-[6px] border border-[#c9dbf3] bg-[#f8fbff] px-3 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#e8f1fd]"
+          >
+            前往进度排期调整阶段
+          </button>
+        </div>
+
+        {autoScheduleSections.length === 0 ? (
+          <div className="rounded-[9px] border border-dashed border-[var(--line-strong)] bg-[var(--surface-subtle)] px-4 py-6 text-center text-[12.5px] text-[var(--muted)]">
+            当前暂无排期阶段，在科研规划或进度排期页新增阶段后将自动生成对应文件归档板块。
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3.5">
+            {autoScheduleSections.map((slot) => (
+              <div
+                key={slot.section_id || slot.stage_id}
+                aria-label={`${slot.task_code} 档案文件板块`}
+                className="rounded-[10px] border border-[var(--line)] bg-[var(--surface-subtle)] p-3.5"
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusTag
+                        tone={
+                          slot.status === 'done'
+                            ? 'green'
+                            : slot.status === 'in_progress'
+                              ? 'blue'
+                              : slot.status === 'refining'
+                                ? 'amber'
+                                : 'neutral'
+                        }
+                      >
+                        {slot.task_code} · {slot.week_range}
+                      </StatusTag>
+                      <span className="truncate text-[13px] font-bold text-[var(--navy-dark)]">
+                        {slot.section_title || `${slot.task_code} · ${slot.title}`}
+                      </span>
+                    </div>
+                    {slot.expected_deliverable && (
+                      <div className="mt-1 truncate text-[11.5px] text-[var(--ink-secondary)]">
+                        预期排期交付：{slot.expected_deliverable}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <StageDeliverablesBox
+                  projectId={projectId}
+                  stageId={slot.stage_id}
+                  taskCode={slot.task_code}
+                  deliverables={slot.deliverables}
+                  mode="student"
+                  sourceType="archive"
+                  compact
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-[270px_minmax(0,1fr)] items-start gap-4">
       <div className="rounded-[12px] border border-[var(--line)] bg-white px-4 py-3.5 shadow-[var(--shadow-sm)]">
         <div className="mb-2.5 text-[13.5px] font-bold text-[var(--navy-dark)]">实验批次与版本</div>
         <div className="space-y-2.5">
@@ -412,6 +510,7 @@ export function ExperimentArchivesPage() {
       ) : (
         <EmptyState title="暂无实验档案" description="点击左侧「新增实验记录」归档第一组对照数据。" />
       )}
+      </div>
     </div>
   );
 }

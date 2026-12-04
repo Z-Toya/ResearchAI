@@ -1,11 +1,14 @@
 package handler
 
 import (
+	"slices"
+
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 	"researchai/internal/middleware"
 	auth "researchai/internal/pkg/jwt"
 	"researchai/internal/pkg/response"
+	"researchai/internal/router"
 	"researchai/internal/service"
 )
 
@@ -52,5 +55,16 @@ func (a *API) demo(c *gin.Context) {
 	a.issue(c, u)
 }
 func (a *API) me(c *gin.Context) {
-	response.OK(c, gin.H{"user": middleware.Identity(c), "app_profile": a.Cfg.Profile, "demo_quick_switch": a.Cfg.Auth.Quick})
+	deepSeekReady := slices.ContainsFunc(router.AvailableModels(a.Cfg), func(m router.ModelInfo) bool {
+		return m.Mode == "live" && (m.Provider == "deepseek" || m.ID == "deepseek-chat" || m.ID == "deepseek-reasoner")
+	})
+	response.OK(c, gin.H{
+		"user":              middleware.Identity(c),
+		"app_profile":       a.Cfg.Profile,
+		"demo_quick_switch": a.Cfg.Auth.Quick,
+		"llm_mode":          a.Cfg.Router.Mode,
+		"deepseek_ready":    deepSeekReady,
+		"chat_model":        a.Cfg.DeepSeek.ChatModel,
+		"reasoner_model":    a.Cfg.DeepSeek.ReasonerModel,
+	})
 }
