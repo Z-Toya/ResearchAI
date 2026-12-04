@@ -14,15 +14,17 @@ import (
 )
 
 type CreateReportInput struct {
-	Title            string   `json:"title"`
-	BackgroundMd     string   `json:"background_md"`
-	ResultsMd        string   `json:"results_md"`
-	NextPlanMd       string   `json:"next_plan_md"`
-	BoundPaperIDs    []string `json:"bound_paper_ids"`
+	StageID         string   `json:"stage_id"`
+	Title           string   `json:"title"`
+	BackgroundMd    string   `json:"background_md"`
+	ResultsMd       string   `json:"results_md"`
+	NextPlanMd      string   `json:"next_plan_md"`
+	BoundPaperIDs   []string `json:"bound_paper_ids"`
 	BoundExpVersions []string `json:"bound_exp_versions"`
 }
 
 type UpdateReportInput struct {
+	StageID                  *string   `json:"stage_id,omitempty"`
 	Title                    *string   `json:"title"`
 	BackgroundMd             *string   `json:"background_md"`
 	ResultsMd                *string   `json:"results_md"`
@@ -49,6 +51,7 @@ func (in UpdateReportInput) expectedDraft() SubmitReportInput {
 }
 
 type GenerateReportInput struct {
+	StageID       string   `json:"stage_id"`
 	PaperIDs      []string `json:"paper_ids"`
 	ExperimentIDs []string `json:"experiment_ids"`
 }
@@ -129,6 +132,10 @@ func (s *ReportSvc) CreateReport(ctx context.Context, projectID string, in Creat
 	if title == "" {
 		return StageReportDTO{}, BadRequest("报告标题不能为空")
 	}
+	stage, err := s.resolveStage(ctx, projectID, in.StageID)
+	if err != nil {
+		return StageReportDTO{}, err
+	}
 
 	boundPapers := cleanStringSlice(in.BoundPaperIDs)
 	boundExps := cleanStringSlice(in.BoundExpVersions)
@@ -144,6 +151,7 @@ func (s *ReportSvc) CreateReport(ctx context.Context, projectID string, in Creat
 	rep := model.StageReport{
 		ID:                   newReportID(),
 		ProjectID:            projectID,
+		StageID:              stageIDOf(stage),
 		Title:                title,
 		BackgroundMd:         in.BackgroundMd,
 		ResultsMd:            in.ResultsMd,
@@ -180,6 +188,13 @@ func (s *ReportSvc) UpdateReport(ctx context.Context, projectID, reportID string
 	}
 	orig := rep
 
+	if in.StageID != nil {
+		stage, err := s.resolveStage(ctx, projectID, *in.StageID)
+		if err != nil {
+			return StageReportDTO{}, err
+		}
+		rep.StageID = stage.ID
+	}
 	if in.Title != nil {
 		trimmed := strings.TrimSpace(*in.Title)
 		if trimmed == "" {
@@ -222,7 +237,7 @@ func (s *ReportSvc) UpdateReport(ctx context.Context, projectID, reportID string
 		Model(&model.StageReport{}).
 		Scopes(model.ScopeByProject(projectID)).
 		Where(
-			"id = ? AND review_status = 'draft' AND title = ? AND background_md = ? AND results_md = ? AND next_plan_md = ? AND bound_paper_ids_json = ? AND bound_exp_versions_json = ?",
+			"id = ? AND review_status = 'draft' AND title = ? AND background_md = ? AND results_md = ? AND next_plan_md = ? AND bound_paper_ids_json = ? AND bound_exp_versions_json = ? AND stage_id = ?",
 			reportID,
 			orig.Title,
 			orig.BackgroundMd,
@@ -230,8 +245,10 @@ func (s *ReportSvc) UpdateReport(ctx context.Context, projectID, reportID string
 			orig.NextPlanMd,
 			orig.BoundPaperIDsJSON,
 			orig.BoundExpVersionsJSON,
+			orig.StageID,
 		).
 		Updates(map[string]any{
+			"stage_id":                rep.StageID,
 			"title":                   rep.Title,
 			"background_md":           rep.BackgroundMd,
 			"results_md":              rep.ResultsMd,
@@ -276,6 +293,10 @@ func (s *ReportSvc) GenerateReport(ctx context.Context, projectID string, in Gen
 		return StageReportDTO{}, err
 	}
 
+	stage, err := s.resolveStage(ctx, projectID, in.StageID)
+	if err != nil {
+		return StageReportDTO{}, err
+	}
 	papers, err := s.resolveReportPapers(ctx, projectID, in.PaperIDs)
 	if err != nil {
 		return StageReportDTO{}, err
@@ -283,6 +304,20 @@ func (s *ReportSvc) GenerateReport(ctx context.Context, projectID string, in Gen
 	exps, err := s.resolveReportExperiments(ctx, projectID, in.ExperimentIDs)
 	if err != nil {
 		return StageReportDTO{}, err
+	}
+	// 绑定阶段且未显式指定实验版本时，只汇总实验编号与该阶段任务编号相同的版本。
+	if stage != nil && len(cleanStringSlice(in.ExperimentIDs)) == 0 {
+		exps = filterExperimentsByStage(exps, stage.TaskCode)
+	}
+	var files []model.StageFile
+	if stage != nil {
+		if err := s.DB.WithContext(ctx).
+			Scopes(model.ScopeByProject(projectID)).
+			Where("stage_id = ?", stage.ID).
+			Order("created_at ASC, id ASC").
+			Find(&files).Error; err != nil {
+			return StageReportDTO{}, err
+		}
 	}
 
 	// 读取论文页码用于生成真实可核验锚点
@@ -307,7 +342,7 @@ func (s *ReportSvc) GenerateReport(ctx context.Context, projectID string, in Gen
 
 	var title, backgroundMd, resultsMd, nextPlanMd string
 	if s.Cfg.Router.Mode == "live" {
-		prompt := buildReportPrompt(proj, papers, pagesByPaper, exps)
+		prompt := buildReportPrompt(proj, stage, papers, pagesByPaper, exps, files)
 		outText, err := invokeLongContext(ctx, s.DB, s.Cfg, s.Model, s.IsTemporary, projectID, traceID, "report_generate", prompt)
 		if err != nil {
 			return StageReportDTO{}, err
@@ -328,7 +363,7 @@ func (s *ReportSvc) GenerateReport(ctx context.Context, projectID string, in Gen
 		nextPlanMd = strings.TrimSpace(parsed.NextPlanMd)
 	} else {
 		start := time.Now()
-		title, backgroundMd, resultsMd, nextPlanMd = buildDeterministicReport(proj, papers, pagesByPaper, exps)
+		title, backgroundMd, resultsMd, nextPlanMd = buildDeterministicReport(proj, stage, papers, pagesByPaper, exps, files)
 		_ = recordMockCallLog(ctx, s.DB, s.Cfg, projectID, traceID, "report_generate", time.Since(start).Milliseconds())
 	}
 
@@ -352,6 +387,7 @@ func (s *ReportSvc) GenerateReport(ctx context.Context, projectID string, in Gen
 	rep := model.StageReport{
 		ID:                   newReportID(),
 		ProjectID:            projectID,
+		StageID:              stageIDOf(stage),
 		Title:                title,
 		BackgroundMd:         backgroundMd,
 		ResultsMd:            resultsMd,
@@ -505,7 +541,8 @@ func equalStringSlices(a, b []string) bool {
 }
 
 func sameReportDraftContent(a, b model.StageReport) bool {
-	return a.Title == b.Title &&
+	return a.StageID == b.StageID &&
+		a.Title == b.Title &&
 		a.BackgroundMd == b.BackgroundMd &&
 		a.ResultsMd == b.ResultsMd &&
 		a.NextPlanMd == b.NextPlanMd &&
@@ -514,6 +551,61 @@ func sameReportDraftContent(a, b model.StageReport) bool {
 }
 
 // --- 内部校验、合并与 DTO 派生 ---
+
+// resolveStage 校验报告绑定的排期阶段属于当前课题；未绑定（空字符串）时返回 nil。
+func (s *ReportSvc) resolveStage(ctx context.Context, projectID, stageID string) (*model.PlanStage, error) {
+	stageID = strings.TrimSpace(stageID)
+	if stageID == "" {
+		return nil, nil
+	}
+	var stage model.PlanStage
+	err := s.DB.WithContext(ctx).
+		Scopes(model.ScopeByProject(projectID)).
+		Where("id = ?", stageID).
+		Take(&stage).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, BadRequest("所选排期阶段不属于当前课题或已被移除")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &stage, nil
+}
+
+func filterExperimentsByStage(exps []ExperimentDTO, taskCode string) []ExperimentDTO {
+	taskCode = strings.TrimSpace(taskCode)
+	if taskCode == "" {
+		return exps
+	}
+	out := make([]ExperimentDTO, 0, len(exps))
+	for _, e := range exps {
+		if strings.TrimSpace(e.ExpCode) == taskCode {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// stageIDOf maps an unbound stage (nil) to the empty string stored in the database.
+func stageIDOf(stage *model.PlanStage) string {
+	if stage == nil {
+		return ""
+	}
+	return stage.ID
+}
+
+// stageTitle strips a repeated leading task code: seeded titles look like "E01 统一评测集与基线".
+func stageTitle(stage *model.PlanStage) string {
+	if stage == nil {
+		return ""
+	}
+	code := strings.TrimSpace(stage.TaskCode)
+	title := strings.TrimSpace(stage.Title)
+	if code != "" && strings.HasPrefix(title, code) {
+		return strings.TrimSpace(strings.TrimPrefix(title, code))
+	}
+	return title
+}
 
 func (s *ReportSvc) validateExplicitBindings(ctx context.Context, projectID string, paperIDs, expVersions []string) error {
 	if len(paperIDs) > 0 {
@@ -705,6 +797,7 @@ func (s *ReportSvc) hydrateReport(ctx context.Context, projectID string, rep mod
 	return StageReportDTO{
 		ID:               rep.ID,
 		ProjectID:        rep.ProjectID,
+		StageID:          rep.StageID,
 		Title:            rep.Title,
 		BackgroundMd:     rep.BackgroundMd,
 		ResultsMd:        rep.ResultsMd,
@@ -759,13 +852,21 @@ func (s *ReportSvc) derivePendingExpNote(ctx context.Context, projectID string, 
 
 func buildDeterministicReport(
 	proj model.Project,
+	stage *model.PlanStage,
 	papers []model.Paper,
 	pagesByPaper map[string][]model.PaperPage,
 	exps []ExperimentDTO,
+	files []model.StageFile,
 ) (title, backgroundMd, resultsMd, nextPlanMd string) {
 	title = proj.Name + "阶段研究报告草稿"
+	if stage != nil {
+		title = fmt.Sprintf("%s 阶段报告：%s", strings.TrimSpace(stage.TaskCode), stageTitle(stage))
+	}
 
 	var bgParts []string
+	if stage != nil {
+		bgParts = append(bgParts, fmt.Sprintf("本报告对应进度排期中的阶段 **%s %s**（%s），预期交付为「%s」。", stage.TaskCode, stageTitle(stage), stage.WeekRange, fallbackText(stage.Deliverable, "见进度排期")))
+	}
 	if q := strings.TrimSpace(proj.ResearchQuestion); q != "" {
 		bgParts = append(bgParts, fmt.Sprintf("本阶段围绕核心研究问题「%s」开展文献调研与方案验证。", q))
 	} else {
@@ -800,6 +901,14 @@ func buildDeterministicReport(
 		}
 		resultsMd = strings.Join(resParts, " ")
 	}
+	// 归档的阶段成果文件以可核验锚点列出，便于导师从报告直接回到文件。
+	if len(files) > 0 {
+		fileParts := make([]string, 0, len(files))
+		for _, f := range files {
+			fileParts = append(fileParts, fmt.Sprintf("%s [[file:%s|%s]]", f.FileName, f.ID, f.FileName))
+		}
+		resultsMd = strings.TrimSpace(resultsMd + " 本阶段归档的成果文件：" + strings.Join(fileParts, "、") + "。")
+	}
 
 	var alerts []string
 	for _, e := range exps {
@@ -812,21 +921,29 @@ func buildDeterministicReport(
 	} else {
 		nextPlanMd = "下一阶段将补齐多组消融实验与鲁棒性分析，并整理开题/中期评审所需图表。"
 	}
+	if stage != nil && strings.TrimSpace(stage.ProgressNote) != "" {
+		nextPlanMd = fmt.Sprintf("阶段进度备注：%s。%s", strings.TrimSpace(stage.ProgressNote), nextPlanMd)
+	}
 	return title, backgroundMd, resultsMd, nextPlanMd
 }
 
 func buildReportPrompt(
 	proj model.Project,
+	stage *model.PlanStage,
 	papers []model.Paper,
 	pagesByPaper map[string][]model.PaperPage,
 	exps []ExperimentDTO,
+	files []model.StageFile,
 ) string {
 	var b strings.Builder
-	b.WriteString("你是严谨的学术阶段报告撰写助手。仅依据下方本课题授权文献与实验版本生成阶段报告草稿，严禁编造文献页码或实验指标。\n")
-	b.WriteString("请在正文中适当嵌入引用锚点：文献锚点格式 [[paper:<paper_id>:<page_no>|<paper_code> p.<page_no>]]，实验锚点格式 [[exp:<exp_id>:<version_tag>|实验 <exp_code> <version_tag>]]。\n")
+	b.WriteString("你是严谨的学术阶段报告撰写助手。仅依据下方本课题授权文献、实验版本与阶段归档文件生成阶段报告草稿，严禁编造文献页码或实验指标。\n")
+	b.WriteString("请在正文中适当嵌入引用锚点：文献锚点格式 [[paper:<paper_id>:<page_no>|<paper_code> p.<page_no>]]，实验锚点格式 [[exp:<exp_id>:<version_tag>|实验 <exp_code> <version_tag>]]，阶段文件锚点格式 [[file:<file_id>|<file_name>]]。\n")
 	b.WriteString("仅返回严格 JSON：\n")
 	b.WriteString(`{"title":"报告标题","background_md":"研究背景与问题界定","results_md":"实验设置与阶段结果","next_plan_md":"下一步实验计划"}` + "\n\n")
 	fmt.Fprintf(&b, "课题：%s\n研究问题：%s\n算力条件：%s\n", proj.Name, proj.ResearchQuestion, proj.GPUSpec)
+	if stage != nil {
+		fmt.Fprintf(&b, "所属阶段：%s %s（%s，状态 %s）\n预期交付：%s\n进度备注：%s\n", stage.TaskCode, stageTitle(stage), stage.WeekRange, stage.Status, stage.Deliverable, stage.ProgressNote)
+	}
 	b.WriteString("\n[授权文献]\n")
 	for _, p := range papers {
 		fmt.Fprintf(&b, "- paper_id=%s code=%s title=%s focus=%s limitation=%s\n", p.ID, p.Code, p.Title, p.Focus, p.Limitation)
@@ -837,6 +954,12 @@ func buildReportPrompt(
 	b.WriteString("\n[授权实验版本]\n")
 	for _, e := range exps {
 		fmt.Fprintf(&b, "- exp_id=%s code=%s version=%s title=%s summary=%s alert=%s\n", e.ID, e.ExpCode, e.VersionTag, e.Title, e.Summary, e.DesignAlert)
+	}
+	if len(files) > 0 {
+		b.WriteString("\n[本阶段归档成果文件]\n")
+		for _, f := range files {
+			fmt.Fprintf(&b, "- file_id=%s name=%s note=%s\n", f.ID, f.FileName, f.Note)
+		}
 	}
 	return b.String()
 }

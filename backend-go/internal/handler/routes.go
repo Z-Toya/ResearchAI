@@ -112,6 +112,13 @@ func (a *API) Routes() *gin.Engine {
 		"GET /projects/:id/notes/:nid":                a.getNote,
 		"PUT /projects/:id/notes/:nid":                a.updateNote,
 		"GET /projects/:id/experiments":               a.listExperiments,
+		"GET /projects/:id/schedule":                  a.schedule,
+		"PUT /projects/:id/schedule":                  a.updateSchedule,
+		"GET /projects/:id/schedule/versions":         a.scheduleVersions,
+		"GET /projects/:id/schedule/stages/:sid/files":             a.listStageFiles,
+		"POST /projects/:id/schedule/stages/:sid/files":            a.uploadStageFile,
+		"GET /projects/:id/schedule/stages/:sid/files/:fid":        a.downloadStageFile,
+		"DELETE /projects/:id/schedule/stages/:sid/files/:fid":     a.deleteStageFile,
 		"POST /projects/:id/experiments":              a.createExperiment,
 		"GET /projects/:id/experiments/:eid":          a.getExperiment,
 		"POST /projects/:id/experiments/:eid/sync":    a.syncExperiment,
@@ -147,6 +154,12 @@ func (a *API) Routes() *gin.Engine {
 		}
 		path := filepath.Join(root, rel)
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			// c.File relies on mime.TypeByExtension; on Windows ".mjs" is absent from the
+			// built-in table and browsers refuse module scripts served as text/plain.
+			switch filepath.Ext(path) {
+			case ".mjs", ".js":
+				c.Header("Content-Type", "text/javascript; charset=utf-8")
+			}
 			c.File(path)
 			return
 		}

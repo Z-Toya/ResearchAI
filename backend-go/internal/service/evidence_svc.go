@@ -165,7 +165,7 @@ func (s *EvidenceSvc) VerifyNote(ctx context.Context, projectID, noteID string) 
 
 type parsedAnchor struct {
 	key      string
-	kind     string // paper | exp | note
+	kind     string // paper | exp | note | file
 	targetID string
 	locator  string
 	label    string
@@ -216,7 +216,7 @@ func ParseAnchors(texts ...string) []parsedAnchor {
 				if len(parts) >= 3 {
 					locator = parts[2]
 				}
-				if kind != "paper" && kind != "exp" && kind != "note" {
+				if kind != "paper" && kind != "exp" && kind != "note" && kind != "file" {
 					cursor = closePos + 2
 					continue
 				}
@@ -322,6 +322,26 @@ func (s *EvidenceSvc) VerifyAnchors(ctx context.Context, projectID string, texts
 					obs = note.Title
 				}
 				ref.Excerpt = clipRunes(obs, 80)
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, err
+			}
+			out = append(out, ref)
+
+		case "file":
+			// [[file:<file_id>|label]] 指向阶段归档文件；文件被删除后标记为未核验，引用文字保留。
+			ref := CitationRef{
+				Kind:     "stage_file",
+				TargetID: a.targetID,
+				Label:    a.label,
+			}
+			var file model.StageFile
+			err := s.DB.WithContext(ctx).
+				Scopes(model.ScopeByProject(projectID)).
+				Where("id = ?", a.targetID).
+				Take(&file).Error
+			if err == nil {
+				ref.Verified = true
+				ref.Excerpt = clipRunes(strings.TrimSpace(file.FileName+" "+file.Note), 80)
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, err
 			}
