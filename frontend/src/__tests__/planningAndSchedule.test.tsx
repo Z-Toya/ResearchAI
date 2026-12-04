@@ -725,6 +725,8 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
         update_status: 'in_progress',
       });
       expect(uploaded.deliverable.filename).toBe(name);
+      expect(uploaded.deliverable.mime_type).toBe(mime);
+      expect(uploaded.deliverable.size_bytes).toBe(file.size);
       expect(uploaded.deliverable.source_type).toBe('archive');
     }
 
