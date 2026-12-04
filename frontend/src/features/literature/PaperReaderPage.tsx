@@ -197,9 +197,11 @@ export function PaperReaderPage() {
     : (activePage?.page_no ?? requestedPageNo ?? 1);
   const totalPages = paper?.page_count ?? pagesData?.page_count ?? pages.length;
 
+  // `hl` 指向批注；`q` 是来自对比表等入口的原文片段，直接按文本高亮。
+  const highlightQuote = searchParams.get('q');
   const resolvedPdfHighlight = highlightId
     ? (annotations.find((a) => a.id === highlightId)?.quote ?? highlightId)
-    : null;
+    : (highlightQuote ?? null);
 
   const renderHighlightedContent = (content: string) => {
     const hls = activePage?.highlights ?? [];

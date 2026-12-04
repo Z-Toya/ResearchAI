@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Check, Copy, Sparkles } from 'lucide-react';
+import { AlertTriangle, Check, Copy, FileOutput, Sparkles } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiErrorFallback } from '@/components/common/ApiErrorFallback';
@@ -8,13 +8,55 @@ import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { useProjectId } from '@/hooks/useProjectId';
 import { comparePapers, listPapers } from '@/services/api/papers';
 import { createCandidate } from '@/services/api/planning';
+import { listReports, toExpectedReportDraft, updateReport } from '@/services/api/reports';
 import {
   extractErrorMessage,
   isNotImplementedError,
-  m4Routes,
 } from '@/services/m4CrossModule';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
+import type { PaperCompareResponse } from '@/types/domain';
+
+/** Markdown 表格单元格里不能出现竖线和换行。 */
+function mdCell(text: string): string {
+  return text.replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 把对比表转成 GFM 表格。带引用来源时，已核验的单元格会附上 `[[paper:ID:页码|标签]]` 锚点，
+ * 写入阶段报告后由报告页的核对面板逐条校验。
+ */
+export function buildCompareMarkdown(data: PaperCompareResponse): string {
+  const header = [
+    '对比维度',
+    ...data.papers.map((p) => `${p.paper_code} · ${p.title}（${p.year}）`),
+    '条件差异与课题切入点',
+  ];
+  const lines = [`| ${header.map(mdCell).join(' | ')} |`, `| ${header.map(() => '---').join(' | ')} |`];
+  for (const row of data.rows) {
+    const cells = row.cells.map((cell) => {
+      const page = cell.page_no ? `（p.${cell.page_no}）` : '';
+      return mdCell(`${cell.text}${page}`);
+    });
+    lines.push(`| ${[row.dimension, ...cells, row.insight].map(mdCell).join(' | ')} |`);
+  }
+  const anchors: string[] = [];
+  const seen = new Set<string>();
+  for (const row of data.rows) {
+    for (const cell of row.cells) {
+      if (!cell.page_no || !cell.verified) continue;
+      const col = data.papers.find((p) => p.paper_id === cell.paper_id);
+      const label = `${col?.paper_code ?? cell.paper_id} p.${cell.page_no}`;
+      const key = `${cell.paper_id}:${cell.page_no}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      anchors.push(`[[paper:${cell.paper_id}:${cell.page_no}|${label}]]`);
+    }
+  }
+  lines.push('', `**候选问题**：${data.suggested_topic}`);
+  if (anchors.length > 0) lines.push('', `**原文来源**：${anchors.join('、')}`);
+  return lines.join('\n');
+}
 
 export function PaperComparePage() {
   const projectId = useProjectId();
@@ -157,6 +199,54 @@ export function PaperComparePage() {
     }
   };
 
+  // 对比表 → 阶段报告
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const [insertTargetId, setInsertTargetId] = useState('');
+  const { data: reports = [] } = useQuery({
+    queryKey: qk.reports(projectId),
+    queryFn: () => listReports(projectId),
+    enabled: reportDialogOpen,
+  });
+  const draftReports = useMemo(() => reports.filter((r) => r.review_status === 'draft'), [reports]);
+  const compareMarkdown = data ? buildCompareMarkdown(data) : '';
+
+  const copyMarkdown = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(compareMarkdown);
+        pushToast('已复制 Markdown 对比表（含可核验的原文锚点）', 'success');
+      } else {
+        pushToast('当前浏览器不支持剪贴板写入', 'default');
+      }
+    } catch {
+      pushToast('复制失败，请重试', 'warning');
+    }
+  };
+
+  const insertReportMut = useMutation({
+    mutationFn: () => {
+      const target = draftReports.find((r) => r.id === insertTargetId);
+      if (!target) throw new Error('请选择要写入的阶段报告草稿');
+      const sectionTitle = `#### 多篇文献条件对比（${data?.papers.map((p) => p.paper_code).join('、') ?? ''}）`;
+      const nextResults = `${target.results_md.trimEnd()}\n\n${sectionTitle}\n\n${compareMarkdown}\n`;
+      const boundIds = Array.from(new Set([...target.bound_paper_ids, ...(data?.papers.map((p) => p.paper_id) ?? [])]));
+      return updateReport(projectId, target.id, {
+        ...toExpectedReportDraft(target),
+        results_md: nextResults,
+        bound_paper_ids: boundIds,
+      });
+    },
+    onSuccess: (updated) => {
+      setReportDialogOpen(false);
+      void queryClient.invalidateQueries({ queryKey: qk.reports(projectId) });
+      pushToast('对比表已写入阶段报告的「实验设置与阶段结果」', 'success');
+      navigate(`/student/${projectId}/experiments/report/${updated.id}`);
+    },
+    onError: (err) => {
+      pushToast(extractErrorMessage(err, '写入阶段报告失败'), 'error');
+    },
+  });
+
   if (papersLoading || isLoading) {
     return (
       <div className="py-8 text-[13px] text-[var(--muted)]">正在生成多篇文献条件对比表…</div>
@@ -197,20 +287,36 @@ export function PaperComparePage() {
         <div>
           <h2 className="text-[14.5px] font-bold text-[var(--navy-dark)]">多篇文献条件对比表</h2>
           <div className="text-[12px] text-[var(--muted)]">
-            对齐数据集规模与算力条件后比较方法优劣（点击页码标签可直达原页核对）
+            对齐数据集规模与算力条件后比较方法优劣（点击页码标签可直达原页并高亮对应原文）
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setPlanningDegraded501(false);
-            setCandidateDialogOpen(true);
-          }}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void copyMarkdown()}
+            className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--navy-dark)] hover:bg-[var(--surface-hover)]"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            复制为 Markdown 表格
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setInsertTargetId(draftReports[0]?.id ?? '');
+              setReportDialogOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a6b]"
+          >
+            <FileOutput className="h-3.5 w-3.5" />
+            插入阶段报告
+          </button>
+          <button
           className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--teal)] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#0d635c]"
         >
           <Sparkles className="h-3.5 w-3.5" />
           将候选问题转入科研规划
         </button>
+        </div>
       </div>
 
       {/* 页内文献多选切换芯片条（2–5 篇） */}
@@ -281,12 +387,24 @@ export function PaperComparePage() {
                       >
                         {cell.text}
                       </span>
+                      {cell.excerpt && cell.excerpt !== cell.text && (
+                        <p
+                          className="mt-1 line-clamp-3 border-l-2 border-[var(--line-strong)] pl-2 text-[11.5px] leading-[1.55] text-[var(--muted)]"
+                          title={cell.excerpt}
+                        >
+                          原文：{cell.excerpt}
+                        </p>
+                      )}
                       {cell.page_no ? (
                         <button
                           type="button"
-                          onClick={() =>
-                            navigate(m4Routes.reader(projectId, cell.paper_id, cell.page_no))
-                          }
+                          onClick={() => {
+                            const quote = cell.excerpt?.trim() || cell.text.trim();
+                            const q = quote.length >= 4 ? `&q=${encodeURIComponent(quote.slice(0, 80))}` : '';
+                            navigate(
+                              `/student/${projectId}/literature/reader/${cell.paper_id}?page=${cell.page_no}${q}`,
+                            );
+                          }}
                           className={`ml-1.5 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
                             isUnverified
                               ? 'border border-[#f3d19e] bg-[var(--amber-soft)] text-[var(--amber)] hover:bg-[#fce8c3]'
@@ -404,6 +522,64 @@ export function PaperComparePage() {
               </button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* 插入阶段报告：选择草稿后把对比表追加到「实验设置与阶段结果」 */}
+      <Dialog open={reportDialogOpen} onOpenChange={setReportDialogOpen}>
+        <DialogContent
+          title="将对比表插入阶段报告"
+          description="表格会追加到所选草稿的「实验设置与阶段结果」末尾，已核验的单元格会带上原文锚点"
+          maxWidth="max-w-lg"
+        >
+          {draftReports.length === 0 ? (
+            <div className="rounded-[8px] border border-dashed border-[var(--line-strong)] bg-[var(--surface-subtle)] px-4 py-5 text-center text-[12.5px] text-[var(--muted)]">
+              当前课题还没有草稿状态的阶段报告。请先在「实验与进度 › 阶段报告」中新建或生成一份草稿。
+            </div>
+          ) : (
+            <div className="space-y-3 text-[12.5px]">
+              <div>
+                <label htmlFor="compare-insert-target" className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                  目标报告草稿
+                </label>
+                <select
+                  id="compare-insert-target"
+                  value={insertTargetId}
+                  onChange={(e) => setInsertTargetId(e.target.value)}
+                  className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12.5px]"
+                >
+                  {draftReports.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <div className="mb-1 text-[12px] font-semibold text-[var(--ink-secondary)]">将写入的内容</div>
+                <pre className="max-h-[220px] overflow-auto whitespace-pre-wrap rounded-[7px] border border-[var(--line)] bg-[var(--surface-subtle)] p-3 font-mono text-[11px] leading-[1.6] text-[var(--ink-secondary)]">
+                  {compareMarkdown}
+                </pre>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setReportDialogOpen(false)}
+                  className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-1.5 text-[12.5px]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={insertReportMut.isPending || !insertTargetId}
+                  onClick={() => insertReportMut.mutate()}
+                  className="rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a6b] disabled:opacity-50"
+                >
+                  {insertReportMut.isPending ? '写入中…' : '写入并打开报告'}
+                </button>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>
