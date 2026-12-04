@@ -5,6 +5,8 @@ import type { ExperimentMetric } from '@/types/domain';
 export interface ExperimentMetricsTableProps {
   metrics: ExperimentMetric[];
   emptyText?: string;
+  /** 窄容器（如阶段报告的证据区）下收紧列宽与内边距，避免表格被截断。 */
+  compact?: boolean;
 }
 
 /**
@@ -13,6 +15,7 @@ export interface ExperimentMetricsTableProps {
 export function ExperimentMetricsTable({
   metrics,
   emptyText = '当前实验版本暂未录入对照指标数据。',
+  compact = false,
 }: ExperimentMetricsTableProps) {
   if (!metrics || metrics.length === 0) {
     return (
@@ -22,16 +25,20 @@ export function ExperimentMetricsTable({
     );
   }
 
+  const cell = compact ? 'px-2.5 py-2' : 'px-3.5 py-2.5';
+  const barCol = compact ? 'min-w-[110px]' : 'min-w-[165px]';
   return (
     <div className="overflow-x-auto rounded-[9px] border border-[var(--line)]">
-      <table className="w-full min-w-[680px] border-collapse text-left text-[12.5px]">
+      <table
+        className={`w-full border-collapse text-left text-[12.5px] ${compact ? 'min-w-[520px]' : 'min-w-[680px]'}`}
+      >
         <thead>
           <tr className="border-b border-[var(--line)] bg-[#f7f9fc] text-[11.5px] font-semibold text-[var(--muted)]">
-            <th className="min-w-[180px] px-3.5 py-2.5">对照组设置</th>
-            <th className="w-[200px] min-w-[175px] px-3.5 py-2.5">前10召回率</th>
-            <th className="min-w-[96px] whitespace-nowrap px-3.5 py-2.5">排序准确率</th>
-            <th className="w-[185px] min-w-[165px] px-3.5 py-2.5">单次响应耗时</th>
-            <th className="min-w-[96px] whitespace-nowrap px-3.5 py-2.5">标记</th>
+            <th className={`${compact ? 'min-w-[120px]' : 'min-w-[180px]'} ${cell}`}>对照组设置</th>
+            <th className={`${compact ? '' : 'w-[200px]'} ${barCol} ${cell}`}>前10召回率</th>
+            <th className={`whitespace-nowrap ${cell}`}>排序准确率</th>
+            <th className={`${barCol} ${cell}`}>单次响应耗时</th>
+            <th className={`whitespace-nowrap ${cell}`}>标记</th>
           </tr>
         </thead>
         <tbody>
@@ -44,10 +51,10 @@ export function ExperimentMetricsTable({
                   m.is_ours ? 'bg-[#f4fbf8] font-semibold' : 'hover:bg-[#fafcfe]'
                 }`}
               >
-                <td className="min-w-[180px] break-words px-3.5 py-2.5 leading-[1.45] text-[var(--navy-dark)]">
+                <td className={`${compact ? 'min-w-[120px]' : 'min-w-[180px]'} break-words ${cell} leading-[1.45] text-[var(--navy-dark)]`}>
                   {m.group_name}
                 </td>
-                <td className="px-3.5 py-2.5">
+                <td className={cell}>
                   <MetricBar
                     value={m.recall_at_10}
                     max={100}
@@ -55,8 +62,8 @@ export function ExperimentMetricsTable({
                     tone="teal"
                   />
                 </td>
-                <td className="whitespace-nowrap px-3.5 py-2.5 tabular-nums">{m.rank_acc}%</td>
-                <td className="px-3.5 py-2.5">
+                <td className={`whitespace-nowrap ${cell} tabular-nums`}>{m.rank_acc}%</td>
+                <td className={cell}>
                   <MetricBar
                     value={m.latency_ms}
                     max={400}
@@ -64,7 +71,7 @@ export function ExperimentMetricsTable({
                     isLatencyOverThreshold={m.latency_ms > 200}
                   />
                 </td>
-                <td className="whitespace-nowrap px-3.5 py-2.5">
+                <td className={`whitespace-nowrap ${cell}`}>
                   <StatusTag
                     tone={
                       m.latency_ms > 200

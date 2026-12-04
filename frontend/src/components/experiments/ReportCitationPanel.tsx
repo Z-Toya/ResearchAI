@@ -114,13 +114,19 @@ export function ReportCitationPanel({ report, className = '' }: ReportCitationPa
 
           {citations.length === 0 ? (
             <div className="rounded-[7px] border border-dashed border-[var(--line-strong)] bg-white/70 px-3 py-2.5 text-[11.5px] text-[var(--muted)]">
-              正文中尚未插入引用锚点。编辑草稿时可使用工具栏插入文献页码或实验版本引用。
+              正文中尚未插入引用锚点。编辑草稿时点击各节下方的「插入引用」，可选择文献、实验版本或阶段文件。
             </div>
           ) : (
             <div className="max-h-[240px] space-y-1.5 overflow-y-auto pr-0.5">
               {citations.map((cit, idx) => {
                 const kindLabel =
-                  cit.kind === 'paper' ? '文献' : cit.kind === 'experiment' ? '实验' : '笔记';
+                  cit.kind === 'paper'
+                    ? '文献'
+                    : cit.kind === 'experiment'
+                      ? '实验'
+                      : cit.kind === 'stage_file'
+                        ? '阶段文件'
+                        : '笔记';
                 return (
                   <div
                     key={`${cit.kind}-${cit.target_id}-${cit.page_no ?? cit.version_tag ?? idx}`}

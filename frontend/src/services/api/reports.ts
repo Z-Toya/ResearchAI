@@ -10,6 +10,7 @@ export function listReports(projectId: string): Promise<StageReport[]> {
 export function createReport(
   projectId: string,
   payload: {
+    stage_id?: string;
     title: string;
     background_md: string;
     results_md: string;
@@ -37,7 +38,7 @@ export type ExpectedReportDraftPayload = {
 export type UpdateReportPayload = Partial<
   Pick<
     StageReport,
-    'title' | 'background_md' | 'results_md' | 'next_plan_md' | 'bound_paper_ids' | 'bound_exp_versions'
+    'stage_id' | 'title' | 'background_md' | 'results_md' | 'next_plan_md' | 'bound_paper_ids' | 'bound_exp_versions'
   >
 > &
   ExpectedReportDraftPayload;
@@ -74,7 +75,7 @@ export function updateReport(
 
 export function generateReport(
   projectId: string,
-  payload: { paper_ids?: string[]; experiment_ids?: string[] },
+  payload: { stage_id?: string; paper_ids?: string[]; experiment_ids?: string[] },
 ): Promise<StageReport> {
   return apiFetch<StageReport>(`/api/v1/projects/${projectId}/reports/generate`, {
     method: 'POST',
