@@ -6,6 +6,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -14,7 +15,11 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag, type TagTone } from '@/components/common/StatusTag';
 import { useProjectId } from '@/hooks/useProjectId';
-import { adoptRecommendation, listRecommendations } from '@/services/api/recommendations';
+import {
+  adoptRecommendation,
+  deleteRecommendation,
+  listRecommendations,
+} from '@/services/api/recommendations';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
@@ -64,6 +69,7 @@ export function RecommendationsPage() {
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [expandedSummaries, setExpandedSummaries] = useState<Record<string, boolean>>({});
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const {
     data: recs = [],
@@ -108,6 +114,31 @@ export function RecommendationsPage() {
     },
     onSettled: () => {
       setAdoptingId(null);
+    },
+  });
+
+  const deleteMut = useMutation({
+    mutationFn: ({ id }: { id: string; title: string }) => {
+      setDeletingId(id);
+      return deleteRecommendation(projectId, id);
+    },
+    onSuccess: (_res, vars) => {
+      queryClient.setQueryData<RecommendationItem[]>(
+        qk.recommendations(projectId),
+        (prev) => (prev ?? []).filter((item) => item.id !== vars.id),
+      );
+      void queryClient.invalidateQueries({ queryKey: qk.recommendations(projectId) });
+      pushToast(`已删除推荐「${vars.title}」`, 'success');
+    },
+    onError: (err) => {
+      const action = classifyApiError(err);
+      pushToast(
+        action.kind === 'error_state' ? action.message : '删除推荐失败，请稍后重试',
+        'error',
+      );
+    },
+    onSettled: () => {
+      setDeletingId(null);
     },
   });
 
@@ -299,6 +330,7 @@ export function RecommendationsPage() {
             const displaySummary =
               isLongSummary && !isExpanded ? `${summaryText.slice(0, 120)}…` : summaryText;
             const isThisAdopting = adoptingId === r.id && adoptMut.isPending;
+            const isThisDeleting = deletingId === r.id && deleteMut.isPending;
 
             return (
               <article
@@ -403,18 +435,31 @@ export function RecommendationsPage() {
                     </span>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={r.adopted || isThisAdopting}
-                    onClick={() => adoptMut.mutate({ id: r.id, target: r.adopt_target })}
-                    className={`rounded-[6px] border px-3 py-1 text-[12px] font-medium ${
-                      r.adopted
-                        ? 'border-[var(--line-strong)] bg-white text-[var(--ink)]'
-                        : 'border-[var(--primary-navy)] bg-[var(--primary-navy)] text-white hover:bg-[#163a69] disabled:opacity-60'
-                    }`}
-                  >
-                    {r.adopted ? '已加入课题' : isThisAdopting ? '正在加入…' : r.action_label}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isThisAdopting || isThisDeleting}
+                      title="删除这条不想要的推荐（不会删除已加入课题的文献或排期）"
+                      onClick={() => deleteMut.mutate({ id: r.id, title: r.title })}
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px] text-[var(--muted)] transition-colors hover:border-[#e5b4b4] hover:bg-[#fdf2f2] hover:text-[var(--crimson)] disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>{isThisDeleting ? '删除中…' : '删除'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={r.adopted || isThisAdopting || isThisDeleting}
+                      onClick={() => adoptMut.mutate({ id: r.id, target: r.adopt_target })}
+                      className={`rounded-[6px] border px-3 py-1 text-[12px] font-medium ${
+                        r.adopted
+                          ? 'border-[var(--line-strong)] bg-white text-[var(--ink)]'
+                          : 'border-[var(--primary-navy)] bg-[var(--primary-navy)] text-white hover:bg-[#163a69] disabled:opacity-60'
+                      }`}
+                    >
+                      {r.adopted ? '已加入课题' : isThisAdopting ? '正在加入…' : r.action_label}
+                    </button>
+                  </div>
                 </div>
               </article>
             );

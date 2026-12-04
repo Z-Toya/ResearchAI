@@ -28,3 +28,16 @@ export function adoptRecommendation(
     },
   );
 }
+
+export function deleteRecommendation(
+  projectId: string,
+  recId: string,
+): Promise<{ id: string; deleted: boolean }> {
+  return apiFetch<{ id: string; deleted: boolean }>(
+    `/api/v1/projects/${projectId}/recommendations/${recId}`,
+    {
+      method: 'DELETE',
+      projectId,
+    },
+  );
+}
