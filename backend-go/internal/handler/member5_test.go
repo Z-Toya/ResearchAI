@@ -401,19 +401,43 @@ func TestMember5_Recommendations_And_IdempotentAdopt(t *testing.T) {
 		Data []service.RecommendationView `json:"data"`
 	}
 	_ = json.Unmarshal(newRecsRR.Body.Bytes(), &newRecs)
-	if len(newRecs.Data) != 3 {
-		t.Fatalf("expected 3 MMR-diversified recommendations for new project, got %d", len(newRecs.Data))
+	if len(newRecs.Data) != 6 {
+		t.Fatalf("expected 6 sharing-portal recommendations for new project, got %d", len(newRecs.Data))
 	}
 	nlpTitles := 0
+	crossDomainCount := 0
+	tutorialCount := 0
 	recTypes := map[string]bool{}
 	for _, r := range newRecs.Data {
 		recTypes[r.RecType] = true
-		if strings.Contains(r.Title, "RankZephyr") || strings.Contains(r.Title, "Adaptive-RAG") || strings.Contains(r.Title, "BGE M3") || strings.Contains(r.Title, "Self-RAG") || strings.Contains(r.Title, "Lost in the Middle") {
+		if !strings.HasPrefix(r.SourceURL, "https://") || strings.TrimSpace(r.Summary) == "" {
+			t.Fatalf("expected verified source_url and summary on new project rec, got %+v", r)
+		}
+		if r.IsCrossDomain {
+			crossDomainCount++
+		}
+		if r.ContentKind == "tutorial" {
+			tutorialCount++
+		}
+		if strings.Contains(r.Title, "RankZephyr") || strings.Contains(r.Title, "Adaptive-RAG") || strings.Contains(r.Title, "M3-Embedding") || strings.Contains(r.Title, "Self-RAG") || strings.Contains(r.Title, "Lost in the Middle") {
 			nlpTitles++
 		}
 	}
-	if nlpTitles == 0 || len(recTypes) < 2 {
-		t.Fatalf("expected curated NLP/RAG titles with MMR type diversity, got %+v", newRecs.Data)
+	if nlpTitles == 0 || len(recTypes) < 3 || crossDomainCount == 0 || tutorialCount == 0 {
+		t.Fatalf("expected NLP papers + cross-domain transfer + tutorials in 6-card sharing feed, got %+v", newRecs.Data)
+	}
+
+	// 6. Existing seeded project supports ?discover=1 to expand into full real-source sharing feed without duplicating.
+	discRR := call("GET", "/projects/proj-a/recommendations?discover=1", "", stu, "proj-a")
+	if discRR.Code != 200 {
+		t.Fatalf("discover recs failed: %d %s", discRR.Code, discRR.Body.String())
+	}
+	var discRecs struct {
+		Data []service.RecommendationView `json:"data"`
+	}
+	_ = json.Unmarshal(discRR.Body.Bytes(), &discRecs)
+	if len(discRecs.Data) < 6 {
+		t.Fatalf("expected discover=1 to enrich seeded project with verified real-source entries, got %d", len(discRecs.Data))
 	}
 }
 

@@ -40,6 +40,7 @@ type AcademicQueryTranslator func(ctx context.Context, profile ProjectProfile) [
 type OnlineAcademicConfig struct {
 	EnableArXiv           bool
 	EnableSemanticScholar bool
+	EnableCrossDomain     bool
 	ArXivBaseURL          string
 	S2BaseURL             string
 	S2APIKey              string
@@ -71,11 +72,13 @@ func OnlineAcademicConfigFromEnv() OnlineAcademicConfig {
 			switch strings.TrimSpace(part) {
 			case "arxiv":
 				cfg.EnableArXiv = true
+				cfg.EnableCrossDomain = true
 			case "s2", "semantic_scholar", "semanticscholar":
 				cfg.EnableSemanticScholar = true
 			case "all", "on", "true", "1":
 				cfg.EnableArXiv = true
 				cfg.EnableSemanticScholar = true
+				cfg.EnableCrossDomain = true
 			}
 		}
 	}
@@ -411,9 +414,10 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 	defer cancel()
 
 	var (
-		wg      sync.WaitGroup
-		arxiv   []RecommendationFixture
-		s2Items []RecommendationFixture
+		wg         sync.WaitGroup
+		arxiv      []RecommendationFixture
+		arxivCross []RecommendationFixture
+		s2Items    []RecommendationFixture
 	)
 
 	if f.cfg.EnableArXiv {
@@ -424,6 +428,24 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 				arxiv = res
 			}
 		}()
+		if f.cfg.EnableCrossDomain {
+			if crossExpr := recBuildCrossDomainArXivExpr(profile, q); crossExpr != "" {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if res, err := f.queryArXivExpr(reqCtx, crossExpr, q, now); err == nil {
+						for i := range res {
+							res[i].IsCrossDomain = true
+							res[i].RecType = "similar"
+						}
+						if len(res) > 3 {
+							res = res[:3]
+						}
+						arxivCross = res
+					}
+				}()
+			}
+		}
 	}
 	if f.cfg.EnableSemanticScholar {
 		wg.Add(1)
@@ -437,7 +459,8 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 	wg.Wait()
 
 	// Prefer Semantic Scholar metadata (peer-reviewed venue, citation counts) over arXiv when merging duplicates.
-	merged := deduplicateOnlineFixtures(s2Items, arxiv)
+	combinedArXiv := append(arxiv, arxivCross...)
+	merged := deduplicateOnlineFixtures(s2Items, combinedArXiv)
 	expanded := buildUniqueExpandedTerms(q.Phrases, q.EnglishTerms)
 	if len(merged) > 0 {
 		f.putCache(cacheKey, onlineCacheEntry{
@@ -613,10 +636,17 @@ func (f *OnlineAcademicFetcher) queryArXivExpr(ctx context.Context, searchExpr s
 		} else if cat != "" {
 			venue = "arXiv (" + cat + ")"
 		}
-		summary := clipOnlineRunes(cleanSpaces(entry.Summary), 360)
+		rawAbstract := clipOnlineRunes(cleanSpaces(entry.Summary), 360)
+		summary := ""
+		if rawAbstract != "" {
+			summary = "论文摘要：" + rawAbstract
+		}
 		recType := classifyOnlineRecType(pubDate, true, now)
+		sourceURL := "https://arxiv.org/abs/" + arxivID
+		domainLabel := recArXivCategoryLabel(cat)
+		domainGroup := recArXivDomainGroup(cat)
 
-		matched := matchedPaperPhrases(title, summary, q.Phrases)
+		matched := matchedPaperPhrases(title, rawAbstract, q.Phrases)
 		tags := make([]string, 0, 5)
 		if cat != "" {
 			tags = append(tags, cat)
@@ -627,21 +657,24 @@ func (f *OnlineAcademicFetcher) queryArXivExpr(ctx context.Context, searchExpr s
 			}
 		}
 
-		reason := fmt.Sprintf("来自 arXiv 真实文献库（%s）：%s", venue, abstractLeadSentence(summary, 90))
-		if summary == "" {
+		reason := fmt.Sprintf("来自 arXiv 真实文献库（%s）：%s", venue, abstractLeadSentence(rawAbstract, 90))
+		if rawAbstract == "" {
 			reason = fmt.Sprintf("来自 arXiv 真实文献库（%s），与当前课题核心主题高度相关。", venue)
 		}
 
 		out = append(out, RecommendationFixture{
 			Key:           "arxiv:" + arxivID,
+			DomainGroup:   domainGroup,
+			DomainLabel:   domainLabel,
 			Domains:       matched,
 			Tags:          tags,
 			RecType:       recType,
 			Title:         title,
 			SourceVenue:   venue,
 			PubDate:       pubDate,
+			SourceURL:     sourceURL,
 			Summary:       summary,
-			SolvesGaps:    summary,
+			SolvesGaps:    rawAbstract,
 			DefaultReason: reason,
 			DefaultTask:   "文献拓展",
 		})
@@ -688,6 +721,7 @@ type s2Paper struct {
 	CitationCount   int               `json:"citationCount"`
 	FieldsOfStudy   []string          `json:"fieldsOfStudy"`
 	ExternalIDs     map[string]string `json:"externalIds"`
+	URL             string            `json:"url"`
 }
 
 func (f *OnlineAcademicFetcher) fetchSemanticScholar(ctx context.Context, q AcademicQuery, now time.Time) ([]RecommendationFixture, error) {
@@ -701,7 +735,7 @@ func (f *OnlineAcademicFetcher) fetchSemanticScholar(ctx context.Context, q Acad
 	params := u.Query()
 	params.Set("query", q.SearchQuery)
 	params.Set("limit", strconv.Itoa(f.cfg.MaxPerSource))
-	params.Set("fields", "paperId,title,venue,year,publicationDate,abstract,citationCount,fieldsOfStudy,externalIds")
+	params.Set("fields", "paperId,title,venue,year,publicationDate,abstract,citationCount,fieldsOfStudy,externalIds,url")
 	u.RawQuery = params.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -764,10 +798,19 @@ func (f *OnlineAcademicFetcher) fetchSemanticScholar(ctx context.Context, q Acad
 			}
 		}
 
-		summary := clipOnlineRunes(cleanSpaces(p.Abstract), 360)
+		rawAbstract := clipOnlineRunes(cleanSpaces(p.Abstract), 360)
+		summary := ""
+		if rawAbstract != "" {
+			summary = "论文摘要：" + rawAbstract
+		}
 		recType := classifyOnlineRecType(pubDate, isPreprint, now)
+		sourceURL := recResolveS2URL(p)
+		domainLabel := "学术文献"
+		if len(p.FieldsOfStudy) > 0 && cleanSpaces(p.FieldsOfStudy[0]) != "" {
+			domainLabel = cleanSpaces(p.FieldsOfStudy[0])
+		}
 
-		matched := matchedPaperPhrases(title, summary, q.Phrases)
+		matched := matchedPaperPhrases(title, rawAbstract, q.Phrases)
 		tags := make([]string, 0, 5)
 		for _, field := range p.FieldsOfStudy {
 			field = cleanSpaces(field)
@@ -785,21 +828,23 @@ func (f *OnlineAcademicFetcher) fetchSemanticScholar(ctx context.Context, q Acad
 		if p.CitationCount > 0 {
 			citeNote = fmt.Sprintf("，引用 %d 次", p.CitationCount)
 		}
-		reason := fmt.Sprintf("来自 Semantic Scholar 真实文献库（%s%s）：%s", venue, citeNote, abstractLeadSentence(summary, 90))
-		if summary == "" {
+		reason := fmt.Sprintf("来自 Semantic Scholar 真实文献库（%s%s）：%s", venue, citeNote, abstractLeadSentence(rawAbstract, 90))
+		if rawAbstract == "" {
 			reason = fmt.Sprintf("来自 Semantic Scholar 真实文献库（%s%s），适合作为当前课题对照文献。", venue, citeNote)
 		}
 
 		out = append(out, RecommendationFixture{
 			Key:           key,
+			DomainLabel:   domainLabel,
 			Domains:       matched,
 			Tags:          tags,
 			RecType:       recType,
 			Title:         title,
 			SourceVenue:   venue,
 			PubDate:       pubDate,
+			SourceURL:     sourceURL,
 			Summary:       summary,
-			SolvesGaps:    summary,
+			SolvesGaps:    rawAbstract,
 			DefaultReason: reason,
 			DefaultTask:   "文献对照",
 		})
@@ -887,10 +932,16 @@ func deduplicateOnlineFixtures(primary, secondary []RecommendationFixture) []Rec
 			return
 		}
 		if idx, exists := seen[tk]; exists {
-			// Fill missing summary or date from duplicate source without overriding stronger peer-reviewed venue.
+			// Fill missing summary, URL, or date from duplicate source without overriding stronger peer-reviewed venue.
 			if out[idx].Summary == "" && item.Summary != "" {
 				out[idx].Summary = item.Summary
 				out[idx].SolvesGaps = item.SolvesGaps
+			}
+			if out[idx].SourceURL == "" && item.SourceURL != "" {
+				out[idx].SourceURL = item.SourceURL
+			}
+			if out[idx].DomainLabel == "" && item.DomainLabel != "" {
+				out[idx].DomainLabel = item.DomainLabel
 			}
 			if len(out[idx].PubDate) < len(item.PubDate) {
 				out[idx].PubDate = item.PubDate
@@ -996,4 +1047,112 @@ func matchedPaperPhrases(title, summary string, phrases []string) []string {
 		}
 	}
 	return out
+}
+
+func recResolveS2URL(p s2Paper) string {
+	if u := strings.TrimSpace(p.URL); strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://") {
+		return u
+	}
+	if arxivID := strings.TrimSpace(p.ExternalIDs["ArXiv"]); arxivID != "" {
+		return "https://arxiv.org/abs/" + arxivID
+	}
+	if pid := strings.TrimSpace(p.PaperID); pid != "" {
+		return "https://www.semanticscholar.org/paper/" + pid
+	}
+	return ""
+}
+
+func recArXivCategoryLabel(cat string) string {
+	c := strings.TrimSpace(cat)
+	if c == "" {
+		return "arXiv 学术预印本"
+	}
+	switch {
+	case c == "cs.CL":
+		return "自然语言处理 (cs.CL)"
+	case c == "cs.IR":
+		return "信息检索 (cs.IR)"
+	case c == "cs.CV":
+		return "计算机视觉 (cs.CV)"
+	case c == "cs.LG":
+		return "机器学习 (cs.LG)"
+	case c == "cs.AI":
+		return "人工智能 (cs.AI)"
+	case c == "cs.SE":
+		return "软件工程 (cs.SE)"
+	case c == "cs.CR":
+		return "安全与隐私 (cs.CR)"
+	case c == "cs.SI":
+		return "社会与信息网络 (cs.SI)"
+	case strings.HasPrefix(c, "eess.IV"):
+		return "图像与视频处理 (" + c + ")"
+	case strings.HasPrefix(c, "eess.AS"):
+		return "语音与音频 (" + c + ")"
+	case strings.HasPrefix(c, "eess.SP"):
+		return "信号处理 (" + c + ")"
+	case strings.HasPrefix(c, "q-bio"):
+		return "生物信息 (" + c + ")"
+	case strings.HasPrefix(c, "stat."):
+		return "统计学 (" + c + ")"
+	default:
+		return "arXiv (" + c + ")"
+	}
+}
+
+func recArXivDomainGroup(cat string) string {
+	c := strings.TrimSpace(cat)
+	switch {
+	case c == "cs.CL" || c == "cs.IR":
+		return "nlp"
+	case c == "cs.CV" || c == "eess.IV":
+		return "vision"
+	case c == "cs.SE":
+		return "software_eng"
+	case c == "eess.AS":
+		return "speech_audio"
+	case c == "eess.SP":
+		return "wireless_comm"
+	case strings.HasPrefix(c, "q-bio"):
+		return "biomedical_qa"
+	case c != "":
+		return "arxiv_" + strings.ToLower(strings.ReplaceAll(c, ".", "_"))
+	default:
+		return ""
+	}
+}
+
+func recBuildCrossDomainArXivExpr(profile ProjectProfile, q AcademicQuery) string {
+	domain := recDetectProjectDomain(profile)
+	excludeCat := ""
+	switch domain {
+	case "nlp":
+		excludeCat = "cs.CL"
+	case "medical_cv", "industrial_cv":
+		excludeCat = "cs.CV"
+	case "wireless_comm":
+		excludeCat = "eess.SP"
+	case "graph_recsys":
+		excludeCat = "cs.IR"
+	default:
+		return ""
+	}
+	techs := recExtractProfileTechniques(profile.Name + " " + profile.Field + " " + profile.ResearchQuestion + " " + strings.Join(q.Phrases, " "))
+	techQueries := []struct {
+		key   string
+		query string
+	}{
+		{"distillation", `all:"knowledge distillation"`},
+		{"reranking", `all:"reranking"`},
+		{"low-latency", `all:"low-latency"`},
+		{"few-shot", `all:"few-shot"`},
+		{"hallucination", `all:"hallucination"`},
+		{"rag", `all:"retrieval-augmented"`},
+		{"prompt-tuning", `all:"prompt tuning"`},
+	}
+	for _, tq := range techQueries {
+		if techs[tq.key] {
+			return tq.query + " ANDNOT cat:" + excludeCat
+		}
+	}
+	return ""
 }

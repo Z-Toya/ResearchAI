@@ -29,17 +29,20 @@ type ProjectProfile struct {
 
 // RankedRecommendation captures a selected recommendation and its explainable score breakdown.
 type RankedRecommendation struct {
-	Fixture       RecommendationFixture
-	FinalScore    float64
-	RelScore      float64
-	FreshScore    float64
-	TaskScore     float64
-	GapScore      float64
-	DupPenalty    float64
-	MMRScore      float64
-	MatchedTerms  []string
-	MatchedTask   string
-	ExplainReason string
+	Fixture          RecommendationFixture
+	FinalScore       float64
+	RelScore         float64
+	FreshScore       float64
+	TaskScore        float64
+	GapScore         float64
+	TransferScore    float64
+	DupPenalty       float64
+	MMRScore         float64
+	IsCrossDomain    bool
+	SharedTechniques []string
+	MatchedTerms     []string
+	MatchedTask      string
+	ExplainReason    string
 }
 
 const (
@@ -160,7 +163,9 @@ func fixtureFullText(f RecommendationFixture) string {
 	return strings.Join([]string{
 		f.Title,
 		f.SourceVenue,
+		f.DomainLabel,
 		strings.Join(f.Domains, " "),
+		strings.Join(f.Techniques, " "),
 		strings.Join(f.Tags, " "),
 		f.Summary,
 		f.SolvesGaps,
@@ -229,11 +234,30 @@ func parseYearMonth(pubDate string) (int, int) {
 	return y, m
 }
 
+func recExtractPaperAlias(lowerTitle string) string {
+	if idx := strings.Index(lowerTitle, ":"); idx > 0 {
+		prefix := strings.TrimSpace(lowerTitle[:idx])
+		if len(prefix) >= 5 && len(prefix) <= 24 && !strings.Contains(prefix, " ") {
+			return prefix
+		}
+	}
+	if start := strings.LastIndex(lowerTitle, "("); start >= 0 {
+		if end := strings.Index(lowerTitle[start:], ")"); end > 1 {
+			alias := strings.TrimSpace(lowerTitle[start+1 : start+end])
+			if len(alias) >= 5 && len(alias) <= 24 && !strings.Contains(alias, " ") {
+				return alias
+			}
+		}
+	}
+	return ""
+}
+
 func titleDuplicatePenalty(candidateTitle string, existingTitles []string) float64 {
 	candNorm := strings.ToLower(strings.TrimSpace(candidateTitle))
 	if candNorm == "" || len(existingTitles) == 0 {
 		return 0
 	}
+	candAlias := recExtractPaperAlias(candNorm)
 	candTokens := termFreq(tokenize(candNorm))
 	for _, ex := range existingTitles {
 		exNorm := strings.ToLower(strings.TrimSpace(ex))
@@ -241,6 +265,9 @@ func titleDuplicatePenalty(candidateTitle string, existingTitles []string) float
 			continue
 		}
 		if candNorm == exNorm {
+			return dupPenaltyWeight
+		}
+		if candAlias != "" && candAlias == recExtractPaperAlias(exNorm) {
 			return dupPenaltyWeight
 		}
 		if len([]rune(exNorm)) >= 12 && (strings.Contains(candNorm, exNorm) || strings.Contains(exNorm, candNorm)) {
@@ -437,7 +464,9 @@ func RankRecommendations(profile ProjectProfile, fixtures []RecommendationFixtur
 		}
 	}
 
-	// Stage 2: Multi-factor academic reranking.
+	// Stage 2: Multi-factor academic reranking (including cross-domain shared-technique transfer).
+	projDomain := recDetectProjectDomain(profile)
+	projTechs := recExtractProfileTechniques(coreQueryText)
 	candidates := make([]RankedRecommendation, n)
 	primaryActiveTask := ""
 	if len(profile.ActiveTaskCodes) > 0 {
@@ -468,7 +497,20 @@ func RankRecommendations(profile ProjectProfile, fixtures []RecommendationFixtur
 
 		dupPen := titleDuplicatePenalty(f.Title, existingTitles)
 
+		isCross := f.IsCrossDomain || (projDomain != "" && f.DomainGroup != "" && f.DomainGroup != "skill" && f.DomainGroup != projDomain)
+		sharedTechs := recMatchSharedTechniques(f, projTechs)
+		transferScore := 0.0
+		if isCross && len(sharedTechs) > 0 {
+			transferScore = math.Min(1.0, 0.35*float64(len(sharedTechs))+0.25*gapScore+0.20*taskScore)
+		}
+
 		finalScore := weightRel*rel + weightFresh*fresh + weightTask*taskScore + weightGap*gapScore - dupPen
+		if transferScore > 0 {
+			crossScore := 0.42*transferScore + 0.25*rel + 0.15*fresh + 0.18*math.Max(taskScore, gapScore) - dupPen
+			if crossScore > finalScore {
+				finalScore = crossScore
+			}
+		}
 
 		// Cold-start safety: general research skills retain a mild floor so MMR can pair them with domain papers.
 		if isGeneralFixture(f) && rel == 0 && taskScore == 0 && dupPen == 0 {
@@ -481,36 +523,41 @@ func RankRecommendations(profile ProjectProfile, fixtures []RecommendationFixtur
 		}
 
 		candidates[i] = RankedRecommendation{
-			Fixture:      f,
-			FinalScore:   finalScore,
-			RelScore:     rel,
-			FreshScore:   fresh,
-			TaskScore:    taskScore,
-			GapScore:     gapScore,
-			DupPenalty:   dupPen,
-			MatchedTerms: matchedTermsList[i],
-			MatchedTask:  taskRef,
+			Fixture:          f,
+			FinalScore:       finalScore,
+			RelScore:         rel,
+			FreshScore:       fresh,
+			TaskScore:        taskScore,
+			GapScore:         gapScore,
+			TransferScore:    transferScore,
+			DupPenalty:       dupPen,
+			IsCrossDomain:    isCross && (len(sharedTechs) > 0 || f.IsCrossDomain),
+			SharedTechniques: sharedTechs,
+			MatchedTerms:     matchedTermsList[i],
+			MatchedTask:      taskRef,
 		}
 		candidates[i].ExplainReason = buildExplainableReason(candidates[i])
 	}
 
 	// Stage 3: MMR (Maximal Marginal Relevance) greedy diversity reranking.
+	// For sharing-portal feeds (topK >= 4), reserve balanced coverage for:
+	// frontier papers, cross-domain same-technique transfer papers, and practical tutorials/skills.
 	selectedIdx := make([]int, 0, topK)
 	used := make([]bool, n)
 
-	for step := 0; step < topK; step++ {
+	pickBestMMR := func(filter func(i int) bool) int {
 		bestIdx := -1
 		bestMMR := -math.MaxFloat64
-
 		for i := range candidates {
 			if used[i] {
 				continue
 			}
-			// Avoid already-read duplicate papers while non-duplicate candidates remain available.
+			if filter != nil && !filter(i) {
+				continue
+			}
 			if candidates[i].DupPenalty > 0 && hasUnusedNonDuplicate(candidates, used) {
 				continue
 			}
-
 			maxRedundancy := 0.0
 			for _, sel := range selectedIdx {
 				sim := 0.75 * cosineSim(docVecs[i], docNorms[i], docVecs[sel], docNorms[sel])
@@ -521,24 +568,50 @@ func RankRecommendations(profile ProjectProfile, fixtures []RecommendationFixtur
 					maxRedundancy = sim
 				}
 			}
-
 			mmr := mmrLambda*candidates[i].FinalScore - (1.0-mmrLambda)*maxRedundancy
-			if step == 0 {
+			if len(selectedIdx) == 0 {
 				mmr = candidates[i].FinalScore
 			}
-
 			if bestIdx == -1 || mmr > bestMMR+1e-12 || (math.Abs(mmr-bestMMR) <= 1e-12 && fixtures[i].Key < fixtures[bestIdx].Key) {
 				bestIdx = i
 				bestMMR = mmr
 			}
 		}
+		if bestIdx != -1 {
+			used[bestIdx] = true
+			candidates[bestIdx].MMRScore = bestMMR
+			selectedIdx = append(selectedIdx, bestIdx)
+		}
+		return bestIdx
+	}
 
-		if bestIdx == -1 {
+	if topK >= 4 {
+		// Guided slots for the academic sharing feed:
+		// 1) In-domain frontier paper; 2) Cross-domain same-technique paper; 3) Tutorial/skill; then fill via MMR.
+		pickBestMMR(func(i int) bool {
+			return fixtures[i].RecType == "frontier" && !candidates[i].IsCrossDomain
+		})
+		pickBestMMR(func(i int) bool {
+			return candidates[i].IsCrossDomain && candidates[i].TransferScore > 0
+		})
+		pickBestMMR(func(i int) bool {
+			return fixtures[i].RecType == "skill"
+		})
+		// Ensure a second practical tutorial (e.g. plotting + stats/profiler) when topK >= 6.
+		if topK >= 6 {
+			pickBestMMR(func(i int) bool {
+				return fixtures[i].RecType == "frontier"
+			})
+			pickBestMMR(func(i int) bool {
+				return fixtures[i].RecType == "skill"
+			})
+		}
+	}
+
+	for len(selectedIdx) < topK {
+		if pickBestMMR(nil) == -1 {
 			break
 		}
-		used[bestIdx] = true
-		candidates[bestIdx].MMRScore = bestMMR
-		selectedIdx = append(selectedIdx, bestIdx)
 	}
 
 	out := make([]RankedRecommendation, 0, len(selectedIdx))
@@ -585,6 +658,20 @@ func hasUnusedNonDuplicate(cands []RankedRecommendation, used []bool) bool {
 func buildExplainableReason(r RankedRecommendation) string {
 	base := strings.TrimSpace(r.Fixture.DefaultReason)
 	var signals []string
+	if r.IsCrossDomain {
+		domainNote := strings.TrimSpace(r.Fixture.DomainLabel)
+		if domainNote != "" {
+			signals = append(signals, "跨领域同技术借鉴（"+domainNote+"）")
+		} else {
+			signals = append(signals, "跨领域同技术借鉴")
+		}
+		if len(r.SharedTechniques) > 0 {
+			labels := recFormatTechniqueLabels(r.SharedTechniques, 3)
+			if len(labels) > 0 {
+				signals = append(signals, "共通技术："+strings.Join(labels, "、"))
+			}
+		}
+	}
 	if r.MatchedTask != "" {
 		signals = append(signals, "关联任务 "+r.MatchedTask)
 	}
@@ -593,7 +680,7 @@ func buildExplainableReason(r RankedRecommendation) string {
 	} else if r.GapScore >= 0.25 {
 		signals = append(signals, "互补已读文献局限")
 	}
-	if len(r.MatchedTerms) > 0 {
+	if !r.IsCrossDomain && len(r.MatchedTerms) > 0 {
 		limit := len(r.MatchedTerms)
 		if limit > 3 {
 			limit = 3
@@ -604,4 +691,107 @@ func buildExplainableReason(r RankedRecommendation) string {
 		return base
 	}
 	return fmt.Sprintf("%s：%s", strings.Join(signals, " · "), base)
+}
+
+func recDetectProjectDomain(profile ProjectProfile) string {
+	text := strings.ToLower(profile.Name + " " + profile.Field + " " + profile.ResearchQuestion)
+	rules := []struct {
+		group    string
+		keywords []string
+	}{
+		{"medical_cv", []string{"医学图像", "医学影像", "病灶", "器官分割", "ct", "mri", "biomedical", "medical image", "medsam"}},
+		{"wireless_comm", []string{"无线通信", "信道", "mimo", "csi", "波束成形", "communications"}},
+		{"industrial_cv", []string{"工业质检", "缺陷检测", "异常检测", "表面缺陷", "anomaly"}},
+		{"graph_recsys", []string{"推荐系统", "图推荐", "协同过滤", "引文推荐", "recsys", "lightgcn"}},
+		{"nlp", []string{"自然语言", "信息检索", "检索增强", "rag", "问答", "大语言模型", "重排序", "nlp", "llm"}},
+	}
+	for _, r := range rules {
+		for _, kw := range r.keywords {
+			if strings.Contains(text, kw) {
+				return r.group
+			}
+		}
+	}
+	return ""
+}
+
+var recTechniqueKeywords = []struct {
+	key      string
+	label    string
+	keywords []string
+}{
+	{"reranking", "重排序", []string{"重排", "rerank", "排序"}},
+	{"distillation", "知识蒸馏", []string{"蒸馏", "distill", "压缩", "轻量"}},
+	{"low-latency", "低延迟优化", []string{"延迟", "耗时", "latency", "加速", "低延迟", "80ms", "385ms"}},
+	{"single-gpu", "单卡算力受限", []string{"单卡", "显存", "4090", "3090", "3060", "gpu", "vram"}},
+	{"rag", "检索增强", []string{"检索增强", "rag", "问答", "溯源"}},
+	{"hallucination", "防幻觉核验", []string{"幻觉", "事实一致", "hallucination", "证据核验", "依据"}},
+	{"hybrid-retrieval", "混合检索", []string{"混合检索", "bm25", "召回", "检索", "retrieval"}},
+	{"few-shot", "少样本学习", []string{"小样本", "少样本", "few-shot", "冷启动"}},
+	{"prompt-tuning", "提示学习", []string{"提示", "prompt", "sam"}},
+	{"segmentation", "语义分割", []string{"分割", "segmentation", "病灶", "边缘"}},
+	{"ablation", "消融与复现", []string{"消融", "单变量", "对照", "复现", "随机种子"}},
+	{"benchmark", "评测基准", []string{"评测", "基准", "benchmark", "对比"}},
+	{"plotting", "科研绘图", []string{"绘图", "图表", "可视化", "plot"}},
+	{"statistics", "统计检验", []string{"显著性", "p值", "统计检验", "wilcoxon"}},
+}
+
+func recExtractProfileTechniques(text string) map[string]bool {
+	lower := strings.ToLower(text)
+	out := make(map[string]bool)
+	for _, item := range recTechniqueKeywords {
+		for _, kw := range item.keywords {
+			if strings.Contains(lower, kw) {
+				out[item.key] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+func recMatchSharedTechniques(f RecommendationFixture, projTechs map[string]bool) []string {
+	if len(projTechs) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var matched []string
+	for _, t := range f.Techniques {
+		lt := strings.ToLower(strings.TrimSpace(t))
+		if projTechs[lt] && !seen[lt] {
+			seen[lt] = true
+			matched = append(matched, lt)
+		}
+	}
+	if len(matched) == 0 {
+		// Also infer shared techniques from online paper title/abstract when explicit technique tags aren't preset.
+		candTechs := recExtractProfileTechniques(f.Title + " " + f.Summary)
+		for k := range candTechs {
+			if projTechs[k] && !seen[k] {
+				seen[k] = true
+				matched = append(matched, k)
+			}
+		}
+		sort.Strings(matched)
+	}
+	return matched
+}
+
+func recFormatTechniqueLabels(keys []string, limit int) []string {
+	labelMap := make(map[string]string, len(recTechniqueKeywords))
+	for _, item := range recTechniqueKeywords {
+		labelMap[item.key] = item.label
+	}
+	out := make([]string, 0, limit)
+	for _, k := range keys {
+		if len(out) >= limit {
+			break
+		}
+		if lbl, ok := labelMap[k]; ok {
+			out = append(out, lbl)
+		} else {
+			out = append(out, k)
+		}
+	}
+	return out
 }

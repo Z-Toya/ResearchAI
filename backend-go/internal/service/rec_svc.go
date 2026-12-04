@@ -16,36 +16,48 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// RecommendationView matches frontend RecommendationItem (snake_case).
+// RecommendationView matches frontend RecommendationItem (snake_case) with additive sharing-portal metadata.
 type RecommendationView struct {
-	ID          string  `json:"id"`
-	ProjectID   string  `json:"project_id"`
-	RecType     string  `json:"rec_type"`
-	Title       string  `json:"title"`
-	SourceVenue string  `json:"source_venue"`
-	PubDate     string  `json:"pub_date"`
-	Reason      string  `json:"reason"`
-	TargetTask  string  `json:"target_task"`
-	AdoptTarget string  `json:"adopt_target"`
-	ActionLabel string  `json:"action_label"`
-	Adopted     bool    `json:"adopted"`
-	AdoptedAt   *string `json:"adopted_at,omitempty"`
+	ID            string   `json:"id"`
+	ProjectID     string   `json:"project_id"`
+	RecType       string   `json:"rec_type"`
+	Title         string   `json:"title"`
+	SourceVenue   string   `json:"source_venue"`
+	PubDate       string   `json:"pub_date"`
+	SourceURL     string   `json:"source_url,omitempty"`
+	Summary       string   `json:"summary,omitempty"`
+	DomainLabel   string   `json:"domain_label,omitempty"`
+	IsCrossDomain bool     `json:"is_cross_domain,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	ContentKind   string   `json:"content_kind,omitempty"`
+	Reason        string   `json:"reason"`
+	TargetTask    string   `json:"target_task"`
+	AdoptTarget   string   `json:"adopt_target"`
+	ActionLabel   string   `json:"action_label"`
+	Adopted       bool     `json:"adopted"`
+	AdoptedAt     *string  `json:"adopted_at,omitempty"`
 }
 
-// RecommendationFixture represents a curated, real-source entry in contracts/fixtures/recommendations/*.json.
-// Title, SourceVenue, and PubDate are strictly sourced from fixtures and never fabricated by models.
+// RecommendationFixture represents a curated, real-source entry in contracts/fixtures/recommendations/*.json
+// or a live entry fetched from arXiv / Semantic Scholar.
+// Title, SourceVenue, PubDate, and SourceURL are strictly sourced from real providers and never fabricated by models.
 type RecommendationFixture struct {
 	Key           string   `json:"key"`
+	DomainGroup   string   `json:"domain_group"`
+	DomainLabel   string   `json:"domain_label"`
 	Domains       []string `json:"domains"`
+	Techniques    []string `json:"techniques"`
 	Tags          []string `json:"tags"`
 	RecType       string   `json:"rec_type"`
 	Title         string   `json:"title"`
 	SourceVenue   string   `json:"source_venue"`
 	PubDate       string   `json:"pub_date"`
+	SourceURL     string   `json:"source_url"`
 	Summary       string   `json:"summary"`
 	SolvesGaps    string   `json:"solves_gaps"`
 	DefaultReason string   `json:"default_reason"`
 	DefaultTask   string   `json:"default_task"`
+	IsCrossDomain bool     `json:"-"`
 }
 
 // PaperPlaceholderCreator abstracts Member 3's PaperService.CreatePlaceholder so RecommendationService stays decoupled.
@@ -176,30 +188,190 @@ func AdoptTargetAndLabel(recType string) (string, string) {
 	}
 }
 
+// ContentKindFor classifies a recommendation card for sharing-portal tabs.
+func ContentKindFor(recType string, isCrossDomain bool) string {
+	if recType == "skill" {
+		return "tutorial"
+	}
+	if isCrossDomain {
+		return "cross_domain_paper"
+	}
+	return "paper"
+}
+
+type recStoredMeta struct {
+	SourceURL     string
+	Summary       string
+	DomainLabel   string
+	IsCrossDomain bool
+	Tags          []string
+}
+
+var (
+	recMetaMu    sync.RWMutex
+	recMetaCache = make(map[string]recStoredMeta)
+)
+
+func recPutMeta(recID string, meta recStoredMeta) {
+	if recID == "" {
+		return
+	}
+	recMetaMu.Lock()
+	if len(recMetaCache) >= 512 {
+		for k := range recMetaCache {
+			delete(recMetaCache, k)
+			break
+		}
+	}
+	recMetaCache[recID] = meta
+	recMetaMu.Unlock()
+}
+
+func recGetMeta(recID string) (recStoredMeta, bool) {
+	recMetaMu.RLock()
+	m, ok := recMetaCache[recID]
+	recMetaMu.RUnlock()
+	return m, ok
+}
+
+func recBuildStableID(projectID, key string) string {
+	pHash := strings.TrimPrefix(deterministicID("p", projectID), "p-")
+	if len(pHash) > 6 {
+		pHash = pHash[:6]
+	}
+	if strings.HasPrefix(key, "arxiv:") {
+		raw := strings.TrimSpace(strings.TrimPrefix(key, "arxiv:"))
+		safe := strings.ReplaceAll(raw, "/", "_")
+		if safe != "" {
+			return "rec-ax-" + pHash + "-" + safe
+		}
+	}
+	if strings.HasPrefix(key, "s2:") {
+		raw := strings.TrimSpace(strings.TrimPrefix(key, "s2:"))
+		if raw != "" && len(raw) <= 64 {
+			return "rec-s2-" + pHash + "-" + raw
+		}
+	}
+	return deterministicID("rec", projectID+":"+key)
+}
+
+func recDecodeSourceURLFromID(recID string) string {
+	if strings.HasPrefix(recID, "rec-ax-") {
+		rest := strings.TrimPrefix(recID, "rec-ax-")
+		if dash := strings.Index(rest, "-"); dash >= 0 && dash+1 < len(rest) {
+			arxivID := strings.ReplaceAll(rest[dash+1:], "_", "/")
+			return "https://arxiv.org/abs/" + arxivID
+		}
+	}
+	if strings.HasPrefix(recID, "rec-s2-") {
+		rest := strings.TrimPrefix(recID, "rec-s2-")
+		if dash := strings.Index(rest, "-"); dash >= 0 && dash+1 < len(rest) {
+			return "https://www.semanticscholar.org/paper/" + rest[dash+1:]
+		}
+	}
+	return ""
+}
+
 func toRecommendationView(r model.Recommendation) RecommendationView {
 	target, label := AdoptTargetAndLabel(r.RecType)
 	pubDate := ""
 	if r.PubDate != nil {
 		pubDate = *r.PubDate
 	}
+	isCross := strings.Contains(r.Reason, "跨领域")
+	domainLabel := ""
+	if r.RecType == "skill" {
+		domainLabel = "科研技术教学"
+	} else if isCross {
+		domainLabel = "跨领域同技术借鉴"
+	}
 	return RecommendationView{
-		ID:          r.ID,
-		ProjectID:   r.ProjectID,
-		RecType:     r.RecType,
-		Title:       r.Title,
-		SourceVenue: r.SourceVenue,
-		PubDate:     pubDate,
-		Reason:      r.Reason,
-		TargetTask:  r.TargetTask,
-		AdoptTarget: target,
-		ActionLabel: label,
-		Adopted:     r.Adopted,
-		AdoptedAt:   r.AdoptedAt,
+		ID:            r.ID,
+		ProjectID:     r.ProjectID,
+		RecType:       r.RecType,
+		Title:         r.Title,
+		SourceVenue:   r.SourceVenue,
+		PubDate:       pubDate,
+		SourceURL:     recDecodeSourceURLFromID(r.ID),
+		DomainLabel:   domainLabel,
+		IsCrossDomain: isCross,
+		ContentKind:   ContentKindFor(r.RecType, isCross),
+		Reason:        r.Reason,
+		TargetTask:    r.TargetTask,
+		AdoptTarget:   target,
+		ActionLabel:   label,
+		Adopted:       r.Adopted,
+		AdoptedAt:     r.AdoptedAt,
 	}
 }
 
-// List returns project recommendations, populating from curated real-source fixtures if the project has none yet.
+func (s RecommendationService) enrichViews(ctx context.Context, projectID string, rows []model.Recommendation) []RecommendationView {
+	fixtures := s.loadFixtures()
+	byTitle := make(map[string]RecommendationFixture, len(fixtures))
+	for _, f := range fixtures {
+		if tk := normalizeTitleKey(f.Title); tk != "" {
+			byTitle[tk] = f
+		}
+	}
+	profile, _ := s.loadProjectProfile(ctx, projectID)
+	projDomain := recDetectProjectDomain(profile)
+
+	out := make([]RecommendationView, 0, len(rows))
+	for _, r := range rows {
+		view := toRecommendationView(r)
+		if meta, ok := recGetMeta(r.ID); ok {
+			if meta.SourceURL != "" {
+				view.SourceURL = meta.SourceURL
+			}
+			if meta.Summary != "" {
+				view.Summary = meta.Summary
+			}
+			if meta.DomainLabel != "" {
+				view.DomainLabel = meta.DomainLabel
+			}
+			if meta.IsCrossDomain {
+				view.IsCrossDomain = true
+			}
+			if len(meta.Tags) > 0 {
+				view.Tags = append([]string(nil), meta.Tags...)
+			}
+		}
+		if f, ok := byTitle[normalizeTitleKey(r.Title)]; ok {
+			if view.SourceURL == "" && f.SourceURL != "" {
+				view.SourceURL = f.SourceURL
+			}
+			if view.Summary == "" && f.Summary != "" {
+				view.Summary = f.Summary
+			}
+			if f.DomainLabel != "" {
+				view.DomainLabel = f.DomainLabel
+			}
+			if len(view.Tags) == 0 && len(f.Tags) > 0 {
+				view.Tags = append([]string(nil), f.Tags...)
+			}
+			if projDomain != "" && f.DomainGroup != "" && f.DomainGroup != "skill" && f.DomainGroup != projDomain {
+				view.IsCrossDomain = true
+			}
+		} else if strings.Contains(strings.ToLower(r.Title), "biomedparse") && view.SourceURL == "" {
+			// Exact canonical DOI for seeded BiomedParse demo entry.
+			view.SourceURL = "https://doi.org/10.1038/s41592-024-02499-w"
+			view.DomainLabel = "医学影像 · 计算机视觉"
+			view.Summary = "摘要总结：发表于 Nature Methods，统一覆盖 CT/MRI/病理等 9 种生物医学影像模态的联合分割、检测与识别基础模型。"
+		}
+		view.ContentKind = ContentKindFor(view.RecType, view.IsCrossDomain)
+		out = append(out, view)
+	}
+	return out
+}
+
+// List returns project recommendations, populating from real-source fixtures if the project has none yet.
 func (s RecommendationService) List(ctx context.Context, projectID string) ([]RecommendationView, error) {
+	return s.ListWithOptions(ctx, projectID, false)
+}
+
+// ListWithOptions returns project recommendations and, when discover is true, discovers and appends
+// fresh real-source papers, cross-domain transfer studies, and technical tutorials without duplicating existing rows.
+func (s RecommendationService) ListWithOptions(ctx context.Context, projectID string, discover bool) ([]RecommendationView, error) {
 	var rows []model.Recommendation
 	if err := s.DB.WithContext(ctx).
 		Table("recommendations").
@@ -208,18 +380,28 @@ func (s RecommendationService) List(ctx context.Context, projectID string) ([]Re
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 {
-		populated, err := s.populateFromFixtures(ctx, projectID)
+	if len(rows) == 0 || discover {
+		existingTitles := make(map[string]bool, len(rows))
+		for _, r := range rows {
+			if tk := normalizeTitleKey(r.Title); tk != "" {
+				existingTitles[tk] = true
+			}
+		}
+		populated, err := s.populateFromFixtures(ctx, projectID, existingTitles)
 		if err != nil {
 			return nil, err
 		}
-		rows = populated
+		if len(populated) > 0 {
+			if err := s.DB.WithContext(ctx).
+				Table("recommendations").
+				Where("project_id=?", projectID).
+				Order("id").
+				Find(&rows).Error; err != nil {
+				return nil, err
+			}
+		}
 	}
-	out := make([]RecommendationView, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, toRecommendationView(r))
-	}
-	return out, nil
+	return s.enrichViews(ctx, projectID, rows), nil
 }
 
 // Adopt idempotently marks a recommendation as adopted and triggers its downstream action at most once.
@@ -243,7 +425,8 @@ func (s RecommendationService) Adopt(ctx context.Context, projectID, recID, targ
 		return RecommendationView{}, err
 	}
 	if rec.Adopted {
-		return toRecommendationView(rec), nil
+		views := s.enrichViews(ctx, projectID, []model.Recommendation{rec})
+		return views[0], nil
 	}
 	if target == "" {
 		target, _ = AdoptTargetAndLabel(rec.RecType)
@@ -268,7 +451,8 @@ func (s RecommendationService) Adopt(ctx context.Context, projectID, recID, targ
 		return RecommendationView{}, err
 	}
 	if rec.Adopted {
-		return toRecommendationView(rec), nil
+		views := s.enrichViews(ctx, projectID, []model.Recommendation{rec})
+		return views[0], nil
 	}
 
 	// Run downstream creation BEFORE persisting adopted=TRUE so failures never leave a premature adopted flag.
@@ -306,7 +490,8 @@ func (s RecommendationService) Adopt(ctx context.Context, projectID, recID, targ
 		Take(&rec).Error; err != nil {
 		return RecommendationView{}, err
 	}
-	return toRecommendationView(rec), nil
+	views := s.enrichViews(ctx, projectID, []model.Recommendation{rec})
+	return views[0], nil
 }
 
 func (s RecommendationService) loadProjectProfile(ctx context.Context, projectID string) (ProjectProfile, bool) {
@@ -390,7 +575,7 @@ func (s RecommendationService) loadProjectProfile(ctx context.Context, projectID
 	return profile, true
 }
 
-func (s RecommendationService) populateFromFixtures(ctx context.Context, projectID string) ([]model.Recommendation, error) {
+func (s RecommendationService) populateFromFixtures(ctx context.Context, projectID string, skipTitles map[string]bool) ([]model.Recommendation, error) {
 	profile, ok := s.loadProjectProfile(ctx, projectID)
 	if !ok {
 		return nil, nil
@@ -405,13 +590,23 @@ func (s RecommendationService) populateFromFixtures(ctx context.Context, project
 			fixtures = MergeCandidateFixtures(fixtures, onlineFixtures)
 		}
 	}
+	if len(skipTitles) > 0 {
+		filtered := make([]RecommendationFixture, 0, len(fixtures))
+		for _, f := range fixtures {
+			if tk := normalizeTitleKey(f.Title); tk != "" && skipTitles[tk] {
+				continue
+			}
+			filtered = append(filtered, f)
+		}
+		fixtures = filtered
+	}
 	if len(fixtures) == 0 {
 		return nil, nil
 	}
 
-	// Execute 3-stage pure-Go hybrid recommendation:
-	// BM25 + TF-IDF Cosine RRF recall -> Time-Decay + Task/Alert + Gap rerank -> MMR diversity selection.
-	ranked := RankRecommendations(profile, fixtures, 3, time.Now().UTC())
+	// Execute 3-stage pure-Go hybrid recommendation (6-card academic sharing feed:
+	// frontier papers + cross-domain same-technique transfer papers + practical tutorials).
+	ranked := RankRecommendations(profile, fixtures, 6, time.Now().UTC())
 	if len(ranked) == 0 {
 		return nil, nil
 	}
@@ -430,13 +625,17 @@ func (s RecommendationService) populateFromFixtures(ctx context.Context, project
 	created := make([]model.Recommendation, 0, len(ranked))
 	for _, item := range ranked {
 		f := item.Fixture
-		id := deterministicID("rec", projectID+":"+f.Key)
+		id := recBuildStableID(projectID, f.Key)
 		pub := f.PubDate
 		reason := item.ExplainReason
 		if r := strings.TrimSpace(tailored[f.Key]); r != "" {
-			reason = r
+			if item.IsCrossDomain && !strings.Contains(r, "跨领域") {
+				reason = "跨领域同技术借鉴：" + r
+			} else {
+				reason = r
+			}
 		}
-		// Strictly keep Title, SourceVenue, and PubDate from the curated fixture.
+		// Strictly keep Title, SourceVenue, PubDate, and SourceURL from the verified real source.
 		rec := model.Recommendation{
 			ID:          id,
 			ProjectID:   projectID,
@@ -464,6 +663,13 @@ func (s RecommendationService) populateFromFixtures(ctx context.Context, project
 			Create(row).Error; err != nil {
 			return nil, err
 		}
+		recPutMeta(id, recStoredMeta{
+			SourceURL:     f.SourceURL,
+			Summary:       f.Summary,
+			DomainLabel:   f.DomainLabel,
+			IsCrossDomain: item.IsCrossDomain,
+			Tags:          f.Tags,
+		})
 		created = append(created, rec)
 	}
 	return created, nil

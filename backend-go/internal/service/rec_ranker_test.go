@@ -210,3 +210,46 @@ func TestRankRecommendations_Sub10msCPU(t *testing.T) {
 	}
 	t.Logf("average pure-Go BM25+TF-IDF+MMR ranking latency on %d items: %v", len(catalog), avg)
 }
+
+func TestRankRecommendations_SharingFeedHasFrontierCrossDomainAndTutorials(t *testing.T) {
+	catalog := loadCatalogForTest(t)
+	for _, entry := range catalog {
+		if !strings.HasPrefix(entry.SourceURL, "https://") {
+			t.Fatalf("catalog entry %s must carry a verified https source_url, got %q", entry.Key, entry.SourceURL)
+		}
+		if strings.TrimSpace(entry.Summary) == "" {
+			t.Fatalf("catalog entry %s must include an abstract/tutorial summary", entry.Key)
+		}
+	}
+
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	profile := ProjectProfile{
+		Name:             "面向单卡环境的中文多文档检索增强问答延迟优化",
+		Field:            "自然语言处理 · 信息检索 · RAG",
+		ResearchQuestion: "如何在单卡显存下通过列表蒸馏降低重排序延迟并避免幻觉？",
+		GPUSpec:          "单卡 RTX 4090",
+		ActiveTaskCodes:  []string{"E02", "E03"},
+		ActiveTaskTexts:  []string{"重排序耗时优化与消融对比绘图、显著性检验"},
+	}
+	ranked := RankRecommendations(profile, catalog, 6, now)
+	if len(ranked) != 6 {
+		t.Fatalf("expected 6 sharing-feed items, got %d", len(ranked))
+	}
+
+	var frontiers, crossDomain, tutorials int
+	for _, r := range ranked {
+		if r.Fixture.RecType == "frontier" {
+			frontiers++
+		}
+		if r.IsCrossDomain {
+			crossDomain++
+		}
+		if r.Fixture.RecType == "skill" {
+			tutorials++
+		}
+	}
+	if frontiers == 0 || crossDomain == 0 || tutorials == 0 {
+		t.Fatalf("expected sharing feed to include frontier(%d), cross-domain(%d), and tutorials(%d): %+v",
+			frontiers, crossDomain, tutorials, ranked)
+	}
+}

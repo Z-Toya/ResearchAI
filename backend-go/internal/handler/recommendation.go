@@ -24,9 +24,9 @@ func (a *API) recommendationService() service.RecommendationService {
 		ranker = func(ctx context.Context, projectID, projectSummary string, fixtures []service.RecommendationFixture) map[string]string {
 			lines := make([]string, 0, len(fixtures))
 			for _, f := range fixtures {
-				lines = append(lines, fmt.Sprintf("- key=%s | type=%s | title=%s | venue=%s | date=%s", f.Key, f.RecType, f.Title, f.SourceVenue, f.PubDate))
+				lines = append(lines, fmt.Sprintf("- key=%s | type=%s | domain=%s | title=%s | venue=%s | date=%s | summary=%s", f.Key, f.RecType, f.DomainLabel, f.Title, f.SourceVenue, f.PubDate, f.Summary))
 			}
-			prompt := fmt.Sprintf("课题信息：%s\n候选资料（严禁改动标题/出处/日期，仅针对每条 key 写一句不超过 45 字的中文推荐理由，输出 JSON 对象 {\"key\":\"reason\"}）：\n%s", projectSummary, strings.Join(lines, "\n"))
+			prompt := fmt.Sprintf("课题信息：%s\n候选真实资料（严禁改动标题/出处/日期/链接，仅依据其摘要为每条 key 写一句不超过 60 字的中文摘要总结与推荐理由，输出 JSON 对象 {\"key\":\"reason\"}）：\n%s", projectSummary, strings.Join(lines, "\n"))
 			res := a.engine().DispatchComplete(ctx, router.DispatchRequest{
 				ProjectID:    projectID,
 				CallID:       model.ID(),
@@ -91,7 +91,8 @@ func (a *API) translateAcademicQuery(ctx context.Context, profile service.Projec
 }
 
 func (a *API) recommendations(c *gin.Context) {
-	items, err := a.recommendationService().List(c.Request.Context(), c.Param("id"))
+	discover := c.Query("discover") == "1" || strings.EqualFold(c.Query("discover"), "true")
+	items, err := a.recommendationService().ListWithOptions(c.Request.Context(), c.Param("id"), discover)
 	if err != nil {
 		dbError(c)
 		return

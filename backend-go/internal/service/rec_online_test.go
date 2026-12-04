@@ -338,19 +338,35 @@ func TestRecommendationServiceWithOnlineFetcherEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List failed: %v", err)
 	}
-	if len(items) != 3 {
-		t.Fatalf("expected 3 ranked recommendations, got %d", len(items))
+	if len(items) != 6 {
+		t.Fatalf("expected 6 sharing-portal recommendations, got %d", len(items))
 	}
 
 	var onlineItem *RecommendationView
+	hasCrossDomain := false
+	hasTutorial := false
 	for i := range items {
+		if !strings.HasPrefix(items[i].SourceURL, "https://") {
+			t.Fatalf("expected every real-source item to include verified https URL, got %+v", items[i])
+		}
+		if items[i].IsCrossDomain {
+			hasCrossDomain = true
+		}
+		if items[i].ContentKind == "tutorial" {
+			hasTutorial = true
+		}
 		if items[i].Title == "Graph-Guided Multi-Hop Retrieval Augmented Generation with Zero Hallucination" {
 			onlineItem = &items[i]
-			break
 		}
 	}
 	if onlineItem == nil {
-		t.Fatalf("expected highly-relevant fresh arXiv paper to be selected into Top-3, got %+v", items)
+		t.Fatalf("expected highly-relevant fresh arXiv paper to be selected into sharing feed, got %+v", items)
+	}
+	if onlineItem.SourceURL != "https://arxiv.org/abs/2611.99999" || !strings.Contains(onlineItem.Summary, "论文摘要：") {
+		t.Fatalf("expected canonical arXiv URL and abstract summary, got %+v", *onlineItem)
+	}
+	if !hasCrossDomain || !hasTutorial {
+		t.Fatalf("expected sharing feed to include both cross-domain transfer paper and official tutorial, got %+v", items)
 	}
 	if onlineItem.SourceVenue != "arXiv (cs.CL)" || onlineItem.PubDate != "2026-11" {
 		t.Fatalf("expected verbatim arXiv venue and date, got %+v", *onlineItem)
