@@ -132,13 +132,25 @@ jobs:
           python scripts/init_local.py --profile demo
           docker compose config -q
 
+  ops:
+    name: 运维脚本回归
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: 备份/恢复/演练/部署的失败路径
+        run: python tests/ops/test_ops.py
+
   # 说明：rag 首版为「软门禁」——chromadb / onnxruntime 在 CI 首次安装较重且偶发不稳定，
   # 失败会红但暂不阻塞合并。D3 在 GitHub 上确认连续三次绿之后，把 rag 加进下面 gate.needs
   # 并把它从 else 分支移到必过列表，即可升级为硬门禁。
   gate:
     name: 门禁汇总
     if: always()
-    needs: [contracts, docs, backend, frontend, compose]
+    needs: [contracts, docs, backend, frontend, compose, ops]
     runs-on: ubuntu-latest
     steps:
       - name: 所有必过检查必须通过
@@ -148,12 +160,14 @@ jobs:
           echo "backend=${{ needs.backend.result }}"
           echo "frontend=${{ needs.frontend.result }}"
           echo "compose=${{ needs.compose.result }}"
+          echo "ops=${{ needs.ops.result }}"
           for result in \
             "${{ needs.contracts.result }}" \
             "${{ needs.docs.result }}" \
             "${{ needs.backend.result }}" \
             "${{ needs.frontend.result }}" \
-            "${{ needs.compose.result }}"; do
+            "${{ needs.compose.result }}" \
+            "${{ needs.ops.result }}"; do
             if [ "$result" != "success" ]; then
               echo "::error::有必过检查未通过：$result"
               exit 1

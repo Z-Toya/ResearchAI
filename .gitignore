@@ -15,5 +15,12 @@ rag-python/wheels/
 # 验收报告与测试产物
 reports/
 
-# 本地原始设计文档（含内网演示环境说明，不纳入仓库追踪）
-docs/
+# 备份归档含 .env 快照与真实数据，绝不入库
+backups/
+
+# 接口就绪表由 scripts/readiness.py 生成，不入库
+frontend/public/readiness.json
+docs/ops/readiness.md
+
+# 本地原始设计计划稿（不纳入仓库追踪，保留 docs/api 与 docs/ops 正式文档）
+docs/[0-9][0-9]_*.md
