@@ -48,6 +48,8 @@ type PaperCompareColumn struct {
 type PaperCompareCell struct {
 	PaperID  string `json:"paper_id"`
 	Text     string `json:"text"`
+	// Excerpt 是模型给出的原文摘录，仅在该格已定位到有效页码时返回，供前端展示与跳转原文高亮。
+	Excerpt  string `json:"excerpt,omitempty"`
 	PageNo   *int   `json:"page_no,omitempty"`
 	Verified bool   `json:"verified"`
 }
@@ -367,6 +369,7 @@ func (s *ReadingSvc) ComparePapers(ctx context.Context, projectID string, paperI
 					return PaperCompareResponse{}, verifyErr
 				}
 				cell.Verified = ok
+				cell.Excerpt = strings.TrimSpace(rc.Excerpt)
 			} else {
 				cell.PageNo = nil
 				cell.Verified = false
