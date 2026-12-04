@@ -70,9 +70,178 @@ func TestOnlineAcademicConfigFromEnv(t *testing.T) {
 		t.Fatalf("unexpected env parsed config: %+v", cfg)
 	}
 
+	t.Setenv("REC_ONLINE_SOURCES", "all")
+	t.Setenv("OPENALEX_API_KEY", "oa-test-key")
+	t.Setenv("GITHUB_TOKEN", "gh-test-token")
+	cfgAll := OnlineAcademicConfigFromEnv()
+	if !cfgAll.EnableArXiv || !cfgAll.EnableSemanticScholar || !cfgAll.EnableOpenAlex || !cfgAll.EnableGitHub {
+		t.Fatalf("expected REC_ONLINE_SOURCES=all to enable all 4 sources, got %+v", cfgAll)
+	}
+	if cfgAll.OpenAlexAPIKey != "oa-test-key" || cfgAll.GitHubToken != "gh-test-token" {
+		t.Fatalf("expected OpenAlexAPIKey and GitHubToken to be parsed, got %+v", cfgAll)
+	}
+
 	t.Setenv("REC_ONLINE_SOURCES", "off")
 	if cfg := OnlineAcademicConfigFromEnv(); cfg.Enabled() {
 		t.Fatalf("expected REC_ONLINE_SOURCES=off to disable fetching")
+	}
+}
+
+func TestOnlineAcademicFetcherOpenAlexAndGitHub(t *testing.T) {
+	const sampleOpenAlexJSON = `{
+  "results": [
+    {
+      "id": "https://openalex.org/W4391234567",
+      "doi": "https://doi.org/10.1038/s41591-025-00001-x",
+      "title": "Clinical Retrieval-Augmented Generation for Evidence-Based Diagnosis",
+      "publication_year": 2025,
+      "publication_date": "2025-04-15",
+      "cited_by_count": 42,
+      "primary_location": {
+        "landing_page_url": "https://example.org/clinical-rag",
+        "source": { "display_name": "Nature Medicine" }
+      },
+      "primary_topic": {
+        "display_name": "Clinical Decision Support",
+        "field": { "display_name": "Medicine" }
+      },
+      "abstract_inverted_index": {
+        "We": [0],
+        "evaluate": [1],
+        "retrieval": [2],
+        "augmented": [3],
+        "generation": [4],
+        "with": [5],
+        "reranking": [6],
+        "to": [7],
+        "reduce": [8],
+        "clinical": [9],
+        "hallucination.": [10]
+      }
+    }
+  ]
+}`
+
+	const sampleGitHubJSON = `{
+  "items": [
+    {
+      "full_name": "NirDiamant/RAG_Techniques",
+      "html_url": "https://github.com/NirDiamant/RAG_Techniques",
+      "description": "Hands-on tutorials for retrieval augmented generation, hybrid reranking, and evaluation plotting.",
+      "stargazers_count": 12450,
+      "language": "Jupyter Notebook",
+      "pushed_at": "2026-02-18T12:00:00Z",
+      "topics": ["rag", "tutorial", "reranking"]
+    }
+  ]
+}`
+
+	var sawOAToken atomic.Bool
+	var sawGHToken atomic.Bool
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch {
+			case strings.Contains(req.URL.Host, "openalex.mock"):
+				if req.Header.Get("Authorization") == "Bearer oa-demo-key" {
+					sawOAToken.Store(true)
+				}
+				return makeHTTPResponse(http.StatusOK, sampleOpenAlexJSON), nil
+			case strings.Contains(req.URL.Host, "github.mock"):
+				if req.Header.Get("Authorization") == "Bearer gh-demo-token" {
+					sawGHToken.Store(true)
+				}
+				return makeHTTPResponse(http.StatusOK, sampleGitHubJSON), nil
+			default:
+				return makeHTTPResponse(http.StatusNotFound, ""), nil
+			}
+		}),
+	}
+
+	fetcher := NewOnlineAcademicFetcher(OnlineAcademicConfig{
+		EnableOpenAlex:  true,
+		EnableGitHub:    true,
+		OpenAlexBaseURL: "https://openalex.mock/works",
+		GitHubBaseURL:   "https://github.mock/search/repositories",
+		OpenAlexAPIKey:  "oa-demo-key",
+		GitHubToken:     "gh-demo-token",
+		MaxPerSource:    4,
+		Timeout:         2 * time.Second,
+		Now:             func() time.Time { return time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC) },
+		HTTPClient:      client,
+	})
+
+	profile := ProjectProfile{
+		Name:             "面向检索增强与重排序的低延迟问答系统",
+		Field:            "自然语言处理 / RAG",
+		ResearchQuestion: "降低幻觉与推理耗时",
+	}
+
+	items, expanded := fetcher.Fetch(context.Background(), profile)
+	if !sawOAToken.Load() {
+		t.Fatalf("expected Authorization Bearer token header for OpenAlex API")
+	}
+	if !sawGHToken.Load() {
+		t.Fatalf("expected Authorization Bearer token header for GitHub API")
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 1 OpenAlex work + 1 GitHub tutorial repo, got %d: %+v", len(items), items)
+	}
+
+	byKey := map[string]RecommendationFixture{}
+	for _, it := range items {
+		byKey[it.Key] = it
+	}
+	oa, ok := byKey["openalex:W4391234567"]
+	if !ok {
+		t.Fatalf("missing OpenAlex entry: %+v", items)
+	}
+	if oa.SourceURL != "https://doi.org/10.1038/s41591-025-00001-x" || oa.SourceVenue != "Nature Medicine" || oa.DomainGroup != "biomedical_qa" {
+		t.Fatalf("unexpected OpenAlex metadata: %+v", oa)
+	}
+	if !strings.Contains(oa.Summary, "We evaluate retrieval augmented generation with reranking to reduce clinical hallucination.") {
+		t.Fatalf("expected reconstructed OpenAlex abstract, got %q", oa.Summary)
+	}
+
+	gh, ok := byKey["gh:NirDiamant/RAG_Techniques"]
+	if !ok {
+		t.Fatalf("missing GitHub tutorial entry: %+v", items)
+	}
+	if gh.RecType != "skill" || gh.SourceURL != "https://github.com/NirDiamant/RAG_Techniques" || gh.SourceVenue != "GitHub · ★12.5k" {
+		t.Fatalf("unexpected GitHub tutorial metadata: %+v", gh)
+	}
+
+	// Verify lossless stable ID URL decoding for both OpenAlex and GitHub entries across restarts.
+	oaID := recBuildStableID("proj-a", oa.Key)
+	if got := recDecodeSourceURLFromID(oaID); got != "https://openalex.org/W4391234567" {
+		t.Fatalf("unexpected decoded OpenAlex URL: %q (id=%s)", got, oaID)
+	}
+	ghID := recBuildStableID("proj-a", gh.Key)
+	if got := recDecodeSourceURLFromID(ghID); got != "https://github.com/NirDiamant/RAG_Techniques" {
+		t.Fatalf("unexpected decoded GitHub URL: %q (id=%s)", got, ghID)
+	}
+
+	// Verify both OpenAlex cross-domain work and GitHub tutorial enter the 6-card sharing feed cleanly.
+	profile.ExpandedTerms = expanded
+	svc := RecommendationService{FixtureDir: filepath.Join("..", "..", "..", "contracts", "fixtures", "recommendations")}
+	merged := MergeCandidateFixtures(svc.loadFixtures(), items)
+	ranked := RankRecommendations(profile, merged, 6, time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC))
+	if len(ranked) != 6 {
+		t.Fatalf("expected 6 sharing feed cards, got %d", len(ranked))
+	}
+	var gotOA, gotGH bool
+	for _, r := range ranked {
+		if r.Fixture.Key == oa.Key {
+			gotOA = true
+			if !r.IsCrossDomain {
+				t.Fatalf("expected OpenAlex clinical RAG paper to be tagged as cross-domain transfer for NLP project")
+			}
+		}
+		if r.Fixture.Key == gh.Key {
+			gotGH = true
+		}
+	}
+	if !gotOA || !gotGH {
+		t.Fatalf("expected both OpenAlex paper (got=%v) and GitHub tutorial (got=%v) in top-6 sharing feed: %+v", gotOA, gotGH, ranked)
 	}
 }
 
@@ -399,6 +568,9 @@ func TestLiveOnlineAcademicFetch_Manual(t *testing.T) {
 	if !cfg.Enabled() {
 		cfg.EnableArXiv = true
 		cfg.EnableSemanticScholar = true
+		cfg.EnableOpenAlex = true
+		cfg.EnableGitHub = true
+		cfg.EnableCrossDomain = true
 	}
 	if cfg.Timeout < 10*time.Second {
 		cfg.Timeout = 10 * time.Second
@@ -414,22 +586,22 @@ func TestLiveOnlineAcademicFetch_Manual(t *testing.T) {
 
 	online, expanded := fetcher.Fetch(context.Background(), profile)
 	t.Logf("expanded terms: %v", expanded)
-	t.Logf("fetched %d live unique papers from arXiv / Semantic Scholar", len(online))
+	t.Logf("fetched %d live unique items from arXiv / Semantic Scholar / OpenAlex / GitHub", len(online))
 	for i, it := range online {
-		t.Logf("  [online %d] key=%s | type=%s | date=%s | venue=%s | title=%s", i+1, it.Key, it.RecType, it.PubDate, it.SourceVenue, it.Title)
+		t.Logf("  [online %d] key=%s | type=%s | date=%s | venue=%s | url=%s | title=%s", i+1, it.Key, it.RecType, it.PubDate, it.SourceVenue, it.SourceURL, it.Title)
 	}
 	if len(online) == 0 {
-		t.Fatalf("expected at least 1 real paper from live academic APIs")
+		t.Fatalf("expected at least 1 real item from live online APIs")
 	}
 
 	profile.ExpandedTerms = append(profile.ExpandedTerms, expanded...)
 	svc := RecommendationService{FixtureDir: filepath.Join("..", "..", "..", "contracts", "fixtures", "recommendations")}
 	combined := MergeCandidateFixtures(svc.loadFixtures(), online)
-	ranked := RankRecommendations(profile, combined, 3, time.Now().UTC())
-	t.Logf("Top-3 merged BM25+TF-IDF+MMR recommendations (pool=%d):", len(combined))
+	ranked := RankRecommendations(profile, combined, 6, time.Now().UTC())
+	t.Logf("Top-6 merged sharing feed (pool=%d):", len(combined))
 	for i, r := range ranked {
-		t.Logf("  [top %d] type=%s | score=%.3f | date=%s | venue=%s | title=%s | reason=%s",
-			i+1, r.Fixture.RecType, r.FinalScore, r.Fixture.PubDate, r.Fixture.SourceVenue, r.Fixture.Title, r.ExplainReason)
+		t.Logf("  [top %d] type=%s | cross=%v | score=%.3f | date=%s | venue=%s | url=%s | title=%s",
+			i+1, r.Fixture.RecType, r.IsCrossDomain, r.FinalScore, r.Fixture.PubDate, r.Fixture.SourceVenue, r.Fixture.SourceURL, r.Fixture.Title)
 	}
 
 	// Second live check: out-of-catalog Chinese domain (Federated Learning + Diffusion Model).

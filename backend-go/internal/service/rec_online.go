@@ -18,17 +18,19 @@ import (
 )
 
 const (
-	defaultArXivBaseURL = "https://export.arxiv.org/api/query"
-	defaultS2BaseURL    = "https://api.semanticscholar.org/graph/v1/paper/search"
-	defaultOnlineLimit  = 6
-	defaultOnlineTTL    = 30 * time.Minute
-	defaultOnlineTime   = 5 * time.Second
-	maxOnlineCacheSize  = 64
-	academicUserAgent   = "ResearchAI-AcademicRecommender/1.0"
+	defaultArXivBaseURL    = "https://export.arxiv.org/api/query"
+	defaultS2BaseURL       = "https://api.semanticscholar.org/graph/v1/paper/search"
+	defaultOpenAlexBaseURL = "https://api.openalex.org/works"
+	defaultGitHubBaseURL   = "https://api.github.com/search/repositories"
+	defaultOnlineLimit     = 6
+	defaultOnlineTTL       = 30 * time.Minute
+	defaultOnlineTime      = 5 * time.Second
+	maxOnlineCacheSize     = 64
+	academicUserAgent      = "ResearchAI-AcademicRecommender/1.0"
 )
 
-// AcademicFetcher retrieves real-source candidate papers from external open academic APIs
-// (such as arXiv and Semantic Scholar) and returns expanded bilingual query terms to aid cross-lingual ranking.
+// AcademicFetcher retrieves real-source candidate papers and open tutorials from external APIs
+// (arXiv, Semantic Scholar, OpenAlex, and GitHub) and returns expanded bilingual query terms to aid cross-lingual ranking.
 type AcademicFetcher interface {
 	Fetch(ctx context.Context, profile ProjectProfile) (candidates []RecommendationFixture, expandedTerms []string)
 }
@@ -36,14 +38,22 @@ type AcademicFetcher interface {
 // AcademicQueryTranslator optionally translates a Chinese project profile into concise English academic keywords.
 type AcademicQueryTranslator func(ctx context.Context, profile ProjectProfile) []string
 
-// OnlineAcademicConfig configures optional arXiv and Semantic Scholar retrieval without touching shared config files.
+// OnlineAcademicConfig configures optional arXiv, Semantic Scholar, OpenAlex, and GitHub retrieval
+// without touching shared config files.
 type OnlineAcademicConfig struct {
 	EnableArXiv           bool
 	EnableSemanticScholar bool
+	EnableOpenAlex        bool
+	EnableGitHub          bool
 	EnableCrossDomain     bool
 	ArXivBaseURL          string
 	S2BaseURL             string
+	OpenAlexBaseURL       string
+	GitHubBaseURL         string
 	S2APIKey              string
+	GitHubToken           string
+	OpenAlexAPIKey        string
+	OpenAlexMailto        string
 	ProxyURL              string
 	MaxPerSource          int
 	Timeout               time.Duration
@@ -57,13 +67,18 @@ type OnlineAcademicConfig struct {
 // When REC_ONLINE_SOURCES is unset or "off"/"none", online fetching stays disabled for offline/CI determinism.
 func OnlineAcademicConfigFromEnv() OnlineAcademicConfig {
 	cfg := OnlineAcademicConfig{
-		ArXivBaseURL: defaultArXivBaseURL,
-		S2BaseURL:    defaultS2BaseURL,
-		S2APIKey:     strings.TrimSpace(os.Getenv("S2_API_KEY")),
-		ProxyURL:     strings.TrimSpace(os.Getenv("REC_ONLINE_PROXY")),
-		MaxPerSource: defaultOnlineLimit,
-		Timeout:      defaultOnlineTime,
-		CacheTTL:     defaultOnlineTTL,
+		ArXivBaseURL:    defaultArXivBaseURL,
+		S2BaseURL:       defaultS2BaseURL,
+		OpenAlexBaseURL: defaultOpenAlexBaseURL,
+		GitHubBaseURL:   defaultGitHubBaseURL,
+		S2APIKey:        strings.TrimSpace(os.Getenv("S2_API_KEY")),
+		GitHubToken:     strings.TrimSpace(os.Getenv("GITHUB_TOKEN")),
+		OpenAlexAPIKey:  strings.TrimSpace(os.Getenv("OPENALEX_API_KEY")),
+		OpenAlexMailto:  strings.TrimSpace(os.Getenv("OPENALEX_MAILTO")),
+		ProxyURL:        strings.TrimSpace(os.Getenv("REC_ONLINE_PROXY")),
+		MaxPerSource:    defaultOnlineLimit,
+		Timeout:         defaultOnlineTime,
+		CacheTTL:        defaultOnlineTTL,
 	}
 
 	rawSources := strings.ToLower(strings.TrimSpace(os.Getenv("REC_ONLINE_SOURCES")))
@@ -75,9 +90,15 @@ func OnlineAcademicConfigFromEnv() OnlineAcademicConfig {
 				cfg.EnableCrossDomain = true
 			case "s2", "semantic_scholar", "semanticscholar":
 				cfg.EnableSemanticScholar = true
+			case "openalex", "oa":
+				cfg.EnableOpenAlex = true
+			case "github", "gh":
+				cfg.EnableGitHub = true
 			case "all", "on", "true", "1":
 				cfg.EnableArXiv = true
 				cfg.EnableSemanticScholar = true
+				cfg.EnableOpenAlex = true
+				cfg.EnableGitHub = true
 				cfg.EnableCrossDomain = true
 			}
 		}
@@ -88,6 +109,12 @@ func OnlineAcademicConfigFromEnv() OnlineAcademicConfig {
 	}
 	if v := strings.TrimSpace(os.Getenv("REC_S2_BASE_URL")); v != "" {
 		cfg.S2BaseURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("REC_OPENALEX_BASE_URL")); v != "" {
+		cfg.OpenAlexBaseURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("REC_GITHUB_BASE_URL")); v != "" {
+		cfg.GitHubBaseURL = v
 	}
 	if v := strings.TrimSpace(os.Getenv("REC_ONLINE_TIMEOUT_SECONDS")); v != "" {
 		if sec, err := strconv.Atoi(v); err == nil {
@@ -116,7 +143,7 @@ func OnlineAcademicConfigFromEnv() OnlineAcademicConfig {
 
 // Enabled reports whether at least one external academic source is enabled.
 func (c OnlineAcademicConfig) Enabled() bool {
-	return c.EnableArXiv || c.EnableSemanticScholar
+	return c.EnableArXiv || c.EnableSemanticScholar || c.EnableOpenAlex || c.EnableGitHub
 }
 
 type onlineCacheEntry struct {
@@ -125,7 +152,7 @@ type onlineCacheEntry struct {
 	terms     []string
 }
 
-// OnlineAcademicFetcher concurrently queries arXiv and Semantic Scholar with caching and graceful degradation.
+// OnlineAcademicFetcher concurrently queries arXiv, Semantic Scholar, OpenAlex, and GitHub with caching and graceful degradation.
 type OnlineAcademicFetcher struct {
 	cfg    OnlineAcademicConfig
 	client *http.Client
@@ -141,6 +168,12 @@ func NewOnlineAcademicFetcher(cfg OnlineAcademicConfig) *OnlineAcademicFetcher {
 	}
 	if cfg.S2BaseURL == "" {
 		cfg.S2BaseURL = defaultS2BaseURL
+	}
+	if cfg.OpenAlexBaseURL == "" {
+		cfg.OpenAlexBaseURL = defaultOpenAlexBaseURL
+	}
+	if cfg.GitHubBaseURL == "" {
+		cfg.GitHubBaseURL = defaultGitHubBaseURL
 	}
 	if cfg.MaxPerSource <= 0 {
 		cfg.MaxPerSource = defaultOnlineLimit
@@ -398,7 +431,9 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 		return nil, q.EnglishTerms
 	}
 
-	cacheKey := fmt.Sprintf("a=%t|s=%t|q=%s", f.cfg.EnableArXiv, f.cfg.EnableSemanticScholar, strings.ToLower(q.SearchQuery))
+	cacheKey := fmt.Sprintf("a=%t|s=%t|oa=%t|gh=%t|cd=%t|q=%s",
+		f.cfg.EnableArXiv, f.cfg.EnableSemanticScholar, f.cfg.EnableOpenAlex, f.cfg.EnableGitHub, f.cfg.EnableCrossDomain,
+		strings.ToLower(q.SearchQuery))
 	now := f.cfg.Now()
 
 	f.mu.RLock()
@@ -414,10 +449,12 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 	defer cancel()
 
 	var (
-		wg         sync.WaitGroup
-		arxiv      []RecommendationFixture
-		arxivCross []RecommendationFixture
-		s2Items    []RecommendationFixture
+		wg          sync.WaitGroup
+		arxiv       []RecommendationFixture
+		arxivCross  []RecommendationFixture
+		s2Items     []RecommendationFixture
+		openAlexRes []RecommendationFixture
+		githubRes   []RecommendationFixture
 	)
 
 	if f.cfg.EnableArXiv {
@@ -456,11 +493,30 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 			}
 		}()
 	}
+	if f.cfg.EnableOpenAlex {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if res, err := f.fetchOpenAlex(reqCtx, q, now); err == nil {
+				openAlexRes = res
+			}
+		}()
+	}
+	if f.cfg.EnableGitHub {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if res, err := f.fetchGitHubTutorials(reqCtx, q, now); err == nil {
+				githubRes = res
+			}
+		}()
+	}
 	wg.Wait()
 
-	// Prefer Semantic Scholar metadata (peer-reviewed venue, citation counts) over arXiv when merging duplicates.
-	combinedArXiv := append(arxiv, arxivCross...)
-	merged := deduplicateOnlineFixtures(s2Items, combinedArXiv)
+	// Prefer peer-reviewed metadata (Semantic Scholar, OpenAlex) over preprints (arXiv), then append GitHub tutorials.
+	primaryPeers := append(append([]RecommendationFixture(nil), s2Items...), openAlexRes...)
+	secondaryAll := append(append(append([]RecommendationFixture(nil), arxiv...), arxivCross...), githubRes...)
+	merged := deduplicateOnlineFixtures(primaryPeers, secondaryAll)
 	expanded := buildUniqueExpandedTerms(q.Phrases, q.EnglishTerms)
 	if len(merged) > 0 {
 		f.putCache(cacheKey, onlineCacheEntry{
@@ -1155,4 +1211,424 @@ func recBuildCrossDomainArXivExpr(profile ProjectProfile, q AcademicQuery) strin
 		}
 	}
 	return ""
+}
+
+type openAlexSearchResponse struct {
+	Results []openAlexWork `json:"results"`
+}
+
+type openAlexWork struct {
+	ID                    string           `json:"id"`
+	DOI                   string           `json:"doi"`
+	Title                 string           `json:"title"`
+	PublicationYear       int              `json:"publication_year"`
+	PublicationDate       string           `json:"publication_date"`
+	CitedByCount          int              `json:"cited_by_count"`
+	PrimaryLocation       *openAlexLoc     `json:"primary_location"`
+	PrimaryTopic          *openAlexTopic   `json:"primary_topic"`
+	AbstractInvertedIndex map[string][]int `json:"abstract_inverted_index"`
+}
+
+type openAlexLoc struct {
+	LandingPageURL string          `json:"landing_page_url"`
+	Source         *openAlexSource `json:"source"`
+}
+
+type openAlexSource struct {
+	DisplayName string `json:"display_name"`
+}
+
+type openAlexTopic struct {
+	DisplayName string         `json:"display_name"`
+	Field       *openAlexField `json:"field"`
+}
+
+type openAlexField struct {
+	DisplayName string `json:"display_name"`
+}
+
+func (f *OnlineAcademicFetcher) fetchOpenAlex(ctx context.Context, q AcademicQuery, now time.Time) ([]RecommendationFixture, error) {
+	if q.SearchQuery == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(f.cfg.OpenAlexBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	params := u.Query()
+	params.Set("search", q.SearchQuery)
+	params.Set("per-page", strconv.Itoa(f.cfg.MaxPerSource))
+	params.Set("sort", "relevance_score:desc")
+	params.Set("select", "id,doi,title,publication_year,publication_date,cited_by_count,primary_location,primary_topic,abstract_inverted_index")
+	if f.cfg.OpenAlexMailto != "" {
+		params.Set("mailto", f.cfg.OpenAlexMailto)
+	}
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", academicUserAgent)
+	req.Header.Set("Accept", "application/json")
+	if f.cfg.OpenAlexAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+f.cfg.OpenAlexAPIKey)
+	}
+
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("openalex status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+
+	var parsed openAlexSearchResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+
+	out := make([]RecommendationFixture, 0, len(parsed.Results))
+	for _, w := range parsed.Results {
+		title := cleanSpaces(w.Title)
+		if title == "" {
+			continue
+		}
+		shortID := recExtractOpenAlexID(w.ID)
+		if shortID == "" {
+			shortID = normalizeTitleKey(title)
+		}
+		pubDate := normalizePubDate(w.PublicationDate)
+		if pubDate == "" && w.PublicationYear > 1900 {
+			pubDate = strconv.Itoa(w.PublicationYear)
+		}
+
+		venue := "OpenAlex"
+		isPreprint := false
+		if w.PrimaryLocation != nil && w.PrimaryLocation.Source != nil {
+			if name := cleanSpaces(w.PrimaryLocation.Source.DisplayName); name != "" {
+				venue = clipOnlineRunes(name, 48)
+				if strings.Contains(strings.ToLower(venue), "arxiv") || strings.Contains(strings.ToLower(venue), "preprint") {
+					isPreprint = true
+				}
+			}
+		}
+
+		sourceURL := recResolveOpenAlexURL(w)
+		rawAbstract := clipOnlineRunes(recReconstructOpenAlexAbstract(w.AbstractInvertedIndex, 120), 360)
+		summary := ""
+		if rawAbstract != "" {
+			summary = "论文摘要：" + rawAbstract
+		}
+		recType := classifyOnlineRecType(pubDate, isPreprint, now)
+
+		fieldName := ""
+		topicName := ""
+		if w.PrimaryTopic != nil {
+			topicName = cleanSpaces(w.PrimaryTopic.DisplayName)
+			if w.PrimaryTopic.Field != nil {
+				fieldName = cleanSpaces(w.PrimaryTopic.Field.DisplayName)
+			}
+		}
+		domainLabel := fieldName
+		if domainLabel == "" {
+			domainLabel = topicName
+		}
+		if domainLabel == "" {
+			domainLabel = "OpenAlex 学术文献"
+		}
+		domainGroup := recOpenAlexDomainGroup(fieldName, topicName)
+
+		matched := matchedPaperPhrases(title, rawAbstract, q.Phrases)
+		tags := make([]string, 0, 5)
+		if topicName != "" {
+			tags = append(tags, topicName)
+		}
+		if fieldName != "" && fieldName != topicName && len(tags) < 3 {
+			tags = append(tags, fieldName)
+		}
+		for _, p := range matched {
+			if len(tags) < 5 {
+				tags = append(tags, p)
+			}
+		}
+
+		citeNote := ""
+		if w.CitedByCount > 0 {
+			citeNote = fmt.Sprintf("，引用 %d 次", w.CitedByCount)
+		}
+		reason := fmt.Sprintf("来自 OpenAlex 全学科实库（%s%s）：%s", venue, citeNote, abstractLeadSentence(rawAbstract, 90))
+		if rawAbstract == "" {
+			reason = fmt.Sprintf("来自 OpenAlex 全学科实库（%s%s），适合作为当前课题前沿或跨领域对照文献。", venue, citeNote)
+		}
+
+		out = append(out, RecommendationFixture{
+			Key:           "openalex:" + shortID,
+			DomainGroup:   domainGroup,
+			DomainLabel:   domainLabel,
+			Domains:       matched,
+			Tags:          tags,
+			RecType:       recType,
+			Title:         title,
+			SourceVenue:   venue,
+			PubDate:       pubDate,
+			SourceURL:     sourceURL,
+			Summary:       summary,
+			SolvesGaps:    rawAbstract,
+			DefaultReason: reason,
+			DefaultTask:   "文献拓展",
+		})
+	}
+	return out, nil
+}
+
+func recExtractOpenAlexID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.LastIndex(s, "/"); idx >= 0 && idx+1 < len(s) {
+		return s[idx+1:]
+	}
+	return s
+}
+
+func recResolveOpenAlexURL(w openAlexWork) string {
+	if doi := strings.TrimSpace(w.DOI); strings.HasPrefix(doi, "https://") || strings.HasPrefix(doi, "http://") {
+		return doi
+	}
+	if w.PrimaryLocation != nil {
+		if lp := strings.TrimSpace(w.PrimaryLocation.LandingPageURL); strings.HasPrefix(lp, "https://") || strings.HasPrefix(lp, "http://") {
+			return lp
+		}
+	}
+	if id := strings.TrimSpace(w.ID); strings.HasPrefix(id, "https://") || strings.HasPrefix(id, "http://") {
+		return id
+	}
+	return ""
+}
+
+func recReconstructOpenAlexAbstract(inv map[string][]int, maxWords int) string {
+	if len(inv) == 0 || maxWords <= 0 {
+		return ""
+	}
+	maxPos := -1
+	for _, positions := range inv {
+		for _, pos := range positions {
+			if pos >= 0 && pos < maxWords && pos > maxPos {
+				maxPos = pos
+			}
+		}
+	}
+	if maxPos < 0 {
+		return ""
+	}
+	words := make([]string, maxPos+1)
+	for word, positions := range inv {
+		for _, pos := range positions {
+			if pos >= 0 && pos <= maxPos && words[pos] == "" {
+				words[pos] = word
+			}
+		}
+	}
+	var b strings.Builder
+	for _, w := range words {
+		if w == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(w)
+	}
+	return cleanSpaces(b.String())
+}
+
+func recOpenAlexDomainGroup(fieldName, topicName string) string {
+	text := strings.ToLower(fieldName + " " + topicName)
+	switch {
+	case strings.Contains(text, "medicine") || strings.Contains(text, "biochemistry") || strings.Contains(text, "biology") || strings.Contains(text, "health"):
+		return "biomedical_qa"
+	case strings.Contains(text, "wireless") || strings.Contains(text, "telecommunication") || strings.Contains(text, "signal"):
+		return "wireless_comm"
+	case strings.Contains(text, "computer vision") || strings.Contains(text, "image"):
+		return "vision"
+	case strings.Contains(text, "natural language") || strings.Contains(text, "information retrieval"):
+		return "nlp"
+	case strings.Contains(text, "software") || strings.Contains(text, "programming"):
+		return "software_eng"
+	case strings.Contains(text, "materials") || strings.Contains(text, "physics") || strings.Contains(text, "engineering") || strings.Contains(text, "economics"):
+		return "oa_" + strings.ReplaceAll(strings.ToLower(strings.Fields(text)[0]), ",", "")
+	default:
+		return ""
+	}
+}
+
+type githubSearchResponse struct {
+	Items []githubRepoItem `json:"items"`
+}
+
+type githubRepoItem struct {
+	FullName        string   `json:"full_name"`
+	HTMLURL         string   `json:"html_url"`
+	Description     string   `json:"description"`
+	StargazersCount int      `json:"stargazers_count"`
+	Language        string   `json:"language"`
+	PushedAt        string   `json:"pushed_at"`
+	Topics          []string `json:"topics"`
+}
+
+func (f *OnlineAcademicFetcher) fetchGitHubTutorials(ctx context.Context, q AcademicQuery, _ time.Time) ([]RecommendationFixture, error) {
+	if len(q.Phrases) == 0 {
+		return nil, nil
+	}
+	primary := cleanSpaces(q.Phrases[0])
+	if primary == "" {
+		return nil, nil
+	}
+	strictExpr := fmt.Sprintf(`"%s" (tutorial OR guide OR course OR awesome OR plotting OR benchmark) stars:>50 archived:false`, primary)
+	items, err := f.queryGitHubExpr(ctx, strictExpr, q)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		broadExpr := fmt.Sprintf(`"%s" stars:>20 archived:false`, primary)
+		if fb, ferr := f.queryGitHubExpr(ctx, broadExpr, q); ferr == nil {
+			return fb, nil
+		}
+	}
+	return items, nil
+}
+
+func (f *OnlineAcademicFetcher) queryGitHubExpr(ctx context.Context, expr string, q AcademicQuery) ([]RecommendationFixture, error) {
+	u, err := url.Parse(f.cfg.GitHubBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	limit := f.cfg.MaxPerSource
+	if limit > 4 {
+		limit = 4
+	}
+	params := u.Query()
+	params.Set("q", expr)
+	params.Set("sort", "stars")
+	params.Set("order", "desc")
+	params.Set("per_page", strconv.Itoa(limit))
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", academicUserAgent)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	if f.cfg.GitHubToken != "" {
+		req.Header.Set("Authorization", "Bearer "+f.cfg.GitHubToken)
+	}
+
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("github search status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil, err
+	}
+
+	var parsed githubSearchResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+
+	out := make([]RecommendationFixture, 0, len(parsed.Items))
+	for _, repo := range parsed.Items {
+		name := cleanSpaces(repo.FullName)
+		htmlURL := strings.TrimSpace(repo.HTMLURL)
+		if name == "" || (!strings.HasPrefix(htmlURL, "https://") && !strings.HasPrefix(htmlURL, "http://")) {
+			continue
+		}
+		desc := clipOnlineRunes(cleanSpaces(repo.Description), 300)
+		starStr := recFormatStarCount(repo.StargazersCount)
+		venue := "GitHub"
+		if starStr != "" {
+			venue = "GitHub · ★" + starStr
+		}
+		pubDate := normalizePubDate(repo.PushedAt)
+		domainLabel := "GitHub 开源教程与代码"
+		if lang := cleanSpaces(repo.Language); lang != "" {
+			domainLabel = "GitHub · " + lang + " 教程"
+		}
+
+		summary := "开源教程概要：" + desc
+		if desc == "" {
+			summary = "开源教程概要：GitHub 高星实战教程与可运行代码仓库，适合参考工程实现与实验复现。"
+		}
+
+		tags := make([]string, 0, 5)
+		if lang := cleanSpaces(repo.Language); lang != "" {
+			tags = append(tags, lang)
+		}
+		for _, tp := range repo.Topics {
+			tp = cleanSpaces(tp)
+			if tp != "" && len(tags) < 5 {
+				tags = append(tags, tp)
+			}
+		}
+		if len(tags) == 0 {
+			tags = append(tags, "GitHub", "开源教程")
+		}
+
+		metaParts := make([]string, 0, 2)
+		if starStr != "" {
+			metaParts = append(metaParts, "★"+starStr)
+		}
+		if lang := cleanSpaces(repo.Language); lang != "" {
+			metaParts = append(metaParts, lang)
+		}
+		metaNote := strings.Join(metaParts, "，")
+		if metaNote != "" {
+			metaNote = "（" + metaNote + "）"
+		}
+		reason := fmt.Sprintf("来自 GitHub 真实开源教程仓库%s：%s", metaNote, abstractLeadSentence(desc, 90))
+		if desc == "" {
+			reason = fmt.Sprintf("来自 GitHub 真实开源教程仓库%s，包含可复现实现与实操示例。", metaNote)
+		}
+
+		out = append(out, RecommendationFixture{
+			Key:           "gh:" + name,
+			DomainGroup:   "skill",
+			DomainLabel:   domainLabel,
+			Domains:       append([]string{"通用"}, q.Phrases...),
+			Tags:          tags,
+			RecType:       "skill",
+			Title:         name,
+			SourceVenue:   venue,
+			PubDate:       pubDate,
+			SourceURL:     htmlURL,
+			Summary:       summary,
+			SolvesGaps:    desc,
+			DefaultReason: reason,
+			DefaultTask:   "技术学习",
+		})
+	}
+	return out, nil
+}
+
+func recFormatStarCount(stars int) string {
+	if stars <= 0 {
+		return ""
+	}
+	if stars >= 1000 {
+		tenths := (stars + 50) / 100
+		return fmt.Sprintf("%d.%dk", tenths/10, tenths%10)
+	}
+	return strconv.Itoa(stars)
 }

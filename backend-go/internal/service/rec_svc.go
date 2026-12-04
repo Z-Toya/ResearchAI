@@ -306,6 +306,20 @@ func recBuildStableID(projectID, key string) string {
 			return "rec-s2-" + pHash + "-" + raw
 		}
 	}
+	if strings.HasPrefix(key, "openalex:") {
+		raw := strings.TrimSpace(strings.TrimPrefix(key, "openalex:"))
+		if raw != "" && len(raw) <= 64 {
+			return "rec-oa-" + pHash + "-" + raw
+		}
+	}
+	if strings.HasPrefix(key, "gh:") {
+		raw := strings.TrimSpace(strings.TrimPrefix(key, "gh:"))
+		// '~' is forbidden in GitHub owner/repo names and safe in URL path segments.
+		safe := strings.ReplaceAll(raw, "/", "~")
+		if safe != "" && len(safe) <= 96 {
+			return "rec-gh-" + pHash + "-" + safe
+		}
+	}
 	return deterministicID("rec", projectID+":"+key)
 }
 
@@ -321,6 +335,19 @@ func recDecodeSourceURLFromID(recID string) string {
 		rest := strings.TrimPrefix(recID, "rec-s2-")
 		if dash := strings.Index(rest, "-"); dash >= 0 && dash+1 < len(rest) {
 			return "https://www.semanticscholar.org/paper/" + rest[dash+1:]
+		}
+	}
+	if strings.HasPrefix(recID, "rec-oa-") {
+		rest := strings.TrimPrefix(recID, "rec-oa-")
+		if dash := strings.Index(rest, "-"); dash >= 0 && dash+1 < len(rest) {
+			return "https://openalex.org/" + rest[dash+1:]
+		}
+	}
+	if strings.HasPrefix(recID, "rec-gh-") {
+		rest := strings.TrimPrefix(recID, "rec-gh-")
+		if dash := strings.Index(rest, "-"); dash >= 0 && dash+1 < len(rest) {
+			repoPath := strings.ReplaceAll(rest[dash+1:], "~", "/")
+			return "https://github.com/" + repoPath
 		}
 	}
 	return ""
