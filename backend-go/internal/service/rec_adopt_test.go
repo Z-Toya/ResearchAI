@@ -89,6 +89,11 @@ func TestRecommendationService_AdoptConcurrentDownstreamFailureNeverReportsCompl
 		t.Fatalf("request 2 must never report adopted=true while request 1 is still processing")
 	}
 
+	// Concurrent Delete on the same in-flight item must also receive ErrAdoptInProgress.
+	if errDel := svc.Delete(context.Background(), "proj-a", "r1"); !errors.Is(errDel, ErrAdoptInProgress) {
+		t.Fatalf("expected concurrent Delete while Adopt is in progress to fail with ErrAdoptInProgress, got %v", errDel)
+	}
+
 	// Release request 1 with simulated downstream failure.
 	close(stub.release)
 	res1 := <-req1Ch

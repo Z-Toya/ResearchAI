@@ -130,3 +130,21 @@ func (a *API) adoptRecommendation(c *gin.Context) {
 	}
 	response.OK(c, item)
 }
+
+func (a *API) deleteRecommendation(c *gin.Context) {
+	rid := c.Param("rid")
+	err := a.recommendationService().Delete(c.Request.Context(), c.Param("id"), rid)
+	if errors.Is(err, service.ErrNotFound) {
+		missing(c)
+		return
+	}
+	if errors.Is(err, service.ErrAdoptInProgress) {
+		response.Fail(c, 409, 40901, "推荐条目正在采纳处理中，请稍后再删除")
+		return
+	}
+	if err != nil {
+		dbError(c)
+		return
+	}
+	response.OK(c, gin.H{"id": rid, "deleted": true})
+}

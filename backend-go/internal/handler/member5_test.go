@@ -439,6 +439,45 @@ func TestMember5_Recommendations_And_IdempotentAdopt(t *testing.T) {
 	if len(discRecs.Data) < 6 {
 		t.Fatalf("expected discover=1 to enrich seeded project with verified real-source entries, got %d", len(discRecs.Data))
 	}
+
+	// 7. DELETE /recommendations/:rid removes unwanted recommendation without affecting already-adopted papers,
+	// rejects cross-project & already-deleted IDs with 404, and prevents immediate re-insertion on discover=1.
+	if crossDel := call("DELETE", "/projects/proj-a/recommendations/rm1", "", stu, "proj-a"); crossDel.Code != 404 {
+		t.Fatalf("expected 404 for cross-project delete, got %d", crossDel.Code)
+	}
+	var targetRec service.RecommendationView
+	for _, r := range discRecs.Data {
+		if r.ID == "r1" {
+			targetRec = r
+			break
+		}
+	}
+	del1 := call("DELETE", "/projects/proj-a/recommendations/r1", "", stu, "proj-a")
+	if del1.Code != 200 || !strings.Contains(del1.Body.String(), `"deleted":true`) {
+		t.Fatalf("delete r1 failed: %d %s", del1.Code, del1.Body.String())
+	}
+	if del2 := call("DELETE", "/projects/proj-a/recommendations/r1", "", stu, "proj-a"); del2.Code != 404 {
+		t.Fatalf("expected 404 on second delete of r1, got %d", del2.Code)
+	}
+	// Already-adopted placeholder paper from r1 must remain intact in papers table.
+	var papersStillThere int64
+	api.DB.Table("papers").Where("project_id='proj-a' AND title=?", targetRec.Title).Count(&papersStillThere)
+	if papersStillThere != 1 {
+		t.Fatalf("deleting adopted recommendation card must NOT delete adopted paper placeholder, got count=%d", papersStillThere)
+	}
+	afterDelRR := call("GET", "/projects/proj-a/recommendations?discover=1", "", stu, "proj-a")
+	if afterDelRR.Code != 200 {
+		t.Fatalf("discover after delete failed: %d %s", afterDelRR.Code, afterDelRR.Body.String())
+	}
+	var afterDel struct {
+		Data []service.RecommendationView `json:"data"`
+	}
+	_ = json.Unmarshal(afterDelRR.Body.Bytes(), &afterDel)
+	for _, r := range afterDel.Data {
+		if r.ID == "r1" || r.Title == targetRec.Title {
+			t.Fatalf("deleted recommendation %q should not be immediately re-recommended on discover=1", targetRec.Title)
+		}
+	}
 }
 
 type blockingHTTPPaperCreator struct {

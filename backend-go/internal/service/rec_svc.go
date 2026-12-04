@@ -208,9 +208,63 @@ type recStoredMeta struct {
 }
 
 var (
-	recMetaMu    sync.RWMutex
-	recMetaCache = make(map[string]recStoredMeta)
+	recMetaMu        sync.RWMutex
+	recMetaCache     = make(map[string]recStoredMeta)
+	recDismissedMu   sync.RWMutex
+	recDismissedPool = make(map[string]map[string]bool)
 )
+
+func recDismissKey(db *gorm.DB, projectID string) string {
+	return fmt.Sprintf("%p:%s", db, projectID)
+}
+
+func recMarkDismissed(db *gorm.DB, projectID, title string) {
+	k := recDismissKey(db, projectID)
+	tk := normalizeTitleKey(title)
+	recDismissedMu.Lock()
+	defer recDismissedMu.Unlock()
+	if len(recDismissedPool) >= 256 {
+		for old := range recDismissedPool {
+			delete(recDismissedPool, old)
+			break
+		}
+	}
+	set, ok := recDismissedPool[k]
+	if !ok {
+		set = make(map[string]bool)
+		recDismissedPool[k] = set
+	}
+	if tk != "" {
+		set[tk] = true
+	} else {
+		set["__dismissed__"] = true
+	}
+}
+
+func recHasDismissed(db *gorm.DB, projectID string) bool {
+	k := recDismissKey(db, projectID)
+	recDismissedMu.RLock()
+	set, ok := recDismissedPool[k]
+	recDismissedMu.RUnlock()
+	return ok && len(set) > 0
+}
+
+func recCopyDismissedTitles(db *gorm.DB, projectID string) map[string]bool {
+	k := recDismissKey(db, projectID)
+	recDismissedMu.RLock()
+	defer recDismissedMu.RUnlock()
+	src := recDismissedPool[k]
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(src))
+	for tk, v := range src {
+		if tk != "__dismissed__" && v {
+			out[tk] = true
+		}
+	}
+	return out
+}
 
 func recPutMeta(recID string, meta recStoredMeta) {
 	if recID == "" {
@@ -380,14 +434,17 @@ func (s RecommendationService) ListWithOptions(ctx context.Context, projectID st
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 || discover {
-		existingTitles := make(map[string]bool, len(rows))
+	if (len(rows) == 0 && !recHasDismissed(s.DB, projectID)) || discover {
+		skipTitles := make(map[string]bool, len(rows))
 		for _, r := range rows {
 			if tk := normalizeTitleKey(r.Title); tk != "" {
-				existingTitles[tk] = true
+				skipTitles[tk] = true
 			}
 		}
-		populated, err := s.populateFromFixtures(ctx, projectID, existingTitles)
+		for tk := range recCopyDismissedTitles(s.DB, projectID) {
+			skipTitles[tk] = true
+		}
+		populated, err := s.populateFromFixtures(ctx, projectID, skipTitles)
 		if err != nil {
 			return nil, err
 		}
@@ -402,6 +459,41 @@ func (s RecommendationService) ListWithOptions(ctx context.Context, projectID st
 		}
 	}
 	return s.enrichViews(ctx, projectID, rows), nil
+}
+
+// Delete removes an unwanted recommendation card from the project without touching already-adopted
+// papers or schedule tasks. Guards against concurrent in-flight adoption via AdoptGate.
+func (s RecommendationService) Delete(ctx context.Context, projectID, recID string) error {
+	var rec model.Recommendation
+	if err := s.DB.WithContext(ctx).
+		Table("recommendations").
+		Where("project_id=? AND id=?", projectID, recID).
+		Take(&rec).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	gateKey := fmt.Sprintf("%p:%s:%s", s.DB, projectID, recID)
+	gate := s.gate()
+	if !gate.TryAcquire(gateKey) {
+		return ErrAdoptInProgress
+	}
+	defer gate.Release(gateKey)
+
+	res := s.DB.WithContext(ctx).
+		Table("recommendations").
+		Where("project_id=? AND id=?", projectID, recID).
+		Delete(&model.Recommendation{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	recMarkDismissed(s.DB, projectID, rec.Title)
+	return nil
 }
 
 // Adopt idempotently marks a recommendation as adopted and triggers its downstream action at most once.
