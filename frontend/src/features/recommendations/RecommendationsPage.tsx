@@ -1,23 +1,69 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  BookOpen,
+  Compass,
+  ExternalLink,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
-import { StatusTag } from '@/components/common/StatusTag';
+import { StatusTag, type TagTone } from '@/components/common/StatusTag';
 import { useProjectId } from '@/hooks/useProjectId';
 import { adoptRecommendation, listRecommendations } from '@/services/api/recommendations';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
+import type { RecommendationItem } from '@/types/domain';
 
-const REC_META = {
-  frontier: { label: '前沿方法', tone: 'blue' as const },
-  similar: { label: '相近研究', tone: 'teal' as const },
-  skill: { label: '实验技能', tone: 'amber' as const },
-};
+type ChannelFilter = 'all' | 'frontier' | 'cross_domain' | 'similar' | 'tutorial';
+
+function isSafeExternalUrl(raw?: string): raw is string {
+  if (!raw) return false;
+  return raw.startsWith('https://') || raw.startsWith('http://');
+}
+
+function resolveCardMeta(item: RecommendationItem): {
+  label: string;
+  tone: TagTone;
+  linkLabel: string;
+} {
+  if (item.rec_type === 'skill' || item.content_kind === 'tutorial') {
+    return { label: '技术教学分享', tone: 'amber', linkLabel: '访问教程' };
+  }
+  if (item.is_cross_domain || item.content_kind === 'cross_domain_paper') {
+    return { label: '跨领域同技术借鉴', tone: 'green', linkLabel: '阅读原文' };
+  }
+  if (item.rec_type === 'frontier') {
+    return { label: '前沿论文', tone: 'blue', linkLabel: '阅读原文' };
+  }
+  return { label: '相似研究', tone: 'teal', linkLabel: '阅读原文' };
+}
+
+function matchesChannel(item: RecommendationItem, channel: ChannelFilter): boolean {
+  if (channel === 'all') return true;
+  if (channel === 'tutorial') return item.rec_type === 'skill' || item.content_kind === 'tutorial';
+  if (channel === 'cross_domain') {
+    return Boolean(item.is_cross_domain || item.content_kind === 'cross_domain_paper');
+  }
+  if (channel === 'frontier') return item.rec_type === 'frontier' && !item.is_cross_domain;
+  return item.rec_type === 'similar' && !item.is_cross_domain;
+}
 
 export function RecommendationsPage() {
   const projectId = useProjectId();
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
+
+  const [channel, setChannel] = useState<ChannelFilter>('all');
+  const [searchText, setSearchText] = useState('');
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [expandedSummaries, setExpandedSummaries] = useState<Record<string, boolean>>({});
+  const [adoptingId, setAdoptingId] = useState<string | null>(null);
 
   const {
     data: recs = [],
@@ -29,9 +75,23 @@ export function RecommendationsPage() {
     queryFn: () => listRecommendations(projectId),
   });
 
+  const discoverMut = useMutation({
+    mutationFn: () => listRecommendations(projectId, { discover: true }),
+    onSuccess: (items) => {
+      queryClient.setQueryData(qk.recommendations(projectId), items);
+      pushToast(`已发现并同步 ${items.length} 条真实出处推荐资源`, 'success');
+    },
+    onError: (err) => {
+      const action = classifyApiError(err);
+      pushToast(action.kind === 'error_state' ? action.message : '拉取更多真实推荐失败', 'error');
+    },
+  });
+
   const adoptMut = useMutation({
-    mutationFn: ({ id, target }: { id: string; target: 'literature' | 'compare' | 'schedule' }) =>
-      adoptRecommendation(projectId, id, target),
+    mutationFn: ({ id, target }: { id: string; target: 'literature' | 'compare' | 'schedule' }) => {
+      setAdoptingId(id);
+      return adoptRecommendation(projectId, id, target);
+    },
     onSuccess: (updated) => {
       void queryClient.invalidateQueries({ queryKey: qk.recommendations(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.papers(projectId) });
@@ -39,10 +99,67 @@ export function RecommendationsPage() {
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
       pushToast(`已采纳「${updated.title}」并加入当前课题`, 'success');
     },
+    onError: (err) => {
+      const action = classifyApiError(err);
+      pushToast(
+        action.kind === 'error_state' ? action.message : '该条目正在处理或采纳失败，请稍后重试',
+        'error',
+      );
+    },
+    onSettled: () => {
+      setAdoptingId(null);
+    },
   });
 
+  const channelCounts = useMemo(() => {
+    const counts: Record<ChannelFilter, number> = {
+      all: recs.length,
+      frontier: 0,
+      cross_domain: 0,
+      similar: 0,
+      tutorial: 0,
+    };
+    for (const item of recs) {
+      if (matchesChannel(item, 'frontier')) counts.frontier++;
+      if (matchesChannel(item, 'cross_domain')) counts.cross_domain++;
+      if (matchesChannel(item, 'similar')) counts.similar++;
+      if (matchesChannel(item, 'tutorial')) counts.tutorial++;
+    }
+    return counts;
+  }, [recs]);
+
+  const filteredRecs = useMemo(() => {
+    const kw = searchText.trim().toLowerCase();
+    return recs.filter((item) => {
+      if (!matchesChannel(item, channel)) return false;
+      if (selectedTag) {
+        const tagHit = (item.tags ?? []).some(
+          (t) => t.toLowerCase() === selectedTag.toLowerCase(),
+        );
+        if (!tagHit) return false;
+      }
+      if (!kw) return true;
+      const haystack = [
+        item.title,
+        item.source_venue,
+        item.domain_label ?? '',
+        item.summary ?? '',
+        item.reason,
+        ...(item.tags ?? []),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(kw);
+    });
+  }, [recs, channel, selectedTag, searchText]);
+
+  const hasUnlinkedSeedItems = useMemo(
+    () => recs.some((r) => !isSafeExternalUrl(r.source_url)),
+    [recs],
+  );
+
   if (isLoading) {
-    return <div className="py-8 text-[13px] text-[var(--muted)]">正在加载相关推荐…</div>;
+    return <div className="py-8 text-[13px] text-[var(--muted)]">正在加载学术分享与推荐流…</div>;
   }
 
   if (error) {
@@ -56,55 +173,250 @@ export function RecommendationsPage() {
     );
   }
 
+  const tabs: Array<{ key: ChannelFilter; label: string; icon: typeof BookOpen }> = [
+    { key: 'all', label: '全部资源', icon: Sparkles },
+    { key: 'frontier', label: '前沿论文', icon: BookOpen },
+    { key: 'cross_domain', label: '跨领域同技术借鉴', icon: Compass },
+    { key: 'similar', label: '相似研究', icon: BookOpen },
+    { key: 'tutorial', label: '技术教学分享', icon: Wrench },
+  ];
+
   return (
     <div>
-      <div className="mb-[18px]">
-        <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">相关推荐</h1>
-        <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
-          根据当前课题方向、已读文献与正在开展的实验任务推送参考资料与工具（所有推荐均保留真实出处与日期）
-        </p>
+      {/* 顶部标题与发现栏 */}
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">
+            学术分享与相关推荐
+          </h1>
+          <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
+            围绕当前课题汇聚前沿论文、跨领域同技术借鉴文献与科研绘图/调优官方教程，支持直达原文与一键采纳
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={discoverMut.isPending}
+          onClick={() => discoverMut.mutate()}
+          className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-2 text-[12.5px] font-medium text-white hover:bg-[#163a69] disabled:opacity-60"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          {discoverMut.isPending ? '正在检索真实文献与教程…' : '发现更多真实资源'}
+        </button>
       </div>
 
-      {recs.length === 0 ? (
-        <EmptyState title="暂无推荐条目" description="当前课题尚无匹配的推荐资源。" />
-      ) : (
-        <div className="grid grid-cols-3 gap-3.5">
-          {recs.map((r) => {
-            const meta = REC_META[r.rec_type];
+      {/* 真实出处保障提示条 */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#d6e4f0] bg-[#f4f8fc] px-3.5 py-2 text-[12px] text-[var(--ink-secondary)]">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--primary-navy)]" />
+          <span>
+            <strong className="font-semibold text-[var(--navy-dark)]">真实出处保障：</strong>
+            所有论文标题、出处、日期与原文/教程链接均严格源自 arXiv / Semantic Scholar / 官方文档，绝不编造。
+          </span>
+        </div>
+        {hasUnlinkedSeedItems && (
+          <button
+            type="button"
+            disabled={discoverMut.isPending}
+            onClick={() => discoverMut.mutate()}
+            className="text-[12px] font-medium text-[var(--primary-navy)] underline-offset-2 hover:underline"
+          >
+            点击加载带原文直达链接的真实分享卡片 →
+          </button>
+        )}
+      </div>
+
+      {/* 分享站频道导航 + 站内搜索 */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-[var(--line)] bg-white px-3.5 py-2.5 shadow-[var(--shadow-sm)]">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="推荐频道筛选">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = channel === tab.key;
             return (
-              <div
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setChannel(tab.key)}
+                className={`inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
+                  active
+                    ? 'bg-[var(--primary-navy)] text-white'
+                    : 'bg-[#f4f6f9] text-[var(--ink-secondary)] hover:bg-[#e8edf4] hover:text-[var(--navy-dark)]'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{tab.label}</span>
+                <span
+                  className={`rounded px-1.5 py-0.2 text-[10.5px] ${
+                    active ? 'bg-white/20 text-white' : 'bg-white text-[var(--muted)]'
+                  }`}
+                >
+                  {channelCounts[tab.key]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {selectedTag && (
+            <button
+              type="button"
+              onClick={() => setSelectedTag(null)}
+              className="inline-flex items-center gap-1 rounded-full bg-[var(--primary-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--primary-navy)]"
+            >
+              <span>#{selectedTag}</span>
+              <X className="h-3 w-3" />
+            </button>
+          )}
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
+            <input
+              type="search"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="搜索标题、标签、出处或方法…"
+              className="w-[220px] rounded-[7px] border border-[var(--line-strong)] bg-[#fafbfd] py-1.5 pl-8 pr-2.5 text-[12px] outline-none focus:border-[var(--primary-navy)] focus:bg-white"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* 分享流卡片列表 */}
+      {filteredRecs.length === 0 ? (
+        <EmptyState
+          title="当前筛选条件下暂无推荐条目"
+          description="可切换上方频道、清空搜索词，或点击右上角「发现更多真实资源」拉取最新真实论文与技术教程。"
+        />
+      ) : (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {filteredRecs.map((r) => {
+            const meta = resolveCardMeta(r);
+            const hasLink = isSafeExternalUrl(r.source_url);
+            const summaryText = r.summary?.trim() ?? '';
+            const isLongSummary = summaryText.length > 120;
+            const isExpanded = Boolean(expandedSummaries[r.id]);
+            const displaySummary =
+              isLongSummary && !isExpanded ? `${summaryText.slice(0, 120)}…` : summaryText;
+            const isThisAdopting = adoptingId === r.id && adoptMut.isPending;
+
+            return (
+              <article
                 key={r.id}
-                className="flex flex-col justify-between rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]"
+                className="flex flex-col justify-between rounded-[12px] border border-[var(--line)] bg-white px-5 py-4 shadow-[var(--shadow-sm)] transition-shadow hover:shadow-md"
               >
                 <div>
-                  <div className="mb-2.5 flex items-center justify-between gap-2">
-                    <StatusTag tone={meta.tone}>{meta.label}</StatusTag>
-                    <span className="text-[11.5px] text-[var(--muted)]">
-                      {r.source_venue} · {r.pub_date}
+                  {/* 卡片头部：频道徽章 + 领域标签 + 真实出处与日期 */}
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusTag tone={meta.tone}>{meta.label}</StatusTag>
+                      {r.domain_label && <StatusTag tone="neutral">{r.domain_label}</StatusTag>}
+                    </div>
+                    <span className="text-[11.5px] font-medium text-[var(--muted)]">
+                      {r.source_venue}
+                      {r.pub_date ? ` · ${r.pub_date}` : ''}
                     </span>
                   </div>
-                  <h3 className="text-[14.5px] font-bold leading-[1.5] text-[var(--navy-dark)]">
-                    {r.title}
+
+                  {/* 标题（有真实链接时可直接点击直达） */}
+                  <h3 className="text-[15px] font-bold leading-[1.45] text-[var(--navy-dark)]">
+                    {hasLink ? (
+                      <a
+                        href={r.source_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-baseline gap-1.5 hover:text-[var(--primary-navy)] hover:underline"
+                      >
+                        <span>{r.title}</span>
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0 translate-y-[1px] text-[var(--primary-navy)]" />
+                      </a>
+                    ) : (
+                      r.title
+                    )}
                   </h3>
-                  <p className="mt-2.5 text-[12px] text-[var(--ink-secondary)]">{r.reason}</p>
+
+                  {/* 摘要 / 教程总结卡片区 */}
+                  {summaryText && (
+                    <div className="mt-2.5 rounded-[8px] border border-[#e6ecf2] bg-[#f8fafc] px-3 py-2.5 text-[12px] leading-[1.6] text-[var(--ink-secondary)]">
+                      <p>{displaySummary}</p>
+                      {isLongSummary && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedSummaries((prev) => ({
+                              ...prev,
+                              [r.id]: !prev[r.id],
+                            }))
+                          }
+                          className="mt-1 text-[11.5px] font-medium text-[var(--primary-navy)] hover:underline"
+                        >
+                          {isExpanded ? '收起摘要' : '展开完整摘要'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 推荐理由（课题关联 / 跨领域迁移价值） */}
+                  <p className="mt-2.5 text-[12px] leading-[1.55] text-[var(--ink-secondary)]">
+                    <span className="font-semibold text-[var(--navy-dark)]">推荐理由：</span>
+                    {r.reason}
+                  </p>
+
+                  {/* 主题标签云（点击可筛选） */}
+                  {r.tags && r.tags.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {r.tags.slice(0, 6).map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() =>
+                            setSelectedTag((curr) => (curr === tag ? null : tag))
+                          }
+                          className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                            selectedTag === tag
+                              ? 'border-[var(--primary-navy)] bg-[var(--primary-soft)] font-medium text-[var(--primary-navy)]'
+                              : 'border-[var(--line)] bg-[#fafbfd] text-[var(--muted)] hover:border-[#cbd5e1] hover:text-[var(--navy-dark)]'
+                          }`}
+                        >
+                          #{tag}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
-                <div className="mt-4 flex items-center justify-between border-t border-[var(--line)] pt-2.5">
-                  <span className="text-[11.5px] text-[var(--muted)]">需手动确认采纳</span>
+                {/* 底部操作栏：真实原文/教程外链 + 一键采纳 */}
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-3">
+                  {hasLink ? (
+                    <a
+                      href={r.source_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-[#cbd9ea] bg-[#f4f8fc] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#e7f0fa]"
+                    >
+                      <span>{meta.linkLabel}</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : (
+                    <span className="text-[11.5px] text-[var(--muted)]">
+                      内置演示条目 · 需手动确认采纳
+                    </span>
+                  )}
+
                   <button
                     type="button"
-                    disabled={r.adopted || adoptMut.isPending}
+                    disabled={r.adopted || isThisAdopting}
                     onClick={() => adoptMut.mutate({ id: r.id, target: r.adopt_target })}
                     className={`rounded-[6px] border px-3 py-1 text-[12px] font-medium ${
                       r.adopted
                         ? 'border-[var(--line-strong)] bg-white text-[var(--ink)]'
-                        : 'border-[var(--primary-navy)] bg-[var(--primary-navy)] text-white hover:bg-[#163a69]'
+                        : 'border-[var(--primary-navy)] bg-[var(--primary-navy)] text-white hover:bg-[#163a69] disabled:opacity-60'
                     }`}
                   >
-                    {r.adopted ? '已加入课题' : r.action_label}
+                    {r.adopted ? '已加入课题' : isThisAdopting ? '正在加入…' : r.action_label}
                   </button>
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>
