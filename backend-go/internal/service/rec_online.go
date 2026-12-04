@@ -609,11 +609,11 @@ func (f *OnlineAcademicFetcher) queryArXivExpr(ctx context.Context, searchExpr s
 		}
 		venue := "arXiv"
 		if jref := cleanSpaces(entry.JournalRef); jref != "" {
-			venue = truncateRunes(jref, 48)
+			venue = clipOnlineRunes(jref, 48)
 		} else if cat != "" {
 			venue = "arXiv (" + cat + ")"
 		}
-		summary := truncateRunes(cleanSpaces(entry.Summary), 360)
+		summary := clipOnlineRunes(cleanSpaces(entry.Summary), 360)
 		recType := classifyOnlineRecType(pubDate, true, now)
 
 		matched := matchedPaperPhrases(title, summary, q.Phrases)
@@ -758,13 +758,13 @@ func (f *OnlineAcademicFetcher) fetchSemanticScholar(ctx context.Context, q Acad
 				venue = "Semantic Scholar"
 			}
 		} else {
-			venue = truncateRunes(venue, 48)
+			venue = clipOnlineRunes(venue, 48)
 			if strings.Contains(strings.ToLower(venue), "arxiv") {
 				isPreprint = true
 			}
 		}
 
-		summary := truncateRunes(cleanSpaces(p.Abstract), 360)
+		summary := clipOnlineRunes(cleanSpaces(p.Abstract), 360)
 		recType := classifyOnlineRecType(pubDate, isPreprint, now)
 
 		matched := matchedPaperPhrases(title, summary, q.Phrases)
@@ -943,7 +943,7 @@ func MergeCandidateFixtures(local, online []RecommendationFixture) []Recommendat
 	return out
 }
 
-func truncateRunes(s string, max int) string {
+func clipOnlineRunes(s string, max int) string {
 	runes := []rune(s)
 	if len(runes) <= max {
 		return s
@@ -962,7 +962,7 @@ func abstractLeadSentence(s string, maxRunes int) string {
 			break
 		}
 	}
-	return truncateRunes(s, maxRunes)
+	return clipOnlineRunes(s, maxRunes)
 }
 
 func matchedPaperPhrases(title, summary string, phrases []string) []string {

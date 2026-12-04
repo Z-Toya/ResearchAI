@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"path/filepath"
 	"researchai/internal/config"
@@ -10,6 +11,7 @@ import (
 	"researchai/internal/router"
 	"researchai/internal/service"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -412,5 +414,151 @@ func TestMember5_Recommendations_And_IdempotentAdopt(t *testing.T) {
 	}
 	if nlpTitles == 0 || len(recTypes) < 2 {
 		t.Fatalf("expected curated NLP/RAG titles with MMR type diversity, got %+v", newRecs.Data)
+	}
+}
+
+type blockingHTTPPaperCreator struct {
+	entered chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (b *blockingHTTPPaperCreator) CreatePlaceholder(_ context.Context, _ string, _ model.Recommendation) (string, error) {
+	if b.calls.Add(1) == 1 {
+		close(b.entered)
+		<-b.release
+	}
+	return "", errors.New("downstream paper store unavailable")
+}
+
+func TestMember5_AdoptConcurrentReturns409AndNeverPrematureCompleted(t *testing.T) {
+	api, call, token := setupMember5API(t, "mock")
+	stu := token("student_lin")
+
+	stub := &blockingHTTPPaperCreator{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	api.Papers = stub
+
+	req1Done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req1Done <- call("POST", "/projects/proj-a/recommendations/r1/adopt", `{"target":"literature"}`, stu, "proj-a")
+	}()
+
+	<-stub.entered
+
+	// Concurrent second request must see processing conflict (409/40901) rather than premature adopted=true.
+	req2 := call("POST", "/projects/proj-a/recommendations/r1/adopt", `{"target":"literature"}`, stu, "proj-a")
+	if req2.Code != 409 || !strings.Contains(req2.Body.String(), `"code":40901`) {
+		t.Fatalf("expected 409/40901 while adoption is in flight, got %d %s", req2.Code, req2.Body.String())
+	}
+
+	close(stub.release)
+	req1 := <-req1Done
+	if req1.Code == 200 || strings.Contains(req1.Body.String(), `"adopted":true`) {
+		t.Fatalf("failed downstream adoption must not return completed: %d %s", req1.Code, req1.Body.String())
+	}
+
+	var adopted bool
+	if err := api.DB.Table("recommendations").Select("adopted").Where("project_id='proj-a' AND id='r1'").Scan(&adopted).Error; err != nil {
+		t.Fatal(err)
+	}
+	if adopted {
+		t.Fatalf("expected recommendations.adopted to stay false after failed downstream")
+	}
+}
+
+type recordingPromptModel struct {
+	lastPrompt string
+	reply      string
+}
+
+func (m *recordingPromptModel) Stream(_ context.Context, _, _, prompt string, emit func(string) error) (*service.Usage, error) {
+	m.lastPrompt = prompt
+	if err := emit(m.reply); err != nil {
+		return nil, err
+	}
+	return &service.Usage{In: 60, Out: 20}, nil
+}
+
+func TestMember5_EvidenceSamePagePreservesFirstValidHit(t *testing.T) {
+	api, call, token := setupMember5API(t, "mock")
+	stu := token("student_lin")
+
+	const (
+		paperID   = "p-samepage"
+		highHit   = "核心结论：列表蒸馏重排将平均延迟降至 62ms。"
+		lowHit    = "次要背景：传统两阶段检索流程简要回顾。"
+		pageText  = highHit + "\n" + lowHit
+		invalidEx = "该页并不存在的错误摘录片段"
+	)
+
+	if err := api.DB.Table("papers").Create(map[string]any{
+		"id":            paperID,
+		"project_id":    "proj-a",
+		"code":          "论文S",
+		"title":         "Same-Page Multi-Hit Retrieval Test Paper",
+		"authors":       "Test",
+		"year":          "2026",
+		"venue":         "arXiv",
+		"category":      "检索重排",
+		"dataset_info":  "N/A",
+		"compute_info":  "N/A",
+		"focus":         "延迟优化",
+		"limitation":    "无",
+		"parse_status":  "ready",
+		"index_version": 1,
+		"is_sample":     false,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := api.DB.Table("paper_pages").Create(map[string]any{
+		"project_id": "proj-a",
+		"paper_id":   paperID,
+		"page_no":    3,
+		"content":    pageText,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	recModel := &recordingPromptModel{
+		reply: "依据 [[paper:" + paperID + ":3|论文S p.3]]，延迟降至 62ms。",
+	}
+	api.Model = recModel
+
+	// Case 1: Both hits on page 3 are valid; higher-ranked first hit must NOT be overwritten by lower-ranked second hit.
+	api.Retrieval = stubRetrieval{hits: []service.Hit{
+		{PaperID: paperID, PaperCode: "论文S", PageNo: 3, Version: 1, Excerpt: highHit},
+		{PaperID: paperID, PaperCode: "论文S", PageNo: 3, Version: 1, Excerpt: lowHit},
+	}}
+	rr1 := call("POST", "/projects/proj-a/qa/stream",
+		`{"query":"延迟表现如何","scope":{"paper_ids":["`+paperID+`"]},"client_request_id":"samepage-1"}`, stu, "proj-a")
+	if rr1.Code != 200 {
+		t.Fatalf("qa stream failed: %d %s", rr1.Code, rr1.Body.String())
+	}
+	if !strings.Contains(recModel.lastPrompt, highHit) {
+		t.Fatalf("expected model prompt to include top-ranked excerpt %q, got %q", highHit, recModel.lastPrompt)
+	}
+	if strings.Contains(recModel.lastPrompt, lowHit) {
+		t.Fatalf("lower-ranked same-page excerpt %q must not overwrite top-ranked excerpt in prompt: %q", lowHit, recModel.lastPrompt)
+	}
+	if !strings.Contains(rr1.Body.String(), highHit) {
+		t.Fatalf("expected citation excerpt to preserve top-ranked hit, got %s", rr1.Body.String())
+	}
+
+	// Case 2: First hit fails page verification; second valid hit on the same page should still be preserved.
+	recModel.lastPrompt = ""
+	api.Retrieval = stubRetrieval{hits: []service.Hit{
+		{PaperID: paperID, PaperCode: "论文S", PageNo: 3, Version: 1, Excerpt: invalidEx},
+		{PaperID: paperID, PaperCode: "论文S", PageNo: 3, Version: 1, Excerpt: lowHit},
+	}}
+	rr2 := call("POST", "/projects/proj-a/qa/stream",
+		`{"query":"传统检索背景是什么","scope":{"paper_ids":["`+paperID+`"]},"client_request_id":"samepage-2"}`, stu, "proj-a")
+	if rr2.Code != 200 {
+		t.Fatalf("qa stream fallback failed: %d %s", rr2.Code, rr2.Body.String())
+	}
+	if !strings.Contains(recModel.lastPrompt, lowHit) {
+		t.Fatalf("expected valid second hit %q to be preserved when first hit is invalid, got %q", lowHit, recModel.lastPrompt)
 	}
 }

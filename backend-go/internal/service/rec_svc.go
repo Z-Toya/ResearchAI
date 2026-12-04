@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"researchai/internal/model"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -104,6 +105,42 @@ func (c DefaultPaperPlaceholderCreator) CreatePlaceholder(ctx context.Context, p
 	return paperID, nil
 }
 
+// ErrAdoptInProgress is returned when a concurrent Adopt call arrives for a recommendation
+// whose downstream literature/schedule creation is still running.
+var ErrAdoptInProgress = errors.New("recommendation adoption is already in progress")
+
+// AdoptGate tracks in-flight recommendation adoptions so processing and completed states
+// stay strictly separated without writing adopted=TRUE before downstream calls succeed.
+type AdoptGate struct {
+	mu       sync.Mutex
+	inFlight map[string]bool
+}
+
+// NewAdoptGate creates an isolated in-flight tracker for RecommendationService.
+func NewAdoptGate() *AdoptGate {
+	return &AdoptGate{inFlight: make(map[string]bool)}
+}
+
+// TryAcquire claims exclusive processing rights for key; returns false if already processing.
+func (g *AdoptGate) TryAcquire(key string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.inFlight[key] {
+		return false
+	}
+	g.inFlight[key] = true
+	return true
+}
+
+// Release clears the processing state for key.
+func (g *AdoptGate) Release(key string) {
+	g.mu.Lock()
+	delete(g.inFlight, key)
+	g.mu.Unlock()
+}
+
+var defaultAdoptGate = NewAdoptGate()
+
 // ReasonRanker optionally uses an LLM (light tier) to rank and tailor recommendation reasons
 // without ever altering Title, SourceVenue, or PubDate.
 type ReasonRanker func(ctx context.Context, projectID, projectSummary string, fixtures []RecommendationFixture) map[string]string
@@ -115,6 +152,14 @@ type RecommendationService struct {
 	FixtureDir    string
 	RankReasons   ReasonRanker
 	OnlineFetcher AcademicFetcher
+	AdoptGate     *AdoptGate
+}
+
+func (s RecommendationService) gate() *AdoptGate {
+	if s.AdoptGate != nil {
+		return s.AdoptGate
+	}
+	return defaultAdoptGate
 }
 
 // AdoptTargetAndLabel maps rec_type to frontend adopt_target and action_label without altering SQL schema.
@@ -178,6 +223,11 @@ func (s RecommendationService) List(ctx context.Context, projectID string) ([]Re
 }
 
 // Adopt idempotently marks a recommendation as adopted and triggers its downstream action at most once.
+// Processing (in-flight) and completed (adopted=TRUE) states are strictly separated:
+//   - DB adopted remains FALSE until downstream creation succeeds, so no concurrent caller can ever
+//     observe adopted=TRUE prematurely and then have the state rolled back on downstream failure.
+//   - Concurrent callers arriving while downstream is still running receive ErrAdoptInProgress (HTTP 409).
+//   - Callers arriving after completion receive the idempotent adopted=TRUE record without re-running downstream.
 func (s RecommendationService) Adopt(ctx context.Context, projectID, recID, target string) (RecommendationView, error) {
 	if target != "" && target != "literature" && target != "compare" && target != "schedule" {
 		return RecommendationView{}, ErrInvalidInput
@@ -192,44 +242,62 @@ func (s RecommendationService) Adopt(ctx context.Context, projectID, recID, targ
 		}
 		return RecommendationView{}, err
 	}
+	if rec.Adopted {
+		return toRecommendationView(rec), nil
+	}
 	if target == "" {
 		target, _ = AdoptTargetAndLabel(rec.RecType)
 	}
 
-	now := model.Now()
-	// Atomic conditional update claims adoption without holding an outer SQLite transaction across cross-service calls
-	// (SQLite uses MaxOpenConns(1), so calling injected services holding *gorm.DB inside db.Transaction deadlocks).
-	claim := s.DB.WithContext(ctx).Table("recommendations").
-		Where("project_id=? AND id=? AND adopted=FALSE", projectID, recID).
-		Updates(map[string]any{"adopted": true, "adopted_at": now})
-	if claim.Error != nil {
-		return RecommendationView{}, claim.Error
+	// Claim exclusive in-flight processing state outside any SQLite transaction (SQLite uses MaxOpenConns(1)).
+	gateKey := fmt.Sprintf("%p:%s:%s", s.DB, projectID, recID)
+	gate := s.gate()
+	if !gate.TryAcquire(gateKey) {
+		return RecommendationView{}, ErrAdoptInProgress
 	}
-	if claim.RowsAffected == 1 {
-		var downstreamErr error
-		switch target {
-		case "literature":
-			papers := s.Papers
-			if papers == nil {
-				papers = DefaultPaperPlaceholderCreator{DB: s.DB}
-			}
-			_, downstreamErr = papers.CreatePlaceholder(ctx, projectID, rec)
-		case "schedule":
-			sched := s.Schedule
-			if sched == nil {
-				sched = DefaultScheduleService{DB: s.DB}
-			}
-			_, downstreamErr = sched.CreateTaskFromSource(ctx, projectID, "rec:"+rec.ID)
-		case "compare":
-			// Adoption marks the item ready for comparison without duplicating papers.
+	defer gate.Release(gateKey)
+
+	// Re-check persisted state after acquiring the gate in case a prior call just completed.
+	if err := s.DB.WithContext(ctx).
+		Table("recommendations").
+		Where("project_id=? AND id=?", projectID, recID).
+		Take(&rec).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return RecommendationView{}, ErrNotFound
 		}
-		if downstreamErr != nil {
-			// Compensate adoption flag so the user can retry cleanly if downstream failed.
-			_ = s.DB.WithContext(ctx).Table("recommendations").
-				Where("project_id=? AND id=?", projectID, recID).
-				Updates(map[string]any{"adopted": false, "adopted_at": nil}).Error
-			return RecommendationView{}, downstreamErr
+		return RecommendationView{}, err
+	}
+	if rec.Adopted {
+		return toRecommendationView(rec), nil
+	}
+
+	// Run downstream creation BEFORE persisting adopted=TRUE so failures never leave a premature adopted flag.
+	var downstreamErr error
+	switch target {
+	case "literature":
+		papers := s.Papers
+		if papers == nil {
+			papers = DefaultPaperPlaceholderCreator{DB: s.DB}
 		}
+		_, downstreamErr = papers.CreatePlaceholder(ctx, projectID, rec)
+	case "schedule":
+		sched := s.Schedule
+		if sched == nil {
+			sched = DefaultScheduleService{DB: s.DB}
+		}
+		_, downstreamErr = sched.CreateTaskFromSource(ctx, projectID, "rec:"+rec.ID)
+	case "compare":
+		// Adoption marks the item ready for comparison without duplicating papers.
+	}
+	if downstreamErr != nil {
+		return RecommendationView{}, downstreamErr
+	}
+
+	now := model.Now()
+	if err := s.DB.WithContext(ctx).Table("recommendations").
+		Where("project_id=? AND id=? AND adopted=FALSE", projectID, recID).
+		Updates(map[string]any{"adopted": true, "adopted_at": now}).Error; err != nil {
+		return RecommendationView{}, err
 	}
 
 	if err := s.DB.WithContext(ctx).

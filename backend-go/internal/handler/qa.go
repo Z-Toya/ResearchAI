@@ -469,8 +469,9 @@ func (a *API) qa(c *gin.Context) {
 			return err
 		}
 		// Final transactional re-verification to guard against concurrent deletion during generation.
+		// Always bind the evidence service to tx rather than outer a.DB to avoid SQLite MaxOpenConns(1) deadlocks.
 		if m.Status == "completed" && len(cites) > 0 {
-			rechecked, err := router.VerifyCitations(context.Background(), tx, service.DefaultEvidenceService{DB: tx}, pid, cites)
+			rechecked, err := router.VerifyCitations(context.Background(), tx, a.evidenceServiceForTx(tx), pid, cites)
 			if err != nil {
 				return err
 			}

@@ -86,6 +86,11 @@ func (a *API) collect(c *gin.Context, pid string, b question) (map[string]router
 			if v, ok := versions[h.PaperID]; !ok || v != h.Version {
 				continue
 			}
+			anchor := fmt.Sprintf("paper:%s:%d", h.PaperID, h.PageNo)
+			if _, exists := evidence[anchor]; exists {
+				// Hits are ordered by descending relevance; preserve the first verified excerpt on each page.
+				continue
+			}
 			ok, hit, e := a.verifiedPage(pid, h)
 			if e != nil {
 				return nil, false, e
@@ -94,7 +99,6 @@ func (a *API) collect(c *gin.Context, pid string, b question) (map[string]router
 				continue
 			}
 			cached = cached || hit
-			anchor := fmt.Sprintf("paper:%s:%d", h.PaperID, h.PageNo)
 			evidence[anchor] = router.Citation{
 				Kind:         "paper",
 				TargetID:     h.PaperID,

@@ -56,6 +56,7 @@ func (a *API) recommendationService() service.RecommendationService {
 		FixtureDir:    a.RecFixtureDir,
 		RankReasons:   ranker,
 		OnlineFetcher: a.RecOnline,
+		AdoptGate:     a.RecAdoptGate,
 	}
 }
 
@@ -116,6 +117,10 @@ func (a *API) adoptRecommendation(c *gin.Context) {
 	}
 	if errors.Is(err, service.ErrInvalidInput) {
 		bad(c)
+		return
+	}
+	if errors.Is(err, service.ErrAdoptInProgress) {
+		response.Fail(c, 409, 40901, "推荐条目正在采纳处理中，请稍后重试")
 		return
 	}
 	if err != nil {

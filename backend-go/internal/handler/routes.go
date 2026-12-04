@@ -28,26 +28,29 @@ type API struct {
 	Model         service.ModelRouter
 	Cache         *router.ChapterCache
 	Evidence      service.EvidenceService
+	EvidenceForTx func(tx *gorm.DB) service.EvidenceService
 	Notes         service.NoteService
 	Schedule      service.ScheduleService
 	Papers        service.PaperPlaceholderCreator
 	RecFixtureDir string
 	RecOnline     service.AcademicFetcher
+	RecAdoptGate  *service.AdoptGate
 }
 
 func New(db *gorm.DB, c config.Config) *API {
 	client := ragclient.New(c.RAG.URL, c.RAG.Token, c.RAG.Timeout)
 	api := &API{
-		DB:        db,
-		Cfg:       c,
-		RAG:       client,
-		Retrieval: client,
-		Model:     router.Channel{Config: c, HTTP: http.DefaultClient},
-		Cache:     router.NewChapterCache(256),
-		Evidence:  service.DefaultEvidenceService{DB: db},
-		Notes:     service.DefaultNoteService{DB: db},
-		Schedule:  service.DefaultScheduleService{DB: db},
-		Papers:    service.DefaultPaperPlaceholderCreator{DB: db},
+		DB:           db,
+		Cfg:          c,
+		RAG:          client,
+		Retrieval:    client,
+		Model:        router.Channel{Config: c, HTTP: http.DefaultClient},
+		Cache:        router.NewChapterCache(256),
+		Evidence:     service.DefaultEvidenceService{DB: db},
+		Notes:        service.DefaultNoteService{DB: db},
+		Schedule:     service.DefaultScheduleService{DB: db},
+		Papers:       service.DefaultPaperPlaceholderCreator{DB: db},
+		RecAdoptGate: service.NewAdoptGate(),
 	}
 	if onlineCfg := service.OnlineAcademicConfigFromEnv(); onlineCfg.Enabled() {
 		if c.Router.Mode == "live" {
@@ -67,6 +70,13 @@ func (a *API) evidenceService() service.EvidenceService {
 		return a.Evidence
 	}
 	return service.DefaultEvidenceService{DB: a.DB}
+}
+
+func (a *API) evidenceServiceForTx(tx *gorm.DB) service.EvidenceService {
+	if a.EvidenceForTx != nil {
+		return a.EvidenceForTx(tx)
+	}
+	return service.DefaultEvidenceService{DB: tx}
 }
 
 func (a *API) Routes() *gin.Engine {
