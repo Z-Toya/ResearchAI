@@ -1,4 +1,4 @@
-import { http } from 'msw';
+import { HttpResponse, http } from 'msw';
 import { parseCitationSegments } from '@/components/common/CitationText';
 import type { ProjectSeed } from '@/mocks/fixtures/projectA';
 import { getMockDb, recomputeProjectStats } from '@/mocks/state';
@@ -11,6 +11,7 @@ import type {
   MentorMode,
   PlanStageItem,
   PlanWeightMode,
+  StageFileItem,
   StageReport,
 } from '@/types/domain';
 import { fail, ok, resolveProjectOrError } from './common';
@@ -197,6 +198,9 @@ function computeCompositeScore(
       : 0.35 * meaning + 0.4 * innovation + 0.25 * feasibility;
   return Number(raw.toFixed(2));
 }
+
+// 阶段成果文件的内存存储，键为「课题 ID:阶段 ID」
+const mockStageFiles = new Map<string, StageFileItem[]>();
 
 export const planningAndExecHandlers = [
   http.get('/api/v1/projects/:id/planning/config', ({ request, params }) => {
@@ -398,6 +402,59 @@ export const planningAndExecHandlers = [
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
     return ok(resolved.project.plan_versions);
+  }),
+
+  // 阶段文件归档：按「课题:阶段」在内存中保存，与真实接口的行为保持一致
+  http.get('/api/v1/projects/:id/schedule/stages/:sid/files', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    if (!resolved.project.stages.some((s) => s.id === params.sid)) {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '找不到已授权的资源');
+    }
+    return ok(mockStageFiles.get(`${params.id}:${params.sid}`) ?? []);
+  }),
+
+  http.post('/api/v1/projects/:id/schedule/stages/:sid/files', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const stage = resolved.project.stages.find((s) => s.id === params.sid);
+    if (!stage) {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '找不到已授权的资源');
+    }
+    const form = await request.formData();
+    const file = form.get('file');
+    if (!(file instanceof File)) {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '请选择不超过 32MB 的成果文件');
+    }
+    const record = {
+      id: `sf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      project_id: resolved.project.overview.id,
+      stage_id: stage.id,
+      file_name: file.name,
+      size_bytes: file.size,
+      mime_type: file.type,
+      note: String(form.get('note') ?? ''),
+      uploaded_by: 'student_lin',
+      created_at: new Date().toISOString(),
+    };
+    const key = `${params.id}:${params.sid}`;
+    mockStageFiles.set(key, [...(mockStageFiles.get(key) ?? []), record]);
+    return HttpResponse.json(
+      { code: 0, message: 'ok', trace_id: 'mock', data: record },
+      { status: 201 },
+    );
+  }),
+
+  http.delete('/api/v1/projects/:id/schedule/stages/:sid/files/:fid', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const key = `${params.id}:${params.sid}`;
+    const list = mockStageFiles.get(key) ?? [];
+    if (!list.some((f) => f.id === params.fid)) {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '找不到已授权的资源');
+    }
+    mockStageFiles.set(key, list.filter((f) => f.id !== params.fid));
+    return new HttpResponse(null, { status: 204 });
   }),
 
   http.get('/api/v1/projects/:id/experiments', ({ request, params }) => {

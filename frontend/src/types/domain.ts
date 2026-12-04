@@ -144,6 +144,8 @@ export interface PaperCompareDimension {
   cells: Array<{
     paper_id: string;
     text: string;
+    /** 该格对应的原文摘录（已定位到有效页码时返回）。 */
+    excerpt?: string;
     page_no?: number;
     verified: boolean;
   }>;
@@ -266,6 +268,19 @@ export interface ScheduleResponse {
   stages: PlanStageItem[];
 }
 
+// One result file archived under a schedule stage (ExperimentArchives stage board).
+export interface StageFileItem {
+  id: string;
+  project_id: string;
+  stage_id: string;
+  file_name: string;
+  size_bytes: number;
+  mime_type: string;
+  note: string;
+  uploaded_by: string;
+  created_at: string;
+}
+
 export interface ExperimentMetric {
   id: string;
   group_name: string;
@@ -296,6 +311,8 @@ export interface ExperimentItem {
 export interface StageReport {
   id: string;
   project_id: string;
+  /** 所属进度排期阶段；历史报告可能没有 */
+  stage_id?: string;
   title: string;
   background_md: string;
   results_md: string;
@@ -325,7 +342,7 @@ export interface RecommendationItem {
 }
 
 export interface CitationRef {
-  kind: 'paper' | 'experiment' | 'note';
+  kind: 'paper' | 'experiment' | 'note' | 'stage_file';
   target_id: string;
   label: string;
   page_no?: number;

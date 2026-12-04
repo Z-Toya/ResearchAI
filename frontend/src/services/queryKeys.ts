@@ -26,6 +26,8 @@ export const qk = {
   planningStagesDraft: (projectId: string) => ['p', projectId, 'planning-stages-draft'] as const,
   schedule: (projectId: string) => ['p', projectId, 'schedule'] as const,
   scheduleVersions: (projectId: string) => ['p', projectId, 'schedule-versions'] as const,
+  stageFiles: (projectId: string, stageId: string) =>
+    ['p', projectId, 'stage-files', stageId] as const,
   experiments: (projectId: string) => ['p', projectId, 'experiments'] as const,
   experimentDetail: (projectId: string, expId: string) => ['p', projectId, 'experiment', expId] as const,
   experimentDetailPrefix: (projectId: string) => ['p', projectId, 'experiment'] as const,
