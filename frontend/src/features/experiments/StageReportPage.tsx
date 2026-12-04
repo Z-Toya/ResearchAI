@@ -23,6 +23,7 @@ import {
   generateReport,
   listReports,
   submitReport,
+  toExpectedReportDraft,
   updateReport,
 } from '@/services/api/reports';
 import {
@@ -37,6 +38,52 @@ import { useUiStore } from '@/stores/useUiStore';
 import type { StageReport } from '@/types/domain';
 
 type ReportSectionField = 'background' | 'results' | 'next_plan';
+
+type DraftBaselineSnapshot = {
+  id: string;
+  title: string;
+  background_md: string;
+  results_md: string;
+  next_plan_md: string;
+  bound_paper_ids: string[];
+  bound_exp_versions: string[];
+};
+
+function captureDraftBaseline(report: StageReport): DraftBaselineSnapshot {
+  return {
+    id: report.id,
+    title: report.title,
+    background_md: report.background_md,
+    results_md: report.results_md,
+    next_plan_md: report.next_plan_md,
+    bound_paper_ids: [...report.bound_paper_ids],
+    bound_exp_versions: [...report.bound_exp_versions],
+  };
+}
+
+function sameStringList(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sameBaselineContent(
+  base: DraftBaselineSnapshot | null,
+  report: StageReport,
+): boolean {
+  if (!base) return false;
+  return (
+    base.id === report.id &&
+    base.title === report.title &&
+    base.background_md === report.background_md &&
+    base.results_md === report.results_md &&
+    base.next_plan_md === report.next_plan_md &&
+    sameStringList(base.bound_paper_ids, report.bound_paper_ids) &&
+    sameStringList(base.bound_exp_versions, report.bound_exp_versions)
+  );
+}
 
 export function StageReportPage() {
   const projectId = useProjectId();
@@ -75,8 +122,9 @@ export function StageReportPage() {
     [reports, reportId],
   );
 
-  // 编辑态草稿表单
+  // 编辑态草稿表单与窗口实际编辑起点的服务端草稿基准快照
   const [editing, setEditing] = useState(false);
+  const [draftBase, setDraftBase] = useState<DraftBaselineSnapshot | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
   const [backgroundMd, setBackgroundMd] = useState('');
   const [resultsMd, setResultsMd] = useState('');
@@ -101,9 +149,10 @@ export function StageReportPage() {
 
   const [submitConfirmOpen, setSubmitConfirmOpen] = useState(false);
 
-  // 切换课题空间时立即清空编辑态、锚点选择与弹窗状态，杜绝跨课题残留
+  // 切换课题空间时立即清空编辑态、基准快照、锚点选择与弹窗状态，杜绝跨课题残留
   useEffect(() => {
     setEditing(false);
+    setDraftBase(null);
     setTitleDraft('');
     setBackgroundMd('');
     setResultsMd('');
@@ -120,21 +169,52 @@ export function StageReportPage() {
   }, [projectId]);
 
   useEffect(() => {
-    if (activeReport) {
-      setTitleDraft(activeReport.title);
-      setBackgroundMd(activeReport.background_md);
-      setResultsMd(activeReport.results_md);
-      setNextPlanMd(activeReport.next_plan_md);
-      if (activeReport.review_status !== 'draft') {
-        setEditing(false);
-      }
-    } else {
+    if (!activeReport) {
+      if (draftBase !== null) setDraftBase(null);
       setTitleDraft('');
       setBackgroundMd('');
       setResultsMd('');
       setNextPlanMd('');
+      return;
     }
-  }, [activeReport]);
+
+    if (activeReport.review_status !== 'draft') {
+      setEditing(false);
+      if (!sameBaselineContent(draftBase, activeReport)) {
+        setDraftBase(captureDraftBaseline(activeReport));
+      }
+      setTitleDraft(activeReport.title);
+      setBackgroundMd(activeReport.background_md);
+      setResultsMd(activeReport.results_md);
+      setNextPlanMd(activeReport.next_plan_md);
+      return;
+    }
+
+    if (!draftBase || draftBase.id !== activeReport.id) {
+      setDraftBase(captureDraftBaseline(activeReport));
+      setTitleDraft(activeReport.title);
+      setBackgroundMd(activeReport.background_md);
+      setResultsMd(activeReport.results_md);
+      setNextPlanMd(activeReport.next_plan_md);
+      return;
+    }
+
+    const hasLocalChanges =
+      titleDraft.trim() !== draftBase.title.trim() ||
+      backgroundMd !== draftBase.background_md ||
+      resultsMd !== draftBase.results_md ||
+      nextPlanMd !== draftBase.next_plan_md;
+
+    // 仅当窗口当前没有基于旧草稿产生的本地未保存修改时，才随服务端最新草稿推进基准；
+    // 若用户已在旧草稿 A 上编辑了 C，则保留 C 与起点基准 A，避免静默冲掉输入或偷换基准覆盖新草稿 B。
+    if (!hasLocalChanges && !sameBaselineContent(draftBase, activeReport)) {
+      setDraftBase(captureDraftBaseline(activeReport));
+      setTitleDraft(activeReport.title);
+      setBackgroundMd(activeReport.background_md);
+      setResultsMd(activeReport.results_md);
+      setNextPlanMd(activeReport.next_plan_md);
+    }
+  }, [activeReport, draftBase, titleDraft, backgroundMd, resultsMd, nextPlanMd]);
 
   useEffect(() => {
     if (readyPapers.length === 0) {
@@ -156,15 +236,43 @@ export function StageReportPage() {
     }
   }, [anchorExpId, experiments]);
 
+  const baselineForDirty =
+    draftBase && activeReport && draftBase.id === activeReport.id ? draftBase : activeReport;
+
   const isDirty = useMemo(() => {
-    if (!activeReport || activeReport.review_status !== 'draft') return false;
+    if (!activeReport || activeReport.review_status !== 'draft' || !baselineForDirty) return false;
     return (
-      titleDraft.trim() !== activeReport.title.trim() ||
-      backgroundMd !== activeReport.background_md ||
-      resultsMd !== activeReport.results_md ||
-      nextPlanMd !== activeReport.next_plan_md
+      titleDraft.trim() !== baselineForDirty.title.trim() ||
+      backgroundMd !== baselineForDirty.background_md ||
+      resultsMd !== baselineForDirty.results_md ||
+      nextPlanMd !== baselineForDirty.next_plan_md
     );
-  }, [activeReport, titleDraft, backgroundMd, resultsMd, nextPlanMd]);
+  }, [activeReport, baselineForDirty, titleDraft, backgroundMd, resultsMd, nextPlanMd]);
+
+  const hasRemoteDrift = useMemo(() => {
+    if (!activeReport || !draftBase || draftBase.id !== activeReport.id) return false;
+    return (
+      activeReport.title !== draftBase.title ||
+      activeReport.background_md !== draftBase.background_md ||
+      activeReport.results_md !== draftBase.results_md ||
+      activeReport.next_plan_md !== draftBase.next_plan_md ||
+      !sameStringList(activeReport.bound_paper_ids, draftBase.bound_paper_ids) ||
+      !sameStringList(activeReport.bound_exp_versions, draftBase.bound_exp_versions)
+    );
+  }, [activeReport, draftBase]);
+
+  const syncWithLatestServerDraft = () => {
+    if (!activeReport) return;
+    setDraftBase(captureDraftBaseline(activeReport));
+    setTitleDraft(activeReport.title);
+    setBackgroundMd(activeReport.background_md);
+    setResultsMd(activeReport.results_md);
+    setNextPlanMd(activeReport.next_plan_md);
+    if (activeReport.review_status !== 'draft') {
+      setEditing(false);
+    }
+    pushToast('已同步为服务端最新草稿内容', 'default');
+  };
 
   const openGenerateDialog = () => {
     setSelectedPaperIds(readyPapers.map((p) => p.id));
@@ -225,6 +333,9 @@ export function StageReportPage() {
     mutationFn: (payload: { paper_ids?: string[]; experiment_ids?: string[] }) =>
       generateReport(projectId, payload),
     onSuccess: (created) => {
+      queryClient.setQueryData<StageReport[]>(qk.reports(projectId), (old) =>
+        old ? [created, ...old.filter((r) => r.id !== created.id)] : [created],
+      );
       void invalidateM4Downstream(queryClient, projectId, ['reports']);
       setGenDialogOpen(false);
       setEditing(false);
@@ -245,6 +356,9 @@ export function StageReportPage() {
         next_plan_md: manualNextPlan,
       }),
     onSuccess: (created) => {
+      queryClient.setQueryData<StageReport[]>(qk.reports(projectId), (old) =>
+        old ? [created, ...old.filter((r) => r.id !== created.id)] : [created],
+      );
       void invalidateM4Downstream(queryClient, projectId, ['reports']);
       setManualDialogOpen(false);
       setEditing(true);
@@ -259,14 +373,22 @@ export function StageReportPage() {
   const saveMut = useMutation({
     mutationFn: () => {
       if (!activeReport) throw new Error('未选中报告');
+      const expectedSource =
+        draftBase && draftBase.id === activeReport.id ? draftBase : activeReport;
       return updateReport(projectId, activeReport.id, {
         title: titleDraft.trim() || activeReport.title,
         background_md: backgroundMd,
         results_md: resultsMd,
         next_plan_md: nextPlanMd,
+        ...toExpectedReportDraft(expectedSource),
       });
     },
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      setDraftBase(captureDraftBaseline(saved));
+      setTitleDraft(saved.title);
+      setBackgroundMd(saved.background_md);
+      setResultsMd(saved.results_md);
+      setNextPlanMd(saved.next_plan_md);
       setEditing(false);
       void invalidateM4Downstream(queryClient, projectId, ['reports']);
       pushToast('阶段报告草稿已保存并完成内联引文核验', 'success');
@@ -279,23 +401,31 @@ export function StageReportPage() {
 
   const submitMut = useMutation({
     mutationFn: async (target: StageReport) => {
-      let baseline: StageReport = target;
+      const expectedSource =
+        draftBase && draftBase.id === target.id ? draftBase : target;
+      let baseline: Pick<
+        StageReport,
+        | 'title'
+        | 'background_md'
+        | 'results_md'
+        | 'next_plan_md'
+        | 'bound_paper_ids'
+        | 'bound_exp_versions'
+      > = expectedSource;
       if (isDirty && target.review_status === 'draft') {
         baseline = await updateReport(projectId, target.id, {
           title: titleDraft.trim() || target.title,
           background_md: backgroundMd,
           results_md: resultsMd,
           next_plan_md: nextPlanMd,
+          ...toExpectedReportDraft(expectedSource),
         });
+        setDraftBase(captureDraftBaseline(baseline as StageReport));
       }
-      return submitReport(projectId, target.id, {
-        expected_title: baseline.title,
-        expected_background_md: baseline.background_md,
-        expected_results_md: baseline.results_md,
-        expected_next_plan_md: baseline.next_plan_md,
-      });
+      return submitReport(projectId, target.id, toExpectedReportDraft(baseline));
     },
     onSuccess: (submitted) => {
+      setDraftBase(captureDraftBaseline(submitted));
       setSubmitConfirmOpen(false);
       setEditing(false);
       void invalidateM4Downstream(queryClient, projectId, ['reports', 'mentor']);
@@ -479,6 +609,16 @@ export function StageReportPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {hasRemoteDrift && !isLocked && (
+                  <button
+                    type="button"
+                    onClick={syncWithLatestServerDraft}
+                    className="inline-flex items-center gap-1 rounded-full border border-[#f5c2c7] bg-[#fff5f5] px-2.5 py-0.5 text-[11px] font-medium text-[#c92a2a] hover:bg-[#ffe3e3]"
+                  >
+                    检测到远端新版本 · 点击同步最新草稿
+                  </button>
+                )}
+
                 {editing && isDirty && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[var(--amber-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--amber)]">
                     ● 有未保存修改

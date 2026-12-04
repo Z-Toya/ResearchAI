@@ -23,12 +23,29 @@ type CreateReportInput struct {
 }
 
 type UpdateReportInput struct {
-	Title            *string   `json:"title"`
-	BackgroundMd     *string   `json:"background_md"`
-	ResultsMd        *string   `json:"results_md"`
-	NextPlanMd       *string   `json:"next_plan_md"`
-	BoundPaperIDs    *[]string `json:"bound_paper_ids"`
-	BoundExpVersions *[]string `json:"bound_exp_versions"`
+	Title                    *string   `json:"title"`
+	BackgroundMd             *string   `json:"background_md"`
+	ResultsMd                *string   `json:"results_md"`
+	NextPlanMd               *string   `json:"next_plan_md"`
+	BoundPaperIDs            *[]string `json:"bound_paper_ids"`
+	BoundExpVersions         *[]string `json:"bound_exp_versions"`
+	ExpectedTitle            *string   `json:"expected_title,omitempty"`
+	ExpectedBackgroundMd     *string   `json:"expected_background_md,omitempty"`
+	ExpectedResultsMd        *string   `json:"expected_results_md,omitempty"`
+	ExpectedNextPlanMd       *string   `json:"expected_next_plan_md,omitempty"`
+	ExpectedBoundPaperIDs    *[]string `json:"expected_bound_paper_ids,omitempty"`
+	ExpectedBoundExpVersions *[]string `json:"expected_bound_exp_versions,omitempty"`
+}
+
+func (in UpdateReportInput) expectedDraft() SubmitReportInput {
+	return SubmitReportInput{
+		ExpectedTitle:            in.ExpectedTitle,
+		ExpectedBackgroundMd:     in.ExpectedBackgroundMd,
+		ExpectedResultsMd:        in.ExpectedResultsMd,
+		ExpectedNextPlanMd:       in.ExpectedNextPlanMd,
+		ExpectedBoundPaperIDs:    in.ExpectedBoundPaperIDs,
+		ExpectedBoundExpVersions: in.ExpectedBoundExpVersions,
+	}
 }
 
 type GenerateReportInput struct {
@@ -37,10 +54,12 @@ type GenerateReportInput struct {
 }
 
 type SubmitReportInput struct {
-	ExpectedTitle        *string `json:"expected_title,omitempty"`
-	ExpectedBackgroundMd *string `json:"expected_background_md,omitempty"`
-	ExpectedResultsMd    *string `json:"expected_results_md,omitempty"`
-	ExpectedNextPlanMd   *string `json:"expected_next_plan_md,omitempty"`
+	ExpectedTitle            *string   `json:"expected_title,omitempty"`
+	ExpectedBackgroundMd     *string   `json:"expected_background_md,omitempty"`
+	ExpectedResultsMd        *string   `json:"expected_results_md,omitempty"`
+	ExpectedNextPlanMd       *string   `json:"expected_next_plan_md,omitempty"`
+	ExpectedBoundPaperIDs    *[]string `json:"expected_bound_paper_ids,omitempty"`
+	ExpectedBoundExpVersions *[]string `json:"expected_bound_exp_versions,omitempty"`
 }
 
 // ReportSvc 管理阶段报告草稿、AI 自动生成、引用核验与提交冻结（单向只读边界）。
@@ -155,6 +174,9 @@ func (s *ReportSvc) UpdateReport(ctx context.Context, projectID, reportID string
 	}
 	if rep.ReviewStatus != "draft" {
 		return StageReportDTO{}, Conflict("已提交的报告处于冻结只读状态，禁止修改")
+	}
+	if !matchesExpectedDraft(rep, in.expectedDraft()) {
+		return StageReportDTO{}, Conflict("报告草稿已被其他窗口更新，请刷新核对最新内容后再保存")
 	}
 	orig := rep
 
@@ -431,10 +453,7 @@ func (s *ReportSvc) SubmitReport(ctx context.Context, projectID, reportID string
 			return StageReportDTO{}, reErr
 		}
 		if latest.ReviewStatus != "draft" &&
-			latest.Title == orig.Title &&
-			latest.BackgroundMd == orig.BackgroundMd &&
-			latest.ResultsMd == orig.ResultsMd &&
-			latest.NextPlanMd == orig.NextPlanMd {
+			sameReportDraftContent(latest, rep) {
 			return s.hydrateReport(ctx, projectID, latest)
 		}
 		return StageReportDTO{}, Conflict("报告草稿在提交期间发生变更，请刷新核对最新内容后再提交")
@@ -455,6 +474,32 @@ func matchesExpectedDraft(rep model.StageReport, exp SubmitReportInput) bool {
 	}
 	if exp.ExpectedNextPlanMd != nil && *exp.ExpectedNextPlanMd != rep.NextPlanMd {
 		return false
+	}
+	if exp.ExpectedBoundPaperIDs != nil {
+		actualPapers := dedupeStrings(cleanStringSlice(parseStringArray(rep.BoundPaperIDsJSON)))
+		wantPapers := dedupeStrings(cleanStringSlice(*exp.ExpectedBoundPaperIDs))
+		if !equalStringSlices(actualPapers, wantPapers) {
+			return false
+		}
+	}
+	if exp.ExpectedBoundExpVersions != nil {
+		actualExps := dedupeStrings(cleanStringSlice(parseStringArray(rep.BoundExpVersionsJSON)))
+		wantExps := dedupeStrings(cleanStringSlice(*exp.ExpectedBoundExpVersions))
+		if !equalStringSlices(actualExps, wantExps) {
+			return false
+		}
+	}
+	return true
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
 	}
 	return true
 }
@@ -786,7 +831,7 @@ func buildReportPrompt(
 	for _, p := range papers {
 		fmt.Fprintf(&b, "- paper_id=%s code=%s title=%s focus=%s limitation=%s\n", p.ID, p.Code, p.Title, p.Focus, p.Limitation)
 		for _, pg := range pagesByPaper[p.ID] {
-			fmt.Fprintf(&b, "  [Page %d] %s\n", pg.PageNo, truncateRunes(pg.Content, 160))
+			fmt.Fprintf(&b, "  [Page %d] %s\n", pg.PageNo, clipRunes(pg.Content, 160))
 		}
 	}
 	b.WriteString("\n[授权实验版本]\n")

@@ -25,15 +25,45 @@ export function createReport(
   });
 }
 
+export type ExpectedReportDraftPayload = {
+  expected_title?: string;
+  expected_background_md?: string;
+  expected_results_md?: string;
+  expected_next_plan_md?: string;
+  expected_bound_paper_ids?: string[];
+  expected_bound_exp_versions?: string[];
+};
+
+export type UpdateReportPayload = Partial<
+  Pick<
+    StageReport,
+    'title' | 'background_md' | 'results_md' | 'next_plan_md' | 'bound_paper_ids' | 'bound_exp_versions'
+  >
+> &
+  ExpectedReportDraftPayload;
+
+export type SubmitReportPayload = ExpectedReportDraftPayload;
+
+export function toExpectedReportDraft(
+  report: Pick<
+    StageReport,
+    'title' | 'background_md' | 'results_md' | 'next_plan_md' | 'bound_paper_ids' | 'bound_exp_versions'
+  >,
+): ExpectedReportDraftPayload {
+  return {
+    expected_title: report.title,
+    expected_background_md: report.background_md,
+    expected_results_md: report.results_md,
+    expected_next_plan_md: report.next_plan_md,
+    expected_bound_paper_ids: [...report.bound_paper_ids],
+    expected_bound_exp_versions: [...report.bound_exp_versions],
+  };
+}
+
 export function updateReport(
   projectId: string,
   reportId: string,
-  payload: Partial<
-    Pick<
-      StageReport,
-      'title' | 'background_md' | 'results_md' | 'next_plan_md' | 'bound_paper_ids' | 'bound_exp_versions'
-    >
-  >,
+  payload: UpdateReportPayload,
 ): Promise<StageReport> {
   return apiFetch<StageReport>(`/api/v1/projects/${projectId}/reports/${reportId}`, {
     method: 'PUT',
@@ -52,13 +82,6 @@ export function generateReport(
     body: payload,
   });
 }
-
-export type SubmitReportPayload = {
-  expected_title?: string;
-  expected_background_md?: string;
-  expected_results_md?: string;
-  expected_next_plan_md?: string;
-};
 
 export function submitReport(
   projectId: string,

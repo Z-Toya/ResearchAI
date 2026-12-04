@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"researchai/internal/model"
 )
 
@@ -81,6 +84,9 @@ type UpdateNoteInput struct {
 type NoteSvc struct {
 	DB       *gorm.DB
 	Evidence EvidenceService
+
+	// beforeCreateFromQAInsert 仅供并发单测同步屏障注入，生产环境恒为 nil。
+	beforeCreateFromQAInsert func()
 }
 
 var _ NoteService = (*NoteSvc)(nil)
@@ -176,7 +182,7 @@ func (s *NoteSvc) CreateAnnotation(ctx context.Context, projectID string, in Cre
 	quote := strings.TrimSpace(in.Quote)
 	if quote == "" {
 		if pageErr == nil && strings.TrimSpace(page.Content) != "" {
-			quote = truncateRunes(page.Content, 60)
+			quote = clipRunes(page.Content, 60)
 		} else {
 			quote = "原文摘录"
 		}
@@ -496,7 +502,7 @@ func (s *NoteSvc) SearchStructured(ctx context.Context, projectID, query string,
 				TargetID: r.PaperID,
 				Label:    fmt.Sprintf("%s p.%d", label, r.PageNo),
 				PageNo:   r.PageNo,
-				Excerpt:  truncateRunes(r.Comment, 80),
+				Excerpt:  clipRunes(r.Comment, 80),
 			})
 		}
 	}
@@ -526,7 +532,7 @@ func (s *NoteSvc) SearchStructured(ctx context.Context, projectID, query string,
 				Layer:    "note",
 				TargetID: n.ID,
 				Label:    n.Title,
-				Excerpt:  truncateRunes(excerpt, 80),
+				Excerpt:  clipRunes(excerpt, 80),
 			})
 		}
 	}
@@ -534,7 +540,12 @@ func (s *NoteSvc) SearchStructured(ctx context.Context, projectID, query string,
 	return hits, nil
 }
 
-// CreateFromQA 将本课题已完成的 assistant 问答消息转存为私有研究笔记（同 qaMessageID 幂等）。
+func deterministicQANoteID(projectID, messageID string) string {
+	sum := sha256.Sum256([]byte(projectID + ":" + messageID))
+	return "note-qa-" + hex.EncodeToString(sum[:8])
+}
+
+// CreateFromQA 将本课题已完成的 assistant 问答消息转存为私有研究笔记（同课题+消息固定主键冲突安全幂等）。
 func (s *NoteSvc) CreateFromQA(ctx context.Context, projectID, qaMessageID string) (string, error) {
 	msgID := strings.TrimSpace(qaMessageID)
 	if projectID == "" || msgID == "" {
@@ -556,11 +567,13 @@ func (s *NoteSvc) CreateFromQA(ctx context.Context, projectID, qaMessageID strin
 		return "", Conflict("仅已完成的问答消息可转存为研究笔记")
 	}
 
+	noteID := deterministicQANoteID(projectID, msg.ID)
 	taskRef := "QA:" + msg.ID
 	var existing model.Note
 	if err := s.DB.WithContext(ctx).
 		Scopes(model.ScopeByProject(projectID)).
-		Where("task_ref = ?", taskRef).
+		Where("id = ? OR task_ref = ?", noteID, taskRef).
+		Order("id ASC").
 		Take(&existing).Error; err == nil {
 		return existing.ID, nil
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -589,26 +602,40 @@ func (s *NoteSvc) CreateFromQA(ctx context.Context, projectID, qaMessageID strin
 		Take(&userMsg).Error; err == nil && strings.TrimSpace(userMsg.Content) != "" {
 		titleSource = userMsg.Content
 	}
-	title := "问答沉淀 · " + truncateRunes(strings.TrimSpace(titleSource), 40)
+	title := "问答沉淀 · " + clipRunes(strings.TrimSpace(titleSource), 40)
+
+	if s.beforeCreateFromQAInsert != nil {
+		s.beforeCreateFromQAInsert()
+	}
 
 	note := model.Note{
-		ID:            "n-" + model.ID(),
+		ID:            noteID,
 		ProjectID:     projectID,
 		NoteType:      "reading",
 		Title:         title,
 		TaskRef:       taskRef,
 		PaperRefsJSON: mustMarshalJSON(refLabels),
-		Goal:          truncateRunes(strings.TrimSpace(titleSource), 120),
+		Goal:          clipRunes(strings.TrimSpace(titleSource), 120),
 		Setup:         fmt.Sprintf("源自溯源问答消息 %s（通道：%s）", msg.ID, msg.ModelTier),
 		Observation:   msg.Content,
 		NextStep:      "",
 		IsPrivate:     true,
 		UpdatedAt:     displayNow(),
 	}
-	if err := s.DB.WithContext(ctx).Create(&note).Error; err != nil {
+	if err := s.DB.WithContext(ctx).
+		Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
+		Create(&note).Error; err != nil {
 		return "", err
 	}
-	return note.ID, nil
+
+	var saved model.Note
+	if err := s.DB.WithContext(ctx).
+		Scopes(model.ScopeByProject(projectID)).
+		Where("id = ?", noteID).
+		Take(&saved).Error; err != nil {
+		return "", err
+	}
+	return saved.ID, nil
 }
 
 // --- 笔记引用校验 ---

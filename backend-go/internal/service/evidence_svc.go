@@ -277,7 +277,7 @@ func (s *EvidenceSvc) VerifyAnchors(ctx context.Context, projectID string, texts
 			if removed {
 				ref.Excerpt = "来源已移除"
 			} else if pageValid {
-				ref.Excerpt = truncateRunes(strings.TrimSpace(page.Content), 80)
+				ref.Excerpt = clipRunes(strings.TrimSpace(page.Content), 80)
 			}
 			out = append(out, ref)
 
@@ -300,7 +300,7 @@ func (s *EvidenceSvc) VerifyAnchors(ctx context.Context, projectID string, texts
 				if summary == "" {
 					summary = exp.Title
 				}
-				ref.Excerpt = truncateRunes(summary, 80)
+				ref.Excerpt = clipRunes(summary, 80)
 			}
 			out = append(out, ref)
 
@@ -321,7 +321,7 @@ func (s *EvidenceSvc) VerifyAnchors(ctx context.Context, projectID string, texts
 				if obs == "" {
 					obs = note.Title
 				}
-				ref.Excerpt = truncateRunes(obs, 80)
+				ref.Excerpt = clipRunes(obs, 80)
 			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, err
 			}
@@ -393,7 +393,7 @@ func normalizeSpace(s string) string {
 	return b.String()
 }
 
-func truncateRunes(s string, max int) string {
+func clipRunes(s string, max int) string {
 	if max <= 0 {
 		return ""
 	}

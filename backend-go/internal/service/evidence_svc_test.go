@@ -4,7 +4,9 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 	"researchai/internal/config"
@@ -328,5 +330,219 @@ func TestReportService_ConcurrentSaveAndSubmit_Conflict409(t *testing.T) {
 	appErr3, ok3 := AsAppError(staleSubErr)
 	if !ok3 || appErr3.Status != 409 || appErr3.Code != 40901 {
 		t.Fatalf("expected 409/40901 for stale expected_background_md, got err=%v", staleSubErr)
+	}
+}
+
+func expectedFromDTO(dto StageReportDTO) SubmitReportInput {
+	title := dto.Title
+	bg := dto.BackgroundMd
+	res := dto.ResultsMd
+	plan := dto.NextPlanMd
+	papers := append([]string(nil), dto.BoundPaperIDs...)
+	exps := append([]string(nil), dto.BoundExpVersions...)
+	return SubmitReportInput{
+		ExpectedTitle:            &title,
+		ExpectedBackgroundMd:     &bg,
+		ExpectedResultsMd:        &res,
+		ExpectedNextPlanMd:       &plan,
+		ExpectedBoundPaperIDs:    &papers,
+		ExpectedBoundExpVersions: &exps,
+	}
+}
+
+func TestReportService_SequentialStaleWindow_DoesNotOverwriteNewDraft(t *testing.T) {
+	db := openSeededServiceDB(t)
+	ev := NewEvidenceService(db)
+	repSvc := NewReportService(db, config.Config{}, nil, ev, nil, nil)
+	ctx := context.Background()
+
+	// 两个窗口同时从服务端草稿 A 开始编辑
+	draftA, err := repSvc.CreateReport(ctx, "proj-a", CreateReportInput{
+		Title:            "阶段报告 A",
+		BackgroundMd:     "初始草稿 A [[paper:pA:2|论文A p.2]]",
+		ResultsMd:        "初始结果 A",
+		NextPlanMd:       "初始计划 A",
+		BoundPaperIDs:    []string{"pA"},
+		BoundExpVersions: []string{"E01 v1.0"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	win1Base := expectedFromDTO(draftA)
+	win2Base := expectedFromDTO(draftA)
+
+	// 1. 窗口 1 先完成保存草稿 B（请求已落库返回）
+	bgB := "窗口 1 保存的新草稿 B [[paper:pA:4|论文A p.4]]"
+	draftB, err := repSvc.UpdateReport(ctx, "proj-a", draftA.ID, UpdateReportInput{
+		BackgroundMd:             &bgB,
+		ExpectedTitle:            win1Base.ExpectedTitle,
+		ExpectedBackgroundMd:     win1Base.ExpectedBackgroundMd,
+		ExpectedResultsMd:        win1Base.ExpectedResultsMd,
+		ExpectedNextPlanMd:       win1Base.ExpectedNextPlanMd,
+		ExpectedBoundPaperIDs:    win1Base.ExpectedBoundPaperIDs,
+		ExpectedBoundExpVersions: win1Base.ExpectedBoundExpVersions,
+	})
+	if err != nil {
+		t.Fatalf("window 1 save B failed: %v", err)
+	}
+
+	// 2. 窗口 2 随后（先后到达，非同时交错）尝试保存基于 A 编辑的 C -> 必须返回 409/40901 且不覆盖 B
+	bgC := "窗口 2 基于过期 A 编辑的草稿 C"
+	_, staleSaveErr := repSvc.UpdateReport(ctx, "proj-a", draftA.ID, UpdateReportInput{
+		BackgroundMd:             &bgC,
+		ExpectedTitle:            win2Base.ExpectedTitle,
+		ExpectedBackgroundMd:     win2Base.ExpectedBackgroundMd,
+		ExpectedResultsMd:        win2Base.ExpectedResultsMd,
+		ExpectedNextPlanMd:       win2Base.ExpectedNextPlanMd,
+		ExpectedBoundPaperIDs:    win2Base.ExpectedBoundPaperIDs,
+		ExpectedBoundExpVersions: win2Base.ExpectedBoundExpVersions,
+	})
+	if appErr, ok := AsAppError(staleSaveErr); !ok || appErr.Status != 409 || appErr.Code != 40901 {
+		t.Fatalf("expected 409/40901 on sequential stale save from window 2, got %v", staleSaveErr)
+	}
+
+	// 窗口 2 尝试直接按旧基准 A 提交 -> 同样返回 409/40901
+	_, staleSubmitErr := repSvc.SubmitReport(ctx, "proj-a", draftA.ID, win2Base)
+	if appErr, ok := AsAppError(staleSubmitErr); !ok || appErr.Status != 409 || appErr.Code != 40901 {
+		t.Fatalf("expected 409/40901 on sequential stale submit from window 2, got %v", staleSubmitErr)
+	}
+
+	// 验证数据库中 B 完好无损，既未被 C 覆盖也未被冻结
+	var rowAfterTextConflict model.StageReport
+	if err := db.Where("id = ?", draftA.ID).Take(&rowAfterTextConflict).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rowAfterTextConflict.ReviewStatus != "draft" || rowAfterTextConflict.BackgroundMd != bgB {
+		t.Fatalf("expected draft B preserved intact, got status=%s bg=%q", rowAfterTextConflict.ReviewStatus, rowAfterTextConflict.BackgroundMd)
+	}
+
+	// 3. 显式绑定变更场景：两个窗口均同步到 B，窗口 1 仅新增显式绑定（pB 与 E02 v2.1），正文不变
+	win1BaseB := expectedFromDTO(draftB)
+	win2BaseB := expectedFromDTO(draftB)
+	newPapers := []string{"pA", "pB"}
+	newExps := []string{"E01 v1.0", "E02 v2.1"}
+	draftB2, err := repSvc.UpdateReport(ctx, "proj-a", draftA.ID, UpdateReportInput{
+		BoundPaperIDs:            &newPapers,
+		BoundExpVersions:         &newExps,
+		ExpectedTitle:            win1BaseB.ExpectedTitle,
+		ExpectedBackgroundMd:     win1BaseB.ExpectedBackgroundMd,
+		ExpectedResultsMd:        win1BaseB.ExpectedResultsMd,
+		ExpectedNextPlanMd:       win1BaseB.ExpectedNextPlanMd,
+		ExpectedBoundPaperIDs:    win1BaseB.ExpectedBoundPaperIDs,
+		ExpectedBoundExpVersions: win1BaseB.ExpectedBoundExpVersions,
+	})
+	if err != nil {
+		t.Fatalf("window 1 explicit binding update failed: %v", err)
+	}
+
+	// 窗口 2 仍持旧绑定基准 win2BaseB 保存或提交 -> 必须返回 409/40901 且保留窗口 1 的新显式绑定
+	_, bindSaveErr := repSvc.UpdateReport(ctx, "proj-a", draftA.ID, UpdateReportInput{
+		BackgroundMd:             &bgC,
+		ExpectedTitle:            win2BaseB.ExpectedTitle,
+		ExpectedBackgroundMd:     win2BaseB.ExpectedBackgroundMd,
+		ExpectedResultsMd:        win2BaseB.ExpectedResultsMd,
+		ExpectedNextPlanMd:       win2BaseB.ExpectedNextPlanMd,
+		ExpectedBoundPaperIDs:    win2BaseB.ExpectedBoundPaperIDs,
+		ExpectedBoundExpVersions: win2BaseB.ExpectedBoundExpVersions,
+	})
+	if appErr, ok := AsAppError(bindSaveErr); !ok || appErr.Status != 409 || appErr.Code != 40901 {
+		t.Fatalf("expected 409/40901 when explicit bindings changed in other window (save), got %v", bindSaveErr)
+	}
+	_, bindSubmitErr := repSvc.SubmitReport(ctx, "proj-a", draftA.ID, win2BaseB)
+	if appErr, ok := AsAppError(bindSubmitErr); !ok || appErr.Status != 409 || appErr.Code != 40901 {
+		t.Fatalf("expected 409/40901 when explicit bindings changed in other window (submit), got %v", bindSubmitErr)
+	}
+
+	var rowAfterBindConflict model.StageReport
+	if err := db.Where("id = ?", draftA.ID).Take(&rowAfterBindConflict).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rowAfterBindConflict.ReviewStatus != "draft" ||
+		rowAfterBindConflict.BackgroundMd != draftB2.BackgroundMd ||
+		!strings.Contains(rowAfterBindConflict.BoundPaperIDsJSON, "pB") ||
+		!strings.Contains(rowAfterBindConflict.BoundExpVersionsJSON, "E02 v2.1") {
+		t.Fatalf("expected explicit bindings from B2 preserved intact, got %+v", rowAfterBindConflict)
+	}
+}
+
+func TestNoteService_ConcurrentCreateFromQA_SingleRecordSameID(t *testing.T) {
+	db := openSeededServiceDB(t)
+	ev := NewEvidenceService(db)
+	noteSvc := NewNoteService(db, ev)
+	ctx := context.Background()
+
+	if err := db.Create(&model.QASession{
+		ID:        "qa-sess-race",
+		ProjectID: "proj-a",
+		Title:     "并发转存回归会话",
+		UpdatedAt: model.Now(),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.QAMessage{
+		ID:              "qa-msg-race",
+		ProjectID:       "proj-a",
+		SessionID:       "qa-sess-race",
+		ClientRequestID: "req-race-1",
+		InputHash:       "hash-race-1",
+		StartedAt:       model.Now(),
+		Role:            "assistant",
+		Status:          "completed",
+		Content:         "两阶段重排在低资源场景下显著降低尾部延迟。",
+		CitationsJSON:   `[{"kind":"paper","target_id":"pA","label":"论文A p.4","page_no":4,"verified":true}]`,
+		ModelTier:       "reasoning",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 同步屏障：确保两个并发调用均已完成前置空查询后再同时执行冲突安全插入
+	ready := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	noteSvc.beforeCreateFromQAInsert = func() {
+		ready <- struct{}{}
+		<-release
+	}
+
+	type result struct {
+		id  string
+		err error
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			id, err := noteSvc.CreateFromQA(ctx, "proj-a", "qa-msg-race")
+			results <- result{id: id, err: err}
+		}()
+	}
+
+	for range 2 {
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			releaseOnce.Do(func() { close(release) })
+			t.Fatal("timed out waiting for both concurrent CreateFromQA calls to pass pre-check")
+		}
+	}
+	releaseOnce.Do(func() { close(release) })
+
+	r1 := <-results
+	r2 := <-results
+	if r1.err != nil || r2.err != nil {
+		t.Fatalf("expected both concurrent CreateFromQA calls to succeed, got err1=%v err2=%v", r1.err, r2.err)
+	}
+	wantID := deterministicQANoteID("proj-a", "qa-msg-race")
+	if r1.id != wantID || r2.id != wantID || r1.id != r2.id {
+		t.Fatalf("expected both calls to return deterministic ID %q, got %q and %q", wantID, r1.id, r2.id)
+	}
+
+	var count int64
+	if err := db.Model(&model.Note{}).
+		Where("project_id = ? AND (id = ? OR task_ref = ?)", "proj-a", wantID, "QA:qa-msg-race").
+		Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 converted note row in DB, got %d", count)
 	}
 }

@@ -16,6 +16,11 @@ import (
 	"researchai/internal/service"
 )
 
+func jsonQuote(s string) string {
+	raw, _ := json.Marshal(s)
+	return string(raw)
+}
+
 type stubModelRouter struct {
 	fn    func(attempt int, tier, side, prompt string, write func(string) error) (*service.Usage, error)
 	calls int
@@ -468,11 +473,52 @@ func TestM4_ExperimentsAndReports_A06_A07_And_SourceRemoved(t *testing.T) {
 		t.Fatalf("unexpected generated report: %+v", genRep)
 	}
 
-	// 4b. 提交前若前端携带陈旧草稿基准（跨窗口已被保存修改），明确返回 409/40901
+	// 4b. 先后到达跨窗口防覆盖：窗口 1 先保存 B，窗口 2 再携带初始草稿基准保存 C 或提交均返回 409/40901，且 B 未被覆盖
+	rrSaveB := env.call("PUT", "/projects/proj-a/reports/"+genRep.ID, `{
+		"background_md":"窗口1已保存的新版研究背景 [[paper:pA:4|论文A p.4]]",
+		"bound_paper_ids":["pA","pB"],
+		"expected_background_md":`+jsonQuote(genRep.BackgroundMd)+`
+	}`, env.stuTok, "proj-a")
+	if rrSaveB.Code != 200 {
+		t.Fatalf("expected 200 saving report B in window 1, got %d %s", rrSaveB.Code, rrSaveB.Body.String())
+	}
+	_, savedB := decodeEnvelope[service.StageReportDTO](t, rrSaveB)
+
+	rrStalePutText := env.call("PUT", "/projects/proj-a/reports/"+genRep.ID, `{
+		"background_md":"窗口2基于旧草稿尝试覆盖的 C",
+		"expected_background_md":`+jsonQuote(genRep.BackgroundMd)+`
+	}`, env.stuTok, "proj-a")
+	stalePutCode, _ := decodeEnvelope[any](t, rrStalePutText)
+	if rrStalePutText.Code != 409 || stalePutCode != 40901 {
+		t.Fatalf("expected 409/40901 on stale PUT from window 2, got HTTP %d code=%d body=%s", rrStalePutText.Code, stalePutCode, rrStalePutText.Body.String())
+	}
+
+	rrStalePutBind := env.call("PUT", "/projects/proj-a/reports/"+genRep.ID, `{
+		"background_md":"窗口2携带过期显式绑定的 C",
+		"expected_background_md":`+jsonQuote(savedB.BackgroundMd)+`,
+		"expected_bound_paper_ids":["pA"]
+	}`, env.stuTok, "proj-a")
+	staleBindCode, _ := decodeEnvelope[any](t, rrStalePutBind)
+	if rrStalePutBind.Code != 409 || staleBindCode != 40901 {
+		t.Fatalf("expected 409/40901 on stale bound_paper_ids PUT, got HTTP %d code=%d body=%s", rrStalePutBind.Code, staleBindCode, rrStalePutBind.Body.String())
+	}
+
 	rrStaleSub := env.call("POST", "/projects/proj-a/reports/"+genRep.ID+"/submit", `{"expected_background_md":"过时的旧草稿内容"}`, env.stuTok, "proj-a")
 	staleCode, _ := decodeEnvelope[any](t, rrStaleSub)
 	if rrStaleSub.Code != 409 || staleCode != 40901 {
 		t.Fatalf("expected 409/40901 submitting with stale expected_background_md, got HTTP %d code=%d body=%s", rrStaleSub.Code, staleCode, rrStaleSub.Body.String())
+	}
+
+	rrCheckB := env.call("GET", "/projects/proj-a/reports", "", env.stuTok, "proj-a")
+	_, checkList := decodeEnvelope[[]service.StageReportDTO](t, rrCheckB)
+	verifiedBIntact := false
+	for _, item := range checkList {
+		if item.ID == genRep.ID && item.ReviewStatus == "draft" && item.BackgroundMd == savedB.BackgroundMd {
+			verifiedBIntact = true
+		}
+	}
+	if !verifiedBIntact {
+		t.Fatalf("expected report B to remain intact after stale window save/submit rejections: %+v", checkList)
 	}
 
 	// 5. 提交冻结（单向只读：不修改未同步的 E03 v1.0；重复 submit 幂等；冻结后 PUT 返回 409/40901）

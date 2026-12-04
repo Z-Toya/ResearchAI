@@ -1,4 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { setupServer } from 'msw/node';
+import { createElement } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { TooltipProvider } from '@/components/ui/Tooltip';
+import { StageReportPage } from '@/features/experiments/StageReportPage';
+import { authAndProjectHandlers } from '@/mocks/handlers/authAndProjects';
+import { literatureAndNotesHandlers } from '@/mocks/handlers/literatureAndNotes';
+import { planningAndExecHandlers } from '@/mocks/handlers/planningAndExec';
+import { resetMockDb } from '@/mocks/state';
+import {
+  listReports,
+  submitReport,
+  toExpectedReportDraft,
+  updateReport,
+} from '@/services/api/reports';
 import {
   buildReportMarkdown,
   computeNextExperimentVersion,
@@ -7,6 +24,7 @@ import {
   isNotImplementedError,
   m4Routes,
 } from '@/services/m4CrossModule';
+import { useUiStore } from '@/stores/useUiStore';
 import { API_ERROR_CODES, ApiError } from '@/types/api';
 import type { StageReport } from '@/types/domain';
 
@@ -151,5 +169,152 @@ describe('buildReportMarkdown', () => {
     expect(md).toContain('- [已核验]（文献）论文A p.4 — 候选窗口控制在 20 条以内');
     expect(md).toContain('- [来源已移除]（文献）论文D p.2 — 来源已移除');
     expect(md).toContain('- [待核实]（文献）论文B p.99');
+  });
+});
+
+describe('StageReportPage cross-window optimistic locking (PR #9)', () => {
+  const mswServer = setupServer(
+    ...authAndProjectHandlers,
+    ...literatureAndNotesHandlers,
+    ...planningAndExecHandlers,
+  );
+
+  beforeAll(() => {
+    mswServer.listen({ onUnhandledRequest: 'error' });
+  });
+
+  afterEach(() => {
+    cleanup();
+    mswServer.resetHandlers();
+    resetMockDb();
+    useUiStore.setState({ toasts: [] });
+  });
+
+  afterAll(() => {
+    mswServer.close();
+  });
+
+  function mountReportWindow(reportId: string) {
+    const qc = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    return render(
+      createElement(
+        QueryClientProvider,
+        { client: qc },
+        createElement(
+          TooltipProvider,
+          null,
+          createElement(
+            MemoryRouter,
+            { initialEntries: [`/student/proj-a/experiments/report/${reportId}`] },
+            createElement(
+              Routes,
+              null,
+              createElement(Route, {
+                path: '/student/:projectId/experiments/report/:reportId?',
+                element: createElement(StageReportPage),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  it('rejects sequential stale window save and save-then-submit with 409 without overwriting B', async () => {
+    const initialList = await listReports('proj-a');
+    const draftA = initialList.find((r) => r.review_status === 'draft')!;
+    expect(draftA).toBeDefined();
+
+    // 两个独立浏览器窗口同时打开草稿 A
+    const win1 = mountReportWindow(draftA.id);
+    const win2 = mountReportWindow(draftA.id);
+
+    await waitFor(() => {
+      expect(within(win1.container).getByRole('button', { name: '编辑草稿' })).toBeInTheDocument();
+      expect(within(win2.container).getByRole('button', { name: '编辑草稿' })).toBeInTheDocument();
+    });
+
+    // 窗口 2 先进入编辑态并基于 A 修改为 C（尚未点击保存/提交）
+    fireEvent.click(within(win2.container).getByRole('button', { name: '编辑草稿' }));
+    const win2BgInput = win2.container.querySelectorAll('textarea')[0]!;
+    fireEvent.change(win2BgInput, { target: { value: '窗口2基于旧版A编辑的草稿C' } });
+
+    // 窗口 1 基于 A 修改为 B 并先完成保存落库
+    const textB = '窗口1已保存的新版研究背景B [[paper:pA:4|论文A p.4]]';
+    fireEvent.click(within(win1.container).getByRole('button', { name: '编辑草稿' }));
+    const win1BgInput = win1.container.querySelectorAll('textarea')[0]!;
+    fireEvent.change(win1BgInput, { target: { value: textB } });
+    fireEvent.click(within(win1.container).getByRole('button', { name: '保存草稿' }));
+
+    await waitFor(async () => {
+      const latest = (await listReports('proj-a')).find((r) => r.id === draftA.id)!;
+      expect(latest.background_md).toBe(textB);
+    });
+
+    // 窗口 2 随后点击“提交导师审阅 -> 自动保存并提交冻结”：第 1 步保存必须携带基准 A 并因 409 中止，绝不覆盖 B
+    useUiStore.setState({ toasts: [] });
+    fireEvent.click(within(win2.container).getByRole('button', { name: '提交导师审阅' }));
+    const confirmSubmitBtn = await waitFor(() =>
+      within(document.body).getByRole('button', { name: '自动保存并提交冻结' }),
+    );
+    fireEvent.click(confirmSubmitBtn);
+
+    await waitFor(() => {
+      const errorToasts = useUiStore.getState().toasts.filter((t) => t.tone === 'error');
+      expect(errorToasts.length).toBeGreaterThan(0);
+    });
+
+    const afterSubmitAttempt = (await listReports('proj-a')).find((r) => r.id === draftA.id)!;
+    expect(afterSubmitAttempt.review_status).toBe('draft');
+    expect(afterSubmitAttempt.background_md).toBe(textB);
+
+    // 窗口 2 再点普通“保存草稿”：同样必须返回 409，不覆盖 B
+    useUiStore.setState({ toasts: [] });
+    fireEvent.click(within(win2.container).getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => {
+      const errorToasts = useUiStore.getState().toasts.filter((t) => t.tone === 'error');
+      expect(errorToasts.length).toBeGreaterThan(0);
+    });
+
+    const afterSaveAttempt = (await listReports('proj-a')).find((r) => r.id === draftA.id)!;
+    expect(afterSaveAttempt.review_status).toBe('draft');
+    expect(afterSaveAttempt.background_md).toBe(textB);
+  });
+
+  it('rejects stale explicit bound_paper_ids and bound_exp_versions with 409', async () => {
+    const draftA = (await listReports('proj-a')).find((r) => r.review_status === 'draft')!;
+    const staleExpected = toExpectedReportDraft(draftA);
+
+    // 窗口 1 显式新增绑定 pC（正文不变）
+    const updatedB = await updateReport('proj-a', draftA.id, {
+      bound_paper_ids: [...draftA.bound_paper_ids, 'pC'],
+      ...staleExpected,
+    });
+    expect(updatedB.bound_paper_ids).toContain('pC');
+
+    // 窗口 2 持旧显式绑定预期值保存或提交均返回 409/40901
+    await expect(
+      updateReport('proj-a', draftA.id, {
+        background_md: '尝试覆盖新绑定的旧窗口修改',
+        ...staleExpected,
+      }),
+    ).rejects.toMatchObject({
+      http_status: 409,
+      code: API_ERROR_CODES.CONFLICT,
+    });
+
+    await expect(submitReport('proj-a', draftA.id, staleExpected)).rejects.toMatchObject({
+      http_status: 409,
+      code: API_ERROR_CODES.CONFLICT,
+    });
+
+    const latest = (await listReports('proj-a')).find((r) => r.id === draftA.id)!;
+    expect(latest.review_status).toBe('draft');
+    expect(latest.bound_paper_ids).toContain('pC');
   });
 });

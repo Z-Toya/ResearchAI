@@ -487,7 +487,7 @@ func buildDeterministicKeypoints(paper model.Paper, pages []model.PaperPage) []r
 		if strings.Contains(pg.Content, "温度=") || strings.Contains(pg.Content, "temperature=") {
 			pno := pg.PageNo
 			hyperPage = &pno
-			hyperVal = truncateRunes(pg.Content, 60)
+			hyperVal = clipRunes(pg.Content, 60)
 			hyperExcerpt = extractShortSnippet(pg.Content, 24)
 			hyperNotMentioned = false
 			break

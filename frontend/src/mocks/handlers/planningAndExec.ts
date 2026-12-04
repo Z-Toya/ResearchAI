@@ -116,6 +116,74 @@ function hydrateMockReport(project: ProjectSeed, report: StageReport): StageRepo
   };
 }
 
+function normalizeUniqueStrings(list: string[] | undefined): string[] {
+  if (!list) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function matchesMockExpectedDraft(
+  current: StageReport,
+  expected: {
+    expected_title?: string;
+    expected_background_md?: string;
+    expected_results_md?: string;
+    expected_next_plan_md?: string;
+    expected_bound_paper_ids?: string[];
+    expected_bound_exp_versions?: string[];
+  },
+): boolean {
+  if (expected.expected_title !== undefined && expected.expected_title !== current.title) {
+    return false;
+  }
+  if (
+    expected.expected_background_md !== undefined &&
+    expected.expected_background_md !== current.background_md
+  ) {
+    return false;
+  }
+  if (
+    expected.expected_results_md !== undefined &&
+    expected.expected_results_md !== current.results_md
+  ) {
+    return false;
+  }
+  if (
+    expected.expected_next_plan_md !== undefined &&
+    expected.expected_next_plan_md !== current.next_plan_md
+  ) {
+    return false;
+  }
+  if (expected.expected_bound_paper_ids !== undefined) {
+    const actualPapers = normalizeUniqueStrings(current.bound_paper_ids);
+    const wantPapers = normalizeUniqueStrings(expected.expected_bound_paper_ids);
+    if (
+      actualPapers.length !== wantPapers.length ||
+      actualPapers.some((v, idx) => v !== wantPapers[idx])
+    ) {
+      return false;
+    }
+  }
+  if (expected.expected_bound_exp_versions !== undefined) {
+    const actualExps = normalizeUniqueStrings(current.bound_exp_versions);
+    const wantExps = normalizeUniqueStrings(expected.expected_bound_exp_versions);
+    if (
+      actualExps.length !== wantExps.length ||
+      actualExps.some((v, idx) => v !== wantExps[idx])
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function computeCompositeScore(
   meaning: number,
   innovation: number,
@@ -498,12 +566,37 @@ export const planningAndExecHandlers = [
     if ('error' in resolved) return resolved.error;
     const idx = resolved.project.reports.findIndex((r) => r.id === params.rid);
     if (idx === -1) return fail(404, API_ERROR_CODES.NOT_FOUND, '报告不存在');
-    const rep = resolved.project.reports[idx]!;
-    if (rep.review_status !== 'draft') {
+    const current = hydrateMockReport(resolved.project, resolved.project.reports[idx]!);
+    if (current.review_status !== 'draft') {
       return fail(409, API_ERROR_CODES.CONFLICT, '已提交的报告处于冻结只读状态');
     }
-    const body = (await request.json()) as Partial<StageReport>;
-    const updated = hydrateMockReport(resolved.project, { ...rep, ...body });
+    const body = (await request.json()) as Partial<StageReport> & {
+      expected_title?: string;
+      expected_background_md?: string;
+      expected_results_md?: string;
+      expected_next_plan_md?: string;
+      expected_bound_paper_ids?: string[];
+      expected_bound_exp_versions?: string[];
+    };
+    if (!matchesMockExpectedDraft(current, body)) {
+      return fail(
+        409,
+        API_ERROR_CODES.CONFLICT,
+        '报告草稿已被其他窗口更新，请刷新核对最新内容后再保存',
+      );
+    }
+    const nextDraft: StageReport = {
+      ...current,
+      ...(body.title !== undefined ? { title: body.title.trim() } : {}),
+      ...(body.background_md !== undefined ? { background_md: body.background_md } : {}),
+      ...(body.results_md !== undefined ? { results_md: body.results_md } : {}),
+      ...(body.next_plan_md !== undefined ? { next_plan_md: body.next_plan_md } : {}),
+      ...(body.bound_paper_ids !== undefined ? { bound_paper_ids: body.bound_paper_ids } : {}),
+      ...(body.bound_exp_versions !== undefined
+        ? { bound_exp_versions: body.bound_exp_versions }
+        : {}),
+    };
+    const updated = hydrateMockReport(resolved.project, nextDraft);
     resolved.project.reports[idx] = updated;
     return ok(updated);
   }),
@@ -513,30 +606,27 @@ export const planningAndExecHandlers = [
     if ('error' in resolved) return resolved.error;
     const idx = resolved.project.reports.findIndex((r) => r.id === params.rid);
     if (idx === -1) return fail(404, API_ERROR_CODES.NOT_FOUND, '报告不存在');
-    const rep = resolved.project.reports[idx]!;
+    const current = hydrateMockReport(resolved.project, resolved.project.reports[idx]!);
     const body = (await request.json().catch(() => ({}))) as {
       expected_title?: string;
       expected_background_md?: string;
       expected_results_md?: string;
       expected_next_plan_md?: string;
+      expected_bound_paper_ids?: string[];
+      expected_bound_exp_versions?: string[];
     };
-    if (
-      (body.expected_title !== undefined && body.expected_title !== rep.title) ||
-      (body.expected_background_md !== undefined && body.expected_background_md !== rep.background_md) ||
-      (body.expected_results_md !== undefined && body.expected_results_md !== rep.results_md) ||
-      (body.expected_next_plan_md !== undefined && body.expected_next_plan_md !== rep.next_plan_md)
-    ) {
+    if (!matchesMockExpectedDraft(current, body)) {
       return fail(
         409,
         API_ERROR_CODES.CONFLICT,
         '报告草稿已被其他窗口更新，请刷新核对最新内容后再提交',
       );
     }
-    if (rep.review_status === 'draft') {
-      rep.review_status = 'submitted';
-      rep.submitted_at = '刚刚';
-    }
-    const hydrated = hydrateMockReport(resolved.project, rep);
+    const nextReport: StageReport =
+      current.review_status === 'draft'
+        ? { ...current, review_status: 'submitted', submitted_at: '刚刚' }
+        : current;
+    const hydrated = hydrateMockReport(resolved.project, nextReport);
     resolved.project.reports[idx] = hydrated;
     return ok(hydrated);
   }),
