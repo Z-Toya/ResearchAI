@@ -76,6 +76,11 @@
   },
   {
     "method": "POST",
+    "path": "/api/v1/projects/:id/planning/candidates/:cid/unselect",
+    "access": "student"
+  },
+  {
+    "method": "POST",
     "path": "/api/v1/projects/:id/planning/candidates/:cid/approve",
     "access": "student"
   },

@@ -14,6 +14,7 @@
   "planning_candidates":{
     "review_queue":{"query":{"pending":true,"mode":"job"},"item":{"pending_review":true,"scope_basis":"说明候选与导师范围的对应关系"}},
     "approve":{"body":{},"conflict":{"status":409,"code":40901}},
+    "unselect":{"body":{},"data":{"unselected_candidate_id":"c1","research_question":"","cleared_stage_count":4,"schedule_version":"v3.0"},"conflict":{"status":409,"code":40901}},
     "score_adjustment":{"body":{"score_meaning":4.5,"score_innovation":4.2,"reason":"补充文献对照后的判断"},"bounds":{"min":1,"max":5,"max_delta_from_suggested":1}}
   },
   "schedule_sources":{
