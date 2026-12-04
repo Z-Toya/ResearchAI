@@ -46,6 +46,67 @@ func setupTestDB(t *testing.T) (*ScheduleManager, *PlanningManager) {
 	return NewScheduleManager(db), NewPlanningManager(db, cfg, nil)
 }
 
+func TestBlankProjectStartsWithWorkInProgress(t *testing.T) {
+	schedule, planning := setupTestDB(t)
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name      string
+		model     ModelRouter
+		input     GenerateStagesInput
+		wantCount int
+	}{
+		{name: "template without a model", wantCount: 4},
+		{
+			name:      "model returns an unsupported completion",
+			model:     &stubModelRouter{reply: `[{"title":"准备基线","status":"done"},{"title":"验证结果","status":"in_progress"}]`},
+			input:     GenerateStagesInput{ForceRegenerate: true},
+			wantCount: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectID := model.ID()
+			err := planning.DB.Exec(
+				"INSERT INTO projects(id, code, student_id, mentor_id, name) SELECT ?, 'NEW', student_id, mentor_id, '空白课题' FROM projects WHERE id='proj-a'",
+				projectID,
+			).Error
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := planning.Cfg
+			cfg.Router.Mode = "live"
+			manager := NewPlanningManager(planning.DB, cfg, tc.model)
+			drafts, err := manager.GenerateStageDrafts(ctx, projectID, "blank-plan", tc.input)
+			if err != nil || len(drafts) != tc.wantCount {
+				t.Fatalf("generate blank schedule: %+v, %v", drafts, err)
+			}
+			for i, draft := range drafts {
+				want := "pending"
+				if i == 0 {
+					want = "in_progress"
+				}
+				if draft.Status != want {
+					t.Fatalf("draft %d status = %q, want %q", i+1, draft.Status, want)
+				}
+			}
+			if _, err := manager.ConfirmStages(ctx, projectID, ConfirmStagesInput{
+				BaseVersion: drafts[0].BaseVersion, Stages: drafts,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := schedule.GetSchedule(ctx, projectID)
+			if err != nil || len(saved.Stages) != len(drafts) {
+				t.Fatalf("read saved schedule: %+v, %v", saved, err)
+			}
+			for i, stage := range saved.Stages {
+				if stage.Status != drafts[i].Status {
+					t.Fatalf("saved stage %d status = %q, want %q", i+1, stage.Status, drafts[i].Status)
+				}
+			}
+		})
+	}
+}
+
 func TestComputeCompositeScore(t *testing.T) {
 	m, i, f := 4.5, 4.0, 4.8
 	job := ComputeCompositeScore("ready", &m, &i, &f, "job")

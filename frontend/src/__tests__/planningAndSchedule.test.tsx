@@ -20,11 +20,13 @@ import { mentorAndRouterHandlers } from '@/mocks/handlers/mentorAndRouter';
 import { planningAndExecHandlers } from '@/mocks/handlers/planningAndExec';
 import { qaHandlers } from '@/mocks/handlers/qa';
 import { getMockDb, resetMockDb, saveMockScheduleVersion } from '@/mocks/state';
-import { importQaIdeaToPlanning } from '@/services/api/planning';
+import { confirmPlanningStages, generatePlanningStages, importQaIdeaToPlanning } from '@/services/api/planning';
+import { createProject } from '@/services/api/projects';
 import { convertQaMessage } from '@/services/api/qa';
 import { adoptRecommendation } from '@/services/api/recommendations';
 import {
   fetchScheduleSlotsForArchive,
+  getSchedule,
   uploadArchiveFileToScheduleStage,
 } from '@/services/api/schedule';
 import { useMentorNoticeStore } from '@/stores/useMentorNoticeStore';
@@ -63,8 +65,8 @@ function renderWithProject(path: string, element: ReactNode) {
           <Route path="/student/:projectId/planning/conditions" element={element} />
           <Route path="/student/:projectId/planning/candidates" element={element} />
           <Route path="/student/:projectId/planning/stages" element={element} />
-          <Route path="/student/:projectId/experiments/schedule" element={element} />
-          <Route path="/student/:projectId/experiments/archives" element={element} />
+          <Route path="/student/:projectId/experiments/schedule" element={<ExperimentSchedulePage />} />
+          <Route path="/student/:projectId/experiments/archives" element={<ExperimentArchivesPage />} />
           <Route path="/student/:projectId/planning/studio" element={element} />
           <Route path="/student/:projectId/qa" element={<QaPage />} />
           <Route path="/mentor/overview" element={<MentorOverviewPage />} />
@@ -336,7 +338,27 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
     expect((await screen.findAllByText(/模拟模型 qwen-long 响应/)).length).toBeGreaterThanOrEqual(1);
   });
 
-  it('reads experiment archive materials to determine stage completion, opens stage details via 详情 tag, and exposes experimental achievements to mentor', async () => {
+  it('starts a new schedule without mentor feedback or finished work', async () => {
+    const project = await createProject({
+      name: '空白课题',
+      field: '',
+      gpu_spec: '',
+      career_goal: '',
+      research_question: '',
+    });
+    const stored = getMockDb().projects[project.id]!;
+    expect(stored.feedbacks).toEqual([]);
+    expect(stored.experiments).toEqual([]);
+    expect(stored.stages).toEqual([]);
+
+    const drafts = await generatePlanningStages(project.id);
+    const expected = ['in_progress', 'pending', 'pending', 'pending'];
+    expect(drafts.map((stage) => stage.status)).toEqual(expected);
+    await confirmPlanningStages(project.id, drafts);
+    expect((await getSchedule(project.id)).stages.map((stage) => stage.status)).toEqual(expected);
+  });
+
+  it('shows the revised schedule in archives, accepts stage files there and exposes them to the mentor', async () => {
     renderWithProject('/student/proj-a/experiments/schedule', <ExperimentSchedulePage />);
     expect(await screen.findByText('实验档案材料读取与自动进入排期接口')).toBeInTheDocument();
     expect(await screen.findByText(/已检测到实验档案材料/)).toBeInTheDocument();
@@ -346,21 +368,10 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
     await waitFor(() => {
       expect(getMockDb().projects['proj-a']!.stages[0]?.deliverables?.length).toBeGreaterThan(0);
     });
-    // Deliverables and stage breakdown stay hidden until clicking the row's 详情 tag
-    expect(screen.queryByText('E01_v1.0_实验档案结果.md')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'E01 详情' }));
-    expect(await screen.findByText('E01_v1.0_实验档案结果.md')).toBeInTheDocument();
-
-    // Student modifies the auto-imported experiment result file note & content
-    fireEvent.click(screen.getByRole('button', { name: '修改成果 E01_v1.0_实验档案结果.md' }));
-    const editNoteInput = screen.getByLabelText('编辑结果说明');
-    fireEvent.change(editNoteInput, {
-      target: { value: '基线评测指标已人工核对确认（召回率 78.4% · 31ms）' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
-    expect(
-      await screen.findByText(/基线评测指标已人工核对确认（召回率 78\.4% · 31ms）/),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: '前往实验档案提交成果' })).toBeInTheDocument();
+    expect(screen.queryByText(/阶段实验成果与结果文件/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('上传 E01 成果文件')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '收起细则' }));
 
     // Student also unlocks completed schedule rows and edits E01 deliverable description
@@ -382,6 +393,33 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
       ]));
     });
     expect(getMockDb().projects['proj-a']!.schedule_version).toBe(savedVersion);
+
+    fireEvent.click(screen.getByRole('button', { name: 'E01 详情' }));
+    fireEvent.click(screen.getByRole('link', { name: '前往实验档案提交成果' }));
+    const archiveStage = await screen.findByLabelText('E01 档案文件板块');
+    expect(archiveStage).toHaveTextContent('预期排期交付：E01 基线结果归档报告（已修订）');
+    expect(screen.getByRole('region', { name: '排期自动生成的实验档案文件板块' })).toHaveTextContent(
+      `读取排期 ${savedVersion}`,
+    );
+
+    fireEvent.click(within(archiveStage).getByRole('button', { name: '修改成果 E01_v1.0_实验档案结果.md' }));
+    fireEvent.change(within(archiveStage).getByLabelText('编辑结果说明'), {
+      target: { value: '基线评测指标已人工核对确认（召回率 78.4% · 31ms）' },
+    });
+    fireEvent.click(within(archiveStage).getByRole('button', { name: '保存修改' }));
+    expect(
+      await within(archiveStage).findByText(/基线评测指标已人工核对确认（召回率 78\.4% · 31ms）/),
+    ).toBeInTheDocument();
+
+    const file = new File(['实验结果'], 'baseline-result.md', { type: 'text/markdown' });
+    fireEvent.change(within(archiveStage).getByLabelText('上传 E01 成果文件'), {
+      target: { files: [file] },
+    });
+    fireEvent.click(within(archiveStage).getByRole('button', { name: '提交成果' }));
+    expect(await within(archiveStage).findByText(file.name)).toBeInTheDocument();
+    expect(getMockDb().projects['proj-a']!.stages[0]?.deliverables).toEqual(expect.arrayContaining([
+      expect.objectContaining({ filename: file.name, source_type: 'archive' }),
+    ]));
 
     // Mentor inspects student progress: compact summary shown, clicking E01 详情 reveals full deliverable note
     cleanup();

@@ -2156,6 +2156,12 @@ func (p *PlanningManager) GenerateStageDrafts(ctx context.Context, projectID, tr
 	}
 	for i := range drafts {
 		draft := &drafts[i]
+		if len(pctx.Stages) == 0 || input.ResetLocked {
+			draft.Status = "pending"
+			if i == 0 {
+				draft.Status = "in_progress"
+			}
+		}
 		draft.BaseVersion = pctx.ScheduleVersion
 		if draft.StageID == "" {
 			if stage, ok := stagesByCode[strings.TrimSpace(draft.TaskCode)]; ok {
@@ -2266,7 +2272,7 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
     "status": "pending"
   }
 ]
-其中 status 仅允许取 done / in_progress / refining / pending。
+新任务的 status 只能取 in_progress 或 pending。只有上下文中已经完成、且本次保留的历史任务可以标为 done。
 
 %s
 【学生个性化规划要求】
@@ -2315,7 +2321,7 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 				if strings.TrimSpace(drafts[i].WeekRange) == "" {
 					drafts[i].WeekRange = SlotsToWeekRange(clampInt(i, 0, 5), 1)
 				}
-				if !isValidTaskStatus(drafts[i].Status) {
+				if !isValidTaskStatus(drafts[i].Status) || drafts[i].Status == "done" {
 					drafts[i].Status = "pending"
 				}
 				if strings.TrimSpace(drafts[i].StageLabel) == "" {
@@ -2397,7 +2403,7 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 	}
 
 	notice := formatFallbackReason(p.Cfg.Router.Mode, llmErr)
-	if !input.ForceRegenerate && userPrompt == "" && input.StageCount == 0 && input.TotalWeeks == 0 {
+	if !input.ForceRegenerate && !input.ResetLocked && userPrompt == "" && input.StageCount == 0 && input.TotalWeeks == 0 {
 		fallback := buildTemplateStageDrafts(pctx.Project, pctx.Config, pctx.SelectedTitle, pctx.Stages)
 		for i := range fallback {
 			fallback[i].AISource = "fallback"

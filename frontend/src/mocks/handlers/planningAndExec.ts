@@ -1388,18 +1388,20 @@ export const planningAndExecHandlers = [
     const quickFirst = body.include_quick_validation_phase !== false;
     const project = resolved.project;
     const currentByCode = new Map(project.stages.map((task) => [task.task_code, task]));
-    const withRevision = (draft: PlanningStageDraft) => {
+    const freshSchedule = project.stages.length === 0 || body.reset_locked;
+    const withRevision = (draft: PlanningStageDraft, index: number) => {
       const task = currentByCode.get(draft.task_code);
+      const initialStatus = index === 0 ? 'in_progress' : 'pending';
+      const proposedStatus = draft.status === 'done' ? 'pending' : draft.status;
       return {
         ...draft,
         stage_id: task?.id,
         base_version: project.schedule_version,
         deliverables: task?.deliverables ?? [],
-        status: body.reset_locked ? (draft.status === 'done' ? 'in_progress' : draft.status) : (task?.status ?? draft.status),
+        status: freshSchedule ? initialStatus : (task?.status ?? proposedStatus),
       };
     };
-    if (!body.force_regenerate && !body.reset_locked && !body.prompt?.trim() && !body.total_weeks && !body.stage_count) {
-      if (project.stages.length === 0) return ok(project.stage_drafts.map(withRevision));
+    if (!freshSchedule && !body.force_regenerate && !body.prompt?.trim() && !body.total_weeks && !body.stage_count) {
       return ok(project.stages.slice(0, 6).map((task) => ({
         id: task.id,
         stage_id: task.id,
@@ -1426,7 +1428,6 @@ export const planningAndExecHandlers = [
         body.reset_locked && customTopic
           ? `${d.task_code} 围绕「${customTopic.slice(0, 14)}」的阶段${idx + 1}验证`
           : d.title,
-      status: body.reset_locked && d.status === 'done' ? ('in_progress' as const) : d.status,
       description:
         d.status === 'done' && !body.reset_locked
           ? d.description
@@ -1465,7 +1466,7 @@ export const planningAndExecHandlers = [
       if (task?.status === 'done' && !body.reset_locked) {
         return withRevision({
           ...draft, title: task.title, week_range: task.week_range, deliverable: task.deliverable,
-        });
+        }, index);
       }
       const start = Math.floor(index * totalWeeks / count) + 1;
       const end = Math.max(start, Math.floor((index + 1) * totalWeeks / count));
@@ -1512,7 +1513,7 @@ export const planningAndExecHandlers = [
           : isFollowupAfterQuickVal
             ? `正式展开完整科研实验（对第一阶段简单验证的完善与补充）：${draft.description}`
             : `直接开展完整详细的科研实验与过程记录：${draft.description}`,
-      });
+      }, index);
     });
     return ok(drafts);
   }),

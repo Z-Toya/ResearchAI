@@ -16,7 +16,6 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ErrorState } from '@/components/common/ErrorState';
 import { NotImplemented } from '@/components/common/NotImplemented';
-import { StageDeliverablesBox } from '@/components/common/StageDeliverablesBox';
 import { StatusTag } from '@/components/common/StatusTag';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { cnStageNum, resequenceStageDrafts } from '@/features/experiments/stageOrderUtils';
@@ -41,7 +40,6 @@ import { useUiStore } from '@/stores/useUiStore';
 import type {
   PlanningStageDraft,
   SelectableAIModel,
-  StageDeliverable,
   TaskStatus,
 } from '@/types/domain';
 
@@ -215,12 +213,13 @@ export function PlanningStagesPage() {
       setHasStructureChanges(false);
       void queryClient.invalidateQueries({ queryKey: qk.schedule(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.scheduleVersions(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.scheduleArchiveMaterials(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.mentorInspect(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.mentorOverview() });
       void refetch();
       pushToast(
-        `已确认阶段计划并写入排期（${res.version_tag}），现可直接上传各阶段成果文件，导师端已同步更新`,
+        `已确认阶段计划并写入排期（${res.version_tag}），可在实验档案中按阶段提交成果文件，导师端已同步更新`,
         'success',
       );
     },
@@ -428,37 +427,6 @@ export function PlanningStagesPage() {
     pushToast('已按当前卡片顺序重新顺延全部阶段编号与周次', 'success');
   };
 
-  const handleDeliverableUploaded = (draftId: string, created: StageDeliverable) => {
-    setEditableDrafts((prev) =>
-      prev.map((d) =>
-        d.id === draftId ? { ...d, deliverables: [...(d.deliverables ?? []), created] } : d,
-      ),
-    );
-  };
-
-  const handleDeliverableUpdated = (draftId: string, updated: StageDeliverable) => {
-    setEditableDrafts((prev) =>
-      prev.map((d) =>
-        d.id === draftId
-          ? {
-              ...d,
-              deliverables: (d.deliverables ?? []).map((x) => (x.id === updated.id ? updated : x)),
-            }
-          : d,
-      ),
-    );
-  };
-
-  const handleDeliverableDeleted = (draftId: string, delivId: string) => {
-    setEditableDrafts((prev) =>
-      prev.map((d) =>
-        d.id === draftId
-          ? { ...d, deliverables: (d.deliverables ?? []).filter((x) => x.id !== delivId) }
-          : d,
-      ),
-    );
-  };
-
   const firstDraft = editableDrafts[0];
   const hasDoneStage = editableDrafts.some((d) => d.status === 'done');
   const currentDirection =
@@ -640,7 +608,7 @@ export function PlanningStagesPage() {
               </label>
             </div>
             <div className="mt-0.5 text-[12px] text-[var(--muted)]">
-              支持上移/下移调整阶段顺位、删除自动顺延、指定顺位顶替新增阶段，以及直接提交或修改阶段成果文件。
+              支持调整阶段顺位、删除后自动顺延和指定位置新增阶段。确认后可在实验档案中按阶段提交成果。
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -918,20 +886,6 @@ export function PlanningStagesPage() {
                       </label>
                     </div>
                   )}
-                </div>
-
-                <div className="mt-3">
-                  <StageDeliverablesBox
-                    projectId={projectId}
-                    stageId={d.stage_id}
-                    taskCode={d.task_code}
-                    deliverables={d.deliverables}
-                    mode="student"
-                    compact
-                    onUploaded={(created) => handleDeliverableUploaded(d.id, created)}
-                    onUpdated={(updated) => handleDeliverableUpdated(d.id, updated)}
-                    onDeleted={(delivId) => handleDeliverableDeleted(d.id, delivId)}
-                  />
                 </div>
               </div>
             );

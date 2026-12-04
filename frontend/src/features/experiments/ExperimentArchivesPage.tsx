@@ -11,7 +11,7 @@ import { StatusTag } from '@/components/common/StatusTag';
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/Dialog';
 import { useProjectId } from '@/hooks/useProjectId';
 import { createExperiment, listExperiments, syncExperimentToMentor } from '@/services/api/experiments';
-import { fetchScheduleSlotsForArchive } from '@/services/api/schedule';
+import { inspectArchiveMaterials } from '@/services/api/schedule';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
@@ -42,9 +42,15 @@ export function ExperimentArchivesPage() {
     queryFn: () => listExperiments(projectId),
   });
 
-  const { data: scheduleArchiveSlots } = useQuery({
+  const {
+    data: scheduleArchiveSlots,
+    isLoading: scheduleLoading,
+    isError: scheduleError,
+    refetch: refetchSchedule,
+  } = useQuery({
     queryKey: qk.scheduleArchiveMaterials(projectId),
-    queryFn: () => fetchScheduleSlotsForArchive(projectId),
+    queryFn: () => inspectArchiveMaterials(projectId),
+    refetchOnMount: 'always',
   });
 
   const activeExp =
@@ -143,14 +149,16 @@ export function ExperimentArchivesPage() {
               <h2 className="text-[14.5px] font-bold text-[var(--navy-dark)]">
                 按进度排期自动生成的阶段文件归档板块
               </h2>
-              <StatusTag tone="blue">
-                读取排期 {scheduleArchiveSlots?.schedule_version ?? 'v1.0'} · 自动生成{' '}
-                {autoScheduleSections.length} 个阶段文件板块
-              </StatusTag>
+              {scheduleArchiveSlots && (
+                <StatusTag tone="blue">
+                  读取排期 {scheduleArchiveSlots.schedule_version} · 自动生成{' '}
+                  {autoScheduleSections.length} 个阶段文件板块
+                </StatusTag>
+              )}
               <StatusTag tone="teal">支持 Word / PDF / 图片 / Excel</StatusTag>
             </div>
             <p className="mt-1 text-[12px] text-[var(--muted)]">
-              实时读取「进度排期」中的全部阶段任务，每新增或调整一个排期阶段即在此处自动生成对应文件存放板块，可直接按阶段归档上传 Word、PDF、图片、Excel 等实验材料并与排期双向同步。
+              保存排期后，这里会按阶段显示任务、周期和预期交付物。请在对应阶段提交实验成果文件。
             </p>
           </div>
           <button
@@ -162,7 +170,11 @@ export function ExperimentArchivesPage() {
           </button>
         </div>
 
-        {autoScheduleSections.length === 0 ? (
+        {scheduleLoading ? (
+          <p className="py-3 text-[12px] text-[var(--muted)]">正在读取排期阶段…</p>
+        ) : scheduleError && !scheduleArchiveSlots ? (
+          <ErrorState message="读取排期阶段失败" onRetry={() => void refetchSchedule()} />
+        ) : autoScheduleSections.length === 0 ? (
           <div className="rounded-[9px] border border-dashed border-[var(--line-strong)] bg-[var(--surface-subtle)] px-4 py-6 text-center text-[12.5px] text-[var(--muted)]">
             当前暂无排期阶段，在科研规划或进度排期页新增阶段后将自动生成对应文件归档板块。
           </div>
@@ -207,7 +219,6 @@ export function ExperimentArchivesPage() {
                   taskCode={slot.task_code}
                   deliverables={slot.deliverables}
                   mode="student"
-                  sourceType="archive"
                   compact
                 />
               </div>

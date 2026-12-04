@@ -8,7 +8,6 @@ import {
   downloadStageDeliverable,
   updateStageDeliverable,
   uploadArchiveFileToScheduleStage,
-  uploadStageDeliverable,
 } from '@/services/api/schedule';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
@@ -35,11 +34,7 @@ interface StageDeliverablesBoxProps {
   taskCode: string;
   deliverables?: StageDeliverable[];
   mode: 'student' | 'mentor';
-  sourceType?: 'upload' | 'archive';
   compact?: boolean;
-  onUploaded?: (deliverable: StageDeliverable) => void;
-  onUpdated?: (deliverable: StageDeliverable) => void;
-  onDeleted?: (deliverableId: string) => void;
 }
 
 export function StageDeliverablesBox({
@@ -48,11 +43,7 @@ export function StageDeliverablesBox({
   taskCode,
   deliverables = [],
   mode,
-  sourceType = 'upload',
   compact = false,
-  onUploaded,
-  onUpdated,
-  onDeleted,
 }: StageDeliverablesBoxProps) {
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
@@ -82,18 +73,14 @@ export function StageDeliverablesBox({
     mutationFn: () => {
       if (!stageId) throw new Error('请先确认并写入排期后再提交成果文件');
       if (!selectedFile) throw new Error('请先选择要提交的成果文件');
-      if (sourceType === 'archive') {
-        return uploadArchiveFileToScheduleStage(projectId, stageId, selectedFile, {
-          note: noteInput || undefined,
-        });
-      }
-      return uploadStageDeliverable(projectId, stageId, selectedFile, noteInput);
+      return uploadArchiveFileToScheduleStage(projectId, stageId, selectedFile, {
+        note: noteInput,
+      });
     },
     onSuccess: (res) => {
       setSelectedFile(null);
       setNoteInput('');
       if (fileRef.current) fileRef.current.value = '';
-      onUploaded?.(res.deliverable);
       invalidateAll();
       pushToast(`已提交阶段 ${taskCode} 实验成果文件《${res.deliverable.filename}》，导师端已同步可见`, 'success');
     },
@@ -122,7 +109,6 @@ export function StageDeliverablesBox({
     },
     onSuccess: (res) => {
       setEditingId(null);
-      onUpdated?.(res.deliverable);
       invalidateAll();
       pushToast(`已保存成果文件《${res.deliverable.filename}》的修改，导师端同步更新`, 'success');
     },
@@ -142,7 +128,6 @@ export function StageDeliverablesBox({
     },
     onSuccess: (_res, deliverableId) => {
       if (editingId === deliverableId) setEditingId(null);
-      onDeleted?.(deliverableId);
       invalidateAll();
       pushToast('已移除该阶段成果文件', 'default');
     },
@@ -220,11 +205,6 @@ export function StageDeliverablesBox({
           <Paperclip className="h-3.5 w-3.5 text-[var(--primary-navy)]" />
           阶段实验成果与结果文件（{deliverables.length} 份）
         </span>
-        {mode === 'student' && !stageId && (
-          <span className="text-[11px] text-[var(--amber)]">
-            先点击上方「确认并写入排期」即可在此上传或同步结果文件
-          </span>
-        )}
       </div>
 
       {deliverables.length > 0 && (
@@ -246,7 +226,7 @@ export function StageDeliverablesBox({
                       </strong>
                       <StatusTag tone={isArchive ? 'blue' : 'neutral'}>
                         {isArchive
-                          ? `实验档案自动带入${item.version_tag ? ` · ${item.version_tag}` : ''}`
+                          ? `实验档案${item.version_tag ? ` · ${item.version_tag}` : ''}`
                           : '补充提交成果'}
                       </StatusTag>
                       <span className="text-[10.5px] text-[var(--muted)]">

@@ -4,10 +4,8 @@ import {
   ArrowUp,
   CheckCircle2,
   Cpu,
-  FlaskConical,
   FolderSync,
   History,
-  Link2,
   ListOrdered,
   Lock,
   MessageSquareWarning,
@@ -19,11 +17,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { AcceptanceCriteriaBox } from '@/components/common/AcceptanceCriteriaBox';
 import { ErrorState } from '@/components/common/ErrorState';
 import { NotImplemented } from '@/components/common/NotImplemented';
-import { StageDeliverablesBox } from '@/components/common/StageDeliverablesBox';
 import { StatusTag } from '@/components/common/StatusTag';
 import { VersionDiffSummaryBox } from '@/components/common/VersionDiffSummaryBox';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
@@ -84,7 +81,6 @@ export function ExperimentSchedulePage() {
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
-  const [simArchiveOpen, setSimArchiveOpen] = useState(false);
   const [unlockDone, setUnlockDone] = useState(false);
   const [autoResequence, setAutoResequence] = useState(true);
   const [draft, setDraft] = useState<ScheduleResponse>();
@@ -104,7 +100,6 @@ export function ExperimentSchedulePage() {
   const [newDetailedWork, setNewDetailedWork] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [detailStageId, setDetailStageId] = useState<string | null>(null);
-  const [apiSpecOpen, setApiSpecOpen] = useState(false);
 
   // Mentor feedback confirmation & student position selection state
   const [placingFeedback, setPlacingFeedback] = useState<MentorFeedback | null>(null);
@@ -137,16 +132,6 @@ export function ExperimentSchedulePage() {
     queryKey: qk.projectOverview(projectId),
     queryFn: () => getProjectOverview(projectId),
   });
-
-  // Lightweight integration helper to simulate/push a new Experiment Archive submission into schedule
-  const [simExpCode, setSimExpCode] = useState('E03');
-  const [simVersionTag, setSimVersionTag] = useState('v1.0');
-  const [simTitle, setSimTitle] = useState('核心改进单变量对照实验');
-  const [simEnv, setSimEnv] = useState('RTX 4090 (24GB) × 1 · 半精度');
-  const [simDataset, setSimDataset] = useState('标准基准评测集 v1.0');
-  const [simMetricScore, setSimMetricScore] = useState('91.6');
-  const [simLatency, setSimLatency] = useState('28.5');
-  const [simSummary, setSimSummary] = useState('完成单变量消融对比，主指标显著提升且响应耗时受控。');
 
   const {
     data: schedule,
@@ -225,61 +210,6 @@ export function ExperimentSchedulePage() {
         action.kind === 'toast' || action.kind === 'error_state'
           ? action.message
           : '从实验档案读取同步失败',
-        'error',
-      );
-    },
-  });
-
-  const submitSimArchiveMut = useMutation({
-    mutationFn: () =>
-      syncScheduleFromArchives(projectId, {
-        materials: [
-          {
-            exp_code: simExpCode.trim(),
-            version_tag: simVersionTag.trim() || 'v1.0',
-            title: simTitle.trim(),
-            env_params: simEnv.trim(),
-            dataset_version: simDataset.trim(),
-            dataset_verified: true,
-            summary: simSummary.trim(),
-            metrics: [
-              {
-                group_name: `${simExpCode.trim()} 基线组`,
-                recall_at_10: Math.max(0, (Number(simMetricScore) || 85) - 7.5),
-                rank_acc: 78.2,
-                latency_ms: (Number(simLatency) || 30) + 12,
-                remark_tag: '基线对照',
-                is_ours: false,
-              },
-              {
-                group_name: `${simExpCode.trim()} 本阶段改进方案`,
-                recall_at_10: Number(simMetricScore) || 91.6,
-                rank_acc: 86.4,
-                latency_ms: Number(simLatency) || 28.5,
-                remark_tag: '本方案',
-                is_ours: true,
-              },
-            ],
-          },
-        ],
-      }),
-    onSuccess: (res) => {
-      setSimArchiveOpen(false);
-      if (res.synced_count > 0) setDraft(res.schedule);
-      invalidateScheduleAndMentor();
-      pushToast(
-        res.synced_count > 0
-          ? `已同步 ${res.synced_count} 项实验档案材料到排期`
-          : `本次没有新增归档材料，当前排期版本为 ${res.schedule.current_version}`,
-        'success',
-      );
-    },
-    onError: (err) => {
-      const action = classifyApiError(err);
-      pushToast(
-        action.kind === 'toast' || action.kind === 'error_state'
-          ? action.message
-          : '接入实验档案材料失败',
         'error',
       );
     },
@@ -646,12 +576,6 @@ export function ExperimentSchedulePage() {
     setNewDetailedWork('');
   };
 
-  const handleSimArchiveSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    if (!simExpCode.trim() || !simTitle.trim()) return;
-    submitSimArchiveMut.mutate();
-  };
-
   const rows = draftStages.map((task) => ({ task, ...parseWeekRange(task.week_range) }));
   const lastWeek = Math.max(0, ...rows.map(({ weeks }) => weeks?.end ?? 0));
   const weekStep = Math.max(1, Math.ceil(lastWeek / 24));
@@ -733,7 +657,7 @@ export function ExperimentSchedulePage() {
         </div>
       </div>
 
-      {/* Experiment Archives -> Schedule Auto-Completion & Result File Sync Panel */}
+      {/* 实验档案进度同步 */}
       <div className="rounded-[12px] border border-[var(--line)] bg-white px-5 py-4 shadow-[var(--shadow-sm)]">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -752,27 +676,17 @@ export function ExperimentSchedulePage() {
               )}
             </div>
             <p className="mt-1 text-[12px] text-[var(--muted)]">
-              通过排期读取接口自动检测「实验档案」中已上交的实验批次与指标材料，自动判定阶段是否完成，并将对应实验结果文件带入排期（后续仍可自由修改，导师端同步可见）。
+              保存排期后，实验档案会生成对应的阶段归档区。这里可以读取档案中已登记的实验批次和进展。
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setApiSpecOpen((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-[7px] border border-[#93b4dc] bg-[#f4f8fe] px-2.5 py-1.5 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#e8f1fd]"
+            <Link
+              to={`/student/${projectId}/experiments/archives`}
+              className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[var(--surface-hover)]"
             >
-              <Link2 className="h-3.5 w-3.5" />
-              {apiSpecOpen ? '收起档案交互接口' : '实验档案双向接口说明'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSimArchiveOpen(true)}
-              className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--navy-dark)]"
-            >
-              <FlaskConical className="h-3.5 w-3.5 text-[var(--teal)]" />
-              联调接入实验材料
-            </button>
+              打开实验档案
+            </Link>
             <button
               type="button"
               disabled={syncArchivesMut.isPending}
@@ -784,38 +698,6 @@ export function ExperimentSchedulePage() {
             </button>
           </div>
         </div>
-
-        {apiSpecOpen && (
-          <div className="mt-3 rounded-[9px] border border-[#c9dbf3] bg-[#f8fbff] p-3 text-[11.5px] text-[var(--ink-secondary)]">
-            <div className="mb-1.5 font-bold text-[var(--navy-dark)]">
-              实验档案 ↔ 进度排期双向交互接口契约（供实验档案模块直接调用）
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="rounded border border-[#dce6f2] bg-white p-2.5">
-                <div className="font-semibold text-[var(--primary-navy)]">
-                  1. 读取排期阶段列表与期望交付物
-                </div>
-                <div className="mt-0.5 font-mono text-[11px] text-[var(--ink)]">
-                  GET /api/v1/projects/:id/schedule/archive-materials
-                </div>
-                <div className="mt-1 text-[11px] text-[var(--muted)]">
-                  返回当前排期版本号（{archiveSummary?.schedule_version || schedule.current_version}）、全部阶段（stage_id / task_code / week_range / expected_deliverable）及上传地址（前端可直接调用 <code className="rounded bg-[#eef4fc] px-1">fetchScheduleSlotsForArchive</code>）。
-                </div>
-              </div>
-              <div className="rounded border border-[#dce6f2] bg-white p-2.5">
-                <div className="font-semibold text-[var(--teal)]">
-                  2. 按排期阶段上传多格式档案文件
-                </div>
-                <div className="mt-0.5 font-mono text-[11px] text-[var(--ink)]">
-                  POST /api/v1/projects/:id/stages/:stage_id_or_code/deliverables
-                </div>
-                <div className="mt-1 text-[11px] text-[var(--muted)]">
-                  支持按 <code className="rounded bg-[#eef4fc] px-1">stage_id</code> 或 <code className="rounded bg-[#eef4fc] px-1">task_code</code>（如 E01）直接上传 <strong>Word (.doc/.docx)、PDF (.pdf)、图片 (.png/.jpg/.webp/.svg)、Excel (.xls/.xlsx/.csv)</strong> 等文件（前端可直接调用 <code className="rounded bg-[#eef4fc] px-1">uploadArchiveFileToScheduleStage</code>）。
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
 
         {archiveItems.length > 0 && (
           <div className="mt-3 grid grid-cols-2 gap-2.5">
@@ -1176,17 +1058,6 @@ export function ExperimentSchedulePage() {
                         }`}
                       >
                         详情
-                        {s.deliverables && s.deliverables.length > 0 && (
-                          <span
-                            className={`rounded-full px-1 text-[9.5px] ${
-                              detailStageId === s.id
-                                ? 'bg-white/25 text-white'
-                                : 'bg-[var(--teal)] text-white'
-                            }`}
-                          >
-                            {s.deliverables.length}
-                          </span>
-                        )}
                       </button>
                       {(() => {
                         const rowUnreadFbs = feedbacks.filter((fb) => {
@@ -1274,7 +1145,7 @@ export function ExperimentSchedulePage() {
             />
           </div>
           <span className="text-[11.5px] text-[var(--muted)]">
-            点击排期表各阶段左下角「详情」标签，可查看或编辑可行性快检、细致工作进程、详细内容与阶段成果文件
+            点击阶段「详情」，可查看或编辑可行性快检、工作进程和验收要求。
           </span>
         </div>
       </div>
@@ -1454,20 +1325,16 @@ export function ExperimentSchedulePage() {
 
               <AcceptanceCriteriaBox verification={activeDetailStage.verification} />
 
-              <div className="border-t border-[var(--line)] pt-3">
+              <div className="border-t border-[var(--line)] pt-3 text-[11.5px]">
                 {isUnsavedNew ? (
-                  <div className="text-[11.5px] text-[var(--muted)]">
-                    新阶段草案：点击下方「保存排期修订」创建阶段后即可在此上传或同步实验成果文件。
-                  </div>
+                  <p className="text-[var(--muted)]">保存排期后，实验档案会生成该阶段的归档区。</p>
                 ) : (
-                  <StageDeliverablesBox
-                    projectId={projectId}
-                    stageId={activeDetailStage.id}
-                    taskCode={activeDetailStage.task_code}
-                    deliverables={activeDetailStage.deliverables}
-                    mode="student"
-                    compact
-                  />
+                  <Link
+                    to={`/student/${projectId}/experiments/archives`}
+                    className="font-medium text-[var(--primary-navy)] hover:underline"
+                  >
+                    前往实验档案提交成果
+                  </Link>
                 )}
               </div>
             </div>
@@ -1673,126 +1540,6 @@ export function ExperimentSchedulePage() {
                 className="rounded-[6px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#163a69]"
               >
                 加入草案
-              </button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Integration Helper Dialog: Push/Simulate Archive Material into Schedule */}
-      <Dialog open={simArchiveOpen} onOpenChange={setSimArchiveOpen}>
-        <DialogContent
-          title="接入 / 联调实验档案上交材料"
-          description="向排期同步接口传入实验档案材料，验证自动判定阶段完成、生成结果文件进入排期并同步给导师端的完整链路"
-        >
-          <form onSubmit={handleSimArchiveSubmit} className="space-y-3 text-[12.5px]">
-            <div className="grid grid-cols-[100px_100px_minmax(0,1fr)] gap-2.5">
-              <label className="block">
-                <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-                  阶段任务号
-                </span>
-                <input
-                  required
-                  value={simExpCode}
-                  onChange={(e) => setSimExpCode(e.target.value)}
-                  placeholder="E03"
-                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 font-mono"
-                />
-              </label>
-              <label className="block">
-                <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">版本号</span>
-                <input
-                  value={simVersionTag}
-                  onChange={(e) => setSimVersionTag(e.target.value)}
-                  placeholder="v1.0"
-                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 font-mono"
-                />
-              </label>
-              <label className="block">
-                <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-                  实验结果标题
-                </span>
-                <input
-                  required
-                  value={simTitle}
-                  onChange={(e) => setSimTitle(e.target.value)}
-                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
-                />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="block">
-                <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-                  运行环境参数
-                </span>
-                <input
-                  value={simEnv}
-                  onChange={(e) => setSimEnv(e.target.value)}
-                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
-                />
-              </label>
-              <label className="block">
-                <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-                  数据集版本
-                </span>
-                <input
-                  value={simDataset}
-                  onChange={(e) => setSimDataset(e.target.value)}
-                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
-                />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <label className="block">
-                <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-                  核心准确率 / 主指标 (%)
-                </span>
-                <input
-                  value={simMetricScore}
-                  onChange={(e) => setSimMetricScore(e.target.value)}
-                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 font-mono"
-                />
-              </label>
-              <label className="block">
-                <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-                  单次响应耗时 (ms)
-                </span>
-                <input
-                  value={simLatency}
-                  onChange={(e) => setSimLatency(e.target.value)}
-                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5 font-mono"
-                />
-              </label>
-            </div>
-
-            <label className="block">
-              <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-                实验结论小结
-              </span>
-              <textarea
-                rows={2}
-                value={simSummary}
-                onChange={(e) => setSimSummary(e.target.value)}
-                className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
-              />
-            </label>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setSimArchiveOpen(false)}
-                className="rounded-[6px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12px] font-medium hover:bg-[var(--surface-hover)]"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={submitSimArchiveMut.isPending}
-                className="rounded-[6px] bg-[var(--teal)] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#0d635c] disabled:opacity-50"
-              >
-                {submitSimArchiveMut.isPending ? '读取入排期中…' : '自动判定并同步入排期'}
               </button>
             </div>
           </form>

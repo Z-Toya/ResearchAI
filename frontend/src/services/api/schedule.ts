@@ -81,31 +81,6 @@ export function syncScheduleFromArchives(
   );
 }
 
-export function uploadStageDeliverable(
-  projectId: string,
-  stageId: string,
-  file: File,
-  note?: string,
-): Promise<{ stage: PlanStageItem; deliverable: StageDeliverable }> {
-  const form = new FormData();
-  form.append('file', file);
-  if (note && note.trim()) {
-    form.append('note', note.trim());
-  }
-  const qs = new URLSearchParams({ filename: file.name });
-  if (note && note.trim()) {
-    qs.set('note', note.trim());
-  }
-  return apiFetch<{ stage: PlanStageItem; deliverable: StageDeliverable }>(
-    `/api/v1/projects/${projectId}/stages/${stageId}/deliverables?${qs.toString()}`,
-    {
-      method: 'POST',
-      projectId,
-      body: form,
-    },
-  );
-}
-
 export function updateStageDeliverable(
   projectId: string,
   stageId: string,
