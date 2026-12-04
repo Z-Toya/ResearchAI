@@ -1,4 +1,10 @@
-import type { MentorOverviewResponse, PlanStageItem, RouterMetricsResponse, UserProfile } from '@/types/domain';
+import type {
+  MentorOverviewResponse,
+  PlanStageItem,
+  RouterMetricsResponse,
+  TopicChangeItem,
+  UserProfile,
+} from '@/types/domain';
 import { MENTOR_OVERVIEW_SEED } from './fixtures/mentor';
 import { PROJECT_A_SEED, type ProjectSeed } from './fixtures/projectA';
 import { PROJECT_B_SEED } from './fixtures/projectB';
@@ -11,6 +17,7 @@ export interface MockDbState {
   router_metrics: RouterMetricsResponse;
   in_flight_qa_keys: Set<string>;
   deliverable_blobs: Record<string, { content: string; mime_type: string; filename: string }>;
+  topic_history: Record<string, TopicChangeItem[]>;
 }
 
 function deepClone<T>(val: T): T {
@@ -51,7 +58,14 @@ function createInitialState(): MockDbState {
     router_metrics: deepClone(ROUTER_METRICS_SEED),
     in_flight_qa_keys: new Set<string>(),
     deliverable_blobs: {},
+    topic_history: {},
   };
+}
+
+export function recordMockTopicChange(projectId: string, item: TopicChangeItem): void {
+  const db = getMockDb();
+  const prev = db.topic_history[projectId] ?? [];
+  db.topic_history[projectId] = [item, ...prev].slice(0, 30);
 }
 
 let mockDb: MockDbState = createInitialState();

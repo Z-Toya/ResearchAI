@@ -109,12 +109,6 @@ export function MentorInspectPage() {
     queryFn: getMentorOverview,
   });
 
-  useEffect(() => {
-    if (mentorOverview?.notifications) {
-      markProjectNoticesRead(projectId, mentorOverview.notifications);
-    }
-  }, [projectId, mentorOverview?.notifications, markProjectNoticesRead]);
-
   const {
     data: inspect,
     isLoading,
@@ -124,6 +118,21 @@ export function MentorInspectPage() {
     queryKey: qk.mentorInspect(projectId),
     queryFn: () => getMentorInspect(projectId),
   });
+
+  useEffect(() => {
+    if (mentorOverview?.notifications) {
+      markProjectNoticesRead(projectId, mentorOverview.notifications, {
+        studentId: inspect?.student_id,
+        studentName: inspect?.student_name,
+      });
+    }
+  }, [
+    projectId,
+    mentorOverview?.notifications,
+    inspect?.student_id,
+    inspect?.student_name,
+    markProjectNoticesRead,
+  ]);
 
   const verdictMut = useMutation({
     mutationFn: (payload: { target_ref: string; category: string; content: string }) =>
@@ -362,9 +371,73 @@ export function MentorInspectPage() {
                   <span>算力：{inspect.gpu_spec || '未登记'}</span>
                   <span>发展倾向：{inspect.career_goal || '未登记'}</span>
                   <span>已入库文献：{inspect.paper_count} 篇</span>
-                  <span>开题节点：{inspect.proposal_deadline}</span>
                 </div>
               </div>
+            </div>
+
+            {/* Topic Modification & Switching History inside the student's bound page */}
+            <div className="mt-3.5 rounded-[9px] border border-[#dce6f2] bg-[#f8fbff] p-3.5 text-[12px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong className="text-[var(--navy-dark)]">
+                  课题修改与切换记录（{inspect.student_name}）
+                </strong>
+                {(inspect.related_projects?.length ?? 0) > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[var(--muted)]">名下关联课题查看：</span>
+                    {inspect.related_projects?.map((rp) => (
+                      <button
+                        key={rp.project_id}
+                        type="button"
+                        onClick={() =>
+                          navigate(`/mentor/projects/${rp.project_id}/experiments?tab=progress`)
+                        }
+                        className={`rounded-[5px] border px-2 py-0.5 text-[11px] font-medium ${
+                          rp.project_id === projectId
+                            ? 'border-[var(--primary-navy)] bg-[var(--primary-navy)] text-white'
+                            : 'border-[var(--line-strong)] bg-white text-[var(--ink-secondary)] hover:border-[var(--primary-navy)]'
+                        }`}
+                      >
+                        {rp.project_name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {(inspect.topic_history?.length ?? 0) > 0 ? (
+                <div className="mt-2 space-y-1.5">
+                  {inspect.topic_history?.slice(0, 6).map((tc) => (
+                    <div
+                      key={tc.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--line)] bg-white px-2.5 py-1.5 text-[11.5px]"
+                    >
+                      <div className="min-w-0">
+                        <span className="mr-1.5 rounded bg-[var(--primary-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--primary-navy)]">
+                          {tc.action === 'switched'
+                            ? '课题切换'
+                            : tc.action === 'manual_updated'
+                              ? '课题修改'
+                              : tc.action === 'unselected'
+                                ? '取消选题'
+                                : '选定课题'}
+                        </span>
+                        <strong className="text-[var(--navy-dark)]">{tc.current_title}</strong>
+                        {tc.previous_title && tc.previous_title !== tc.current_title && (
+                          <span className="ml-1.5 text-[var(--muted)]">
+                            （原：{tc.previous_title}）
+                          </span>
+                        )}
+                      </div>
+                      <span className="shrink-0 text-[11px] text-[var(--muted)]">
+                        {tc.changed_at}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="mt-1 text-[11.5px] text-[var(--muted)]">
+                  当前选定方向：{inspect.selected_candidate_title || inspect.selected_question}（暂无换题记录；后续若学生修改或重新选题将在此展示，无需新建外部学生标签）。
+                </div>
+              )}
             </div>
 
             {/* Hidden by default until mentor clicks "展开选题依据与实验基准" */}
@@ -883,9 +956,6 @@ export function MentorInspectPage() {
                 <div>选定问题：{inspect.selected_question}</div>
                 <div>整体进度：{inspect.completion_pct ?? 0}%（{stages.length} 个阶段任务）</div>
                 <div>已读文献：{inspect.paper_count} 篇</div>
-                <div>
-                  开题节点：{inspect.proposal_deadline}（剩余 {inspect.days_remaining} 天）
-                </div>
               </div>
             </div>
 

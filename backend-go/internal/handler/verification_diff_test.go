@@ -579,3 +579,178 @@ func TestCareerGoalDefaultModeDynamicScoringAndAutoArchiveSections(t *testing.T)
 		t.Fatalf("expected auto-generated E05 archive file section from schedule, got %+v", archDTO.Stages)
 	}
 }
+
+func TestUnselectCandidateClearsTopicAndScheduleAndRegeneratesOnReselect(t *testing.T) {
+	api, call, student, mentor := setupPlanningAPI(t)
+	const project = "proj-a"
+	const base = "/projects/" + project
+
+	// Access control checks
+	if r := call("POST", base+"/planning/candidates/c1/unselect", `{}`, mentor, project); r.Code != 403 {
+		t.Fatalf("mentor should be forbidden from unselecting student topic: %d %s", r.Code, r.Body)
+	}
+	if r := call("POST", base+"/planning/candidates/c1/unselect", `{}`, student, "proj-b"); r.Code != 403 {
+		t.Fatalf("mismatched X-Project-ID must return 403: %d %s", r.Code, r.Body)
+	}
+	if r := call("POST", base+"/planning/candidates/nonexistent/unselect", `{}`, student, project); r.Code != 404 {
+		t.Fatalf("missing candidate must return 404: %d %s", r.Code, r.Body)
+	}
+
+	if r := call("POST", base+"/planning/candidates/c2/unselect", `{}`, student, project); r.Code != 409 {
+		t.Fatalf("unselected candidate must leave the current schedule intact: %d %s", r.Code, r.Body)
+	}
+	setArchive := func(raw string) {
+		t.Helper()
+		if err := api.DB.Exec("UPDATE plan_stages SET deliverables_json = ? WHERE project_id = ? AND task_code = 'E01'", raw, project).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	setArchive(`[{"id":"retained-file","filename":"results.pdf","source_type":"archive"}]`)
+	if r := call("POST", base+"/planning/candidates/c1/unselect", `{}`, student, project); r.Code != 409 {
+		t.Fatalf("archived files must prevent clearing the schedule: %d %s", r.Code, r.Body)
+	}
+	setArchive(`[]`)
+
+	// 1. Unselect c1 -> clears selected candidate AND cancels all 4 existing schedule stages (including done E01)
+	unselRes := call("POST", base+"/planning/candidates/c1/unselect", `{}`, student, project)
+	if unselRes.Code != 200 {
+		t.Fatalf("unselect candidate failed: %d %s", unselRes.Code, unselRes.Body)
+	}
+	_, unselDTO := decodeEnvelope[service.UnselectCandidateResult](t, unselRes)
+	if unselDTO.UnselectedCandidateID != "c1" || unselDTO.ResearchQuestion != "" || unselDTO.ClearedStageCount != 4 {
+		t.Fatalf("unexpected unselect result: %+v", unselDTO)
+	}
+
+	_, candsAfter := decodeEnvelope[[]service.CandidateTopicDTO](t, call("GET", base+"/planning/candidates", "", student, project))
+	var nextSelectableID, nextSelectableTitle string
+	for _, c := range candsAfter {
+		if c.IsSelected {
+			t.Fatalf("expected all candidates unselected after unselect, got %+v", c)
+		}
+		if c.ID != "c1" && c.Selectable && nextSelectableID == "" {
+			nextSelectableID = c.ID
+			nextSelectableTitle = c.Title
+		}
+	}
+	if nextSelectableID == "" {
+		t.Fatalf("expected another selectable candidate in pool: %+v", candsAfter)
+	}
+
+	_, emptySched := decodeEnvelope[service.ScheduleResponseDTO](t, call("GET", base+"/schedule", "", student, project))
+	if len(emptySched.Stages) != 0 {
+		t.Fatalf("expected all schedule stages cleared after unselect, got %+v", emptySched.Stages)
+	}
+
+	// Stage draft endpoint returns empty list while no topic is selected
+	_, emptyDrafts := decodeEnvelope[[]service.PlanningStageDraftDTO](t, call("POST", base+"/planning/stages/generate", `{}`, student, project))
+	if len(emptyDrafts) != 0 {
+		t.Fatalf("expected empty stage drafts while no topic is selected, got %+v", emptyDrafts)
+	}
+
+	// 2. Select another candidate -> regenerate fresh stages from scratch (no old done E01 locked) and confirm
+	if r := call("POST", base+"/planning/candidates/"+nextSelectableID+"/select", `{}`, student, project); r.Code != 200 {
+		t.Fatalf("select new candidate failed: %d %s", r.Code, r.Body)
+	}
+
+	genRes := call("POST", base+"/planning/stages/generate", `{}`, student, project)
+	if genRes.Code != 200 {
+		t.Fatalf("generate stages for new topic failed: %d %s", genRes.Code, genRes.Body)
+	}
+	_, freshDrafts := decodeEnvelope[[]service.PlanningStageDraftDTO](t, genRes)
+	if len(freshDrafts) == 0 || freshDrafts[0].Status == "done" {
+		t.Fatalf("expected fresh unlocked stage drafts for newly selected topic %q, got %+v", nextSelectableTitle, freshDrafts)
+	}
+
+	confRes := call("POST", base+"/planning/stages/confirm", jsonText(map[string]any{
+		"base_version": freshDrafts[0].BaseVersion,
+		"stages":       freshDrafts,
+	}), student, project)
+	if confRes.Code != 200 {
+		t.Fatalf("confirm fresh stages failed: %d %s", confRes.Code, confRes.Body)
+	}
+	_, rebuiltSched := decodeEnvelope[service.ScheduleResponseDTO](t, call("GET", base+"/schedule", "", student, project))
+	if len(rebuiltSched.Stages) != len(freshDrafts) || rebuiltSched.Stages[0].Status == "done" {
+		t.Fatalf("expected newly confirmed schedule stages for new topic, got %+v", rebuiltSched.Stages)
+	}
+}
+
+func TestMentorSingleStudentBindingTopicHistoryAndSequentialSchedule(t *testing.T) {
+	_, call, student, mentor := setupPlanningAPI(t)
+
+	// 1. Even when student_lin owns proj-a, proj-b, and creates an extra project, /mentor/overview binds 1 student = 1 entry.
+	createRes := call("POST", "/projects", `{"name":"林同学新探索课题","field":"自然语言处理"}`, student, "")
+	if createRes.Code != 201 {
+		t.Fatalf("POST /projects failed: %d %s", createRes.Code, createRes.Body)
+	}
+	_, createdProj := decodeEnvelope[struct {
+		ID string `json:"id"`
+	}](t, createRes)
+
+	// Switch topic on proj-a -> records topic_history and emits kind="topic" notification for mentor.
+	_, cands := decodeEnvelope[[]service.CandidateTopicDTO](t, call("GET", "/projects/proj-a/planning/candidates", "", student, "proj-a"))
+	var altID string
+	for _, c := range cands {
+		if !c.IsSelected && c.Selectable {
+			altID = c.ID
+			break
+		}
+	}
+	if altID == "" {
+		t.Fatalf("expected alternate selectable candidate in proj-a: %+v", cands)
+	}
+	if r := call("POST", "/projects/proj-a/planning/candidates/"+altID+"/select", `{}`, student, "proj-a"); r.Code != 200 {
+		t.Fatalf("select alternate candidate failed: %d %s", r.Code, r.Body)
+	}
+
+	ovRes := call("GET", "/mentor/overview", "", mentor, "")
+	if ovRes.Code != 200 {
+		t.Fatalf("GET /mentor/overview failed: %d %s", ovRes.Code, ovRes.Body)
+	}
+	_, ov := decodeEnvelope[service.MentorOverviewDTO](t, ovRes)
+
+	linEntries := 0
+	var linRow *service.MentorStudentProgressDTO
+	for i := range ov.Students {
+		if ov.Students[i].StudentID == "stu-lin" || ov.Students[i].StudentName == "林同学" {
+			linEntries++
+			linRow = &ov.Students[i]
+		}
+	}
+	if linEntries != 1 || linRow == nil {
+		t.Fatalf("expected exactly 1 student entry for 林同学 regardless of multiple projects (%s), got %d: %+v", createdProj.ID, linEntries, ov.Students)
+	}
+	if len(linRow.RelatedProjects) < 3 || len(linRow.TopicHistory) == 0 {
+		t.Fatalf("expected related_projects (>=3) and topic_history on single student entry: %+v", linRow)
+	}
+	hasTopicNotice := false
+	for _, n := range ov.Notifications {
+		if n.Kind == "topic" && n.ProjectID == "proj-a" && n.Unreviewed {
+			hasTopicNotice = true
+			break
+		}
+	}
+	if !hasTopicNotice {
+		t.Fatalf("expected unreviewed kind=topic notification after student topic selection: %+v", ov.Notifications)
+	}
+
+	// 2. Mentor inspect exposes topic_history and related_projects inside the student's page.
+	_, insp := decodeEnvelope[service.MentorInspectDTO](t, call("GET", "/projects/proj-a/mentor/experiments", "", mentor, "proj-a"))
+	if len(insp.TopicHistory) == 0 || len(insp.RelatedProjects) < 3 {
+		t.Fatalf("expected topic_history and related_projects in mentor inspect: %+v", insp)
+	}
+
+	// 3. Generated 6-stage 16-week schedule has sequential, non-overlapping weeks and zero 开题节点 suffix.
+	genRes := call("POST", "/projects/proj-a/planning/stages/generate", `{"force_regenerate":true,"reset_locked":true,"stage_count":6,"total_weeks":16}`, student, "proj-a")
+	if genRes.Code != 200 {
+		t.Fatalf("POST stages/generate failed: %d %s", genRes.Code, genRes.Body)
+	}
+	_, drafts := decodeEnvelope[[]service.PlanningStageDraftDTO](t, genRes)
+	if len(drafts) != 6 {
+		t.Fatalf("expected 6 stage drafts, got %d", len(drafts))
+	}
+	for _, d := range drafts {
+		if strings.Contains(d.WeekRange, "开题节点") {
+			t.Fatalf("expected no 开题节点 label in generated week_range, got %q", d.WeekRange)
+		}
+	}
+}

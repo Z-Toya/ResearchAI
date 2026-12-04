@@ -3,15 +3,19 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { setupServer } from 'msw/node';
 import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Sidebar } from '@/components/layout/Sidebar';
+import { Topbar } from '@/components/layout/Topbar';
 import { AiStudioPage } from '@/features/ai-studio/AiStudioPage';
 import { ExperimentArchivesPage } from '@/features/experiments/ExperimentArchivesPage';
 import { ExperimentSchedulePage } from '@/features/experiments/ExperimentSchedulePage';
+import { ExperimentsLayout } from '@/features/experiments/ExperimentsLayout';
 import { MentorGuidancePage } from '@/features/mentor/MentorGuidancePage';
 import { MentorInspectPage } from '@/features/mentor/MentorInspectPage';
 import { MentorOverviewPage } from '@/features/mentor/MentorOverviewPage';
 import { PlanningCandidatesPage } from '@/features/planning/PlanningCandidatesPage';
 import { PlanningConditionsPage } from '@/features/planning/PlanningConditionsPage';
+import { PlanningLayout } from '@/features/planning/PlanningLayout';
 import { PlanningStagesPage } from '@/features/planning/PlanningStagesPage';
 import { QaPage } from '@/features/qa/QaPage';
 import { authAndProjectHandlers } from '@/mocks/handlers/authAndProjects';
@@ -446,7 +450,10 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
     const newFirstTitle = screen.getByLabelText('E01 标题') as HTMLInputElement;
     expect(newFirstTitle.value).toContain('E01 ');
     expect(newFirstTitle.value).toContain('轻量重排复现测试');
-    expect((screen.getByLabelText('E01 周期') as HTMLInputElement).value).toBe('第1—2周');
+    expect((screen.getByLabelText('E01 开始周') as HTMLSelectElement).value).toBe('1');
+    expect((screen.getByLabelText('E01 结束周') as HTMLSelectElement).value).toBe('2');
+    expect(screen.queryByText('开题节点')).toBeNull();
+    expect(screen.getByText('第20周')).toBeInTheDocument();
 
     // 2. Open "+ 新增任务" -> choose "顶替指定位置（原任务自动下移）" at Position 1 -> inserts new E01 and shifts old E01 down to E02!
     fireEvent.click(screen.getByRole('button', { name: '新增任务' }));
@@ -466,7 +473,13 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
     expect((screen.getByLabelText('E02 标题') as HTMLInputElement).value).toContain(
       '轻量重排复现测试',
     );
-    expect((screen.getByLabelText('E02 周期') as HTMLInputElement).value).toBe('第3—4周');
+    expect((screen.getByLabelText('E02 开始周') as HTMLSelectElement).value).toBe('3');
+    expect((screen.getByLabelText('E02 结束周') as HTMLSelectElement).value).toBe('4');
+
+    // Changing E01 end week via dropdown cascades E02 sequentially without overlap
+    fireEvent.change(screen.getByLabelText('E01 结束周'), { target: { value: '4' } });
+    expect((screen.getByLabelText('E02 开始周') as HTMLSelectElement).value).toBe('5');
+    expect((screen.getByLabelText('E02 结束周') as HTMLSelectElement).value).toBe('6');
 
     // 3. Move E02 up -> swaps with E01 and re-numbers automatically!
     fireEvent.click(screen.getByRole('button', { name: '上移 E02' }));
@@ -620,9 +633,43 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
     ).toBeInTheDocument();
   });
 
-  it('shows unread mentor feedback inside stage detail without pre-generating stages and lets student choose schedule position on confirm', async () => {
+  it('shows unread mentor feedback as a 10s top-right popup and inside stage detail without inline table banner or pre-generating stages, and lets student choose schedule position on confirm', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/student/proj-a/experiments/schedule']}>
+            <Routes>
+              <Route
+                path="/student/:projectId/experiments/schedule"
+                element={<Topbar viewMode="student" projectId="proj-a" />}
+              />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      const studentPopup = await screen.findByRole('alert');
+      expect(within(studentPopup).getByText(/收到 1 条导师新下发意见/)).toBeInTheDocument();
+
+      // Auto-dismisses after 10 seconds
+      await vi.advanceTimersByTimeAsync(10_100);
+      await waitFor(() => {
+        expect(screen.queryByRole('alert')).toBeNull();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    cleanup();
+
     renderWithProject('/student/proj-a/experiments/schedule', <ExperimentSchedulePage />);
-    expect(await screen.findByText(/收到 1 条导师新下发意见/)).toBeInTheDocument();
+    expect(await screen.findByText(/计划版本 v2\.0/)).toBeInTheDocument();
+    // Inline table banner is removed; stage row shows top-right red dot + compact 导师意见 (1) tag instead
+    expect(screen.queryByRole('region', { name: '排期页导师意见待确认提示' })).toBeNull();
+    expect(screen.getByLabelText('E02 导师意见未读红点')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /导师意见 \(1\)/ }).length).toBeGreaterThanOrEqual(1);
     // Before confirmation, still 4 stages (no extra F01 pre-generated)
     expect(screen.queryByText('F01')).toBeNull();
 
@@ -652,6 +699,7 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
 
     const f01Input = (await screen.findByLabelText('F01 标题')) as HTMLInputElement;
     expect(f01Input.value).toContain('补充 Top-30 与 Top-100 双档对比实验');
+    expect(screen.queryByLabelText('E02 导师意见未读红点')).toBeNull();
   });
 
   it('exposes bidirectional schedule-archive interfaces to read schedule slots and upload Word/PDF/Image/Excel by task_code', async () => {
@@ -713,7 +761,7 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
       within(methodRegion).getAllByRole('button', { name: '选定该实现方法' })[0]!,
     );
     expect(
-      await within(methodRegion).findByRole('button', { name: '当前已选定方法' }),
+      await within(methodRegion).findByRole('button', { name: '取消选题' }),
     ).toBeInTheDocument();
 
     cleanup();
@@ -829,5 +877,156 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
     expect(db.projects['proj-a']!.overview.research_question).toContain(
       '老师指定课题：工业文档高精度低延迟检索问答',
     );
+  });
+
+  it('replaces 当前已选定 with 取消选题, clears topic and all schedule stages upon unselect, and regenerates fresh schedule after choosing another topic', async () => {
+    const db = getMockDb();
+    expect(db.projects['proj-a']!.stages.length).toBeGreaterThan(0);
+
+    renderWithProject('/student/proj-a/planning/candidates', <PlanningCandidatesPage />);
+    expect(await screen.findByRole('button', { name: '取消选题' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '当前已选定' })).toBeNull();
+
+    // Click 取消选题 -> unselects current topic AND clears all schedule stages of the old topic
+    fireEvent.click(screen.getByRole('button', { name: '取消选题' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '取消选题' })).toBeNull();
+    });
+    expect(db.projects['proj-a']!.stages).toHaveLength(0);
+    expect(db.projects['proj-a']!.overview.research_question).toBe('');
+    expect(db.projects['proj-a']!.candidates.every((c) => !c.is_selected)).toBe(true);
+
+    // Select another candidate topic -> then regenerate fresh stages in PlanningStagesPage
+    const selectBtns = screen.getAllByRole('button', { name: '选为此方向' });
+    expect(selectBtns.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(selectBtns[1]!);
+    expect(await screen.findByRole('button', { name: '取消选题' })).toBeInTheDocument();
+    const newlySelectedTitle = db.projects['proj-a']!.overview.research_question;
+    expect(newlySelectedTitle.length).toBeGreaterThan(0);
+
+    cleanup();
+    renderWithProject('/student/proj-a/planning/stages', <PlanningStagesPage />);
+    expect(
+      await screen.findByDisplayValue('E01 最小闭环简单可行性快速验证'),
+    ).toBeInTheDocument();
+    // E01 is NOT locked as done anymore because old topic's schedule was cleared
+    expect(screen.queryByRole('button', { name: '解锁修改' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认并写入排期' }));
+    await waitFor(() => {
+      expect(db.projects['proj-a']!.stages.length).toBeGreaterThanOrEqual(3);
+    });
+    expect(db.projects['proj-a']!.stages[0]!.status).toBe('in_progress');
+  });
+
+  it('removes AI 规划工坊 tab, shows student red dots on 实验与进度 & 进度排期, binds 1 student tag with topic history, and auto-dismisses popup after 10s while clearing all badges on view', async () => {
+    const renderCustom = (initialPath: string, routePattern: string, node: ReactNode) => {
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      });
+      return render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={[initialPath]}>
+            <Routes>
+              <Route path={routePattern} element={node} />
+              <Route path="*" element={node} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    };
+
+    // 1. PlanningLayout no longer renders AI 规划工坊
+    renderCustom(
+      '/student/proj-a/planning/candidates',
+      '/student/:projectId/planning/candidates',
+      <PlanningLayout />,
+    );
+    expect(screen.getByRole('button', { name: '选题条件' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '候选比选' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '阶段计划' })).toBeInTheDocument();
+    expect(screen.queryByText('AI 规划工坊')).toBeNull();
+    cleanup();
+
+    // 2. Student Sidebar & ExperimentsLayout show red dots when unread mentor feedback exists
+    renderCustom(
+      '/student/proj-a/experiments/archives',
+      '/student/:projectId/experiments/archives',
+      <Sidebar viewMode="student" projectId="proj-a" />,
+    );
+    expect(await screen.findByLabelText('实验与进度未读红点')).toBeInTheDocument();
+    cleanup();
+
+    renderCustom(
+      '/student/proj-a/experiments/archives',
+      '/student/:projectId/experiments/archives',
+      <ExperimentsLayout />,
+    );
+    expect(await screen.findByLabelText('进度排期未读红点')).toBeInTheDocument();
+    cleanup();
+
+    // 3. Student selects another topic -> emits topic notification & records topic history; Mentor has 1 bound tag for 林同学
+    renderWithProject('/student/proj-a/planning/candidates', <PlanningCandidatesPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '取消选题' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '取消选题' })).toBeNull();
+    });
+    const selectBtns = screen.getAllByRole('button', { name: '选为此方向' });
+    fireEvent.click(selectBtns[1]!);
+    expect(await screen.findByRole('button', { name: '取消选题' })).toBeInTheDocument();
+    cleanup();
+
+    // 4. Mentor Topbar popup auto-dismisses after 10 seconds; viewing student clears ALL red dots & number badges
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      useUiStore.getState().setViewMode('mentor');
+      renderCustom(
+        '/mentor/overview',
+        '/mentor/overview',
+        <>
+          <Topbar viewMode="mentor" projectId="proj-a" />
+          <Sidebar viewMode="mentor" projectId="proj-a" />
+          <MentorOverviewPage />
+        </>,
+      );
+
+      expect(await screen.findByRole('alert')).toBeInTheDocument();
+      const filterGroup = screen.getByRole('group', { name: '学生筛选标签' });
+      const linFilterButtons = within(filterGroup).getAllByRole('button', { name: /林同学/ });
+      expect(linFilterButtons).toHaveLength(1);
+
+      // Advance 10 seconds -> top-right popup auto-dismisses
+      await vi.advanceTimersByTimeAsync(10_100);
+      await waitFor(() => {
+        expect(screen.queryByRole('alert')).toBeNull();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    cleanup();
+
+    // 5. Mentor opens 林同学 guidance/inspect page -> shows 课题修改与切换记录 and clears ALL red dots & number badges
+    renderCustom(
+      '/mentor/projects/proj-a/guidance',
+      '/mentor/projects/:projectId/guidance',
+      <>
+        <Topbar viewMode="mentor" projectId="proj-a" />
+        <Sidebar viewMode="mentor" projectId="proj-a" />
+        <MentorGuidancePage />
+      </>,
+    );
+    expect(await screen.findByText(/课题修改与切换记录（林同学）/)).toBeInTheDocument();
+    const studentSelect = screen.getByLabelText('学生与课题') as HTMLSelectElement;
+    const linOptions = Array.from(studentSelect.options).filter((o) =>
+      o.textContent?.includes('林同学'),
+    );
+    expect(linOptions).toHaveLength(1);
+
+    await waitFor(() => {
+      const mentorTab = screen.getByRole('tab', { name: '导师端' });
+      expect(mentorTab.textContent?.trim()).toBe('导师端');
+      expect(screen.queryByText(/条新提醒/)).toBeNull();
+    });
+    useUiStore.getState().setViewMode('student');
   });
 });

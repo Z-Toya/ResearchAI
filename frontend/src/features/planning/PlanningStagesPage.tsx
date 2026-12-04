@@ -18,7 +18,14 @@ import { ErrorState } from '@/components/common/ErrorState';
 import { NotImplemented } from '@/components/common/NotImplemented';
 import { StatusTag } from '@/components/common/StatusTag';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
-import { cnStageNum, resequenceStageDrafts } from '@/features/experiments/stageOrderUtils';
+import {
+  cnStageNum,
+  formatWeekBounds,
+  MAX_SELECTABLE_WEEK,
+  parseWeekBounds,
+  resequenceStageDrafts,
+  updateDraftStageWeekBounds,
+} from '@/features/experiments/stageOrderUtils';
 import {
   aiSourceLabel,
   DEFAULT_AI_MODEL,
@@ -33,7 +40,7 @@ import {
   listCandidates,
 } from '@/services/api/planning';
 import { getProjectOverview } from '@/services/api/projects';
-import { syncScheduleFromArchives } from '@/services/api/schedule';
+import { getSchedule, syncScheduleFromArchives } from '@/services/api/schedule';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
@@ -114,6 +121,14 @@ export function PlanningStagesPage() {
   const selectedMethodCandidate = [...(jobCandidates ?? []), ...(acadCandidates ?? [])].find(
     (c) => c.is_selected && c.candidate_kind === 'method',
   );
+  const selectedAnyCandidate = [...(jobCandidates ?? []), ...(acadCandidates ?? [])].find(
+    (c) => c.is_selected,
+  );
+
+  const { data: scheduleData } = useQuery({
+    queryKey: qk.schedule(projectId),
+    queryFn: () => getSchedule(projectId),
+  });
 
   const {
     data: drafts,
@@ -172,7 +187,7 @@ export function PlanningStagesPage() {
   });
 
   useEffect(() => {
-    if (!drafts || drafts.length === 0 || autoTriggeredRef.current || aiGenerateMut.isPending) {
+    if (!drafts || autoTriggeredRef.current || aiGenerateMut.isPending) {
       return;
     }
     const wantAutogen = searchParams.get('autogen') === '1';
@@ -183,6 +198,7 @@ export function PlanningStagesPage() {
     }
     const customScope = (config?.mentor_topic_detail || '').trim();
     const isStaleTopicStages =
+      drafts.length > 0 &&
       drafts[0]?.ai_source === 'existing' &&
       Boolean(customScope) &&
       !customScope.includes('检索') &&
@@ -281,7 +297,14 @@ export function PlanningStagesPage() {
   }
 
   const baseVersion =
-    editableDrafts.find((d) => Boolean(d.base_version))?.base_version || drafts?.[0]?.base_version;
+    editableDrafts.find((d) => Boolean(d.base_version))?.base_version ||
+    drafts?.[0]?.base_version ||
+    scheduleData?.current_version;
+
+  const hasSelectedTopic =
+    Boolean(selectedAnyCandidate) ||
+    config?.mentor_mode === 'fixed' ||
+    Boolean(overview?.research_question?.trim());
 
   const updateDraft = (id: string, patch: Partial<PlanningStageDraft>) => {
     setEditableDrafts((prev) =>
@@ -674,6 +697,35 @@ export function PlanningStagesPage() {
           </div>
         </div>
 
+        {editableDrafts.length === 0 ? (
+          <div className="rounded-[10px] border border-dashed border-[#c9dbf3] bg-[#f8fbff] px-5 py-7 text-center text-[12.5px] text-[var(--ink-secondary)]">
+            {hasSelectedTopic ? (
+              <div className="space-y-2.5">
+                <p>当前选定课题尚未生成阶段排期，请点击上方「AI 生成阶段计划」重新生成，或点击「新增阶段」手动编排。</p>
+                <button
+                  type="button"
+                  disabled={aiGenerateMut.isPending}
+                  onClick={() => aiGenerateMut.mutate(undefined)}
+                  className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69] disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  立即重新生成阶段计划
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <p>当前已取消选题且原课题排期已全部清空。请先返回「候选方向」重新选定研究课题，再围绕新课题重新生成阶段排期。</p>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/student/${projectId}/planning/candidates`)}
+                  className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69]"
+                >
+                  前往候选方向选定新课题
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="grid grid-cols-2 gap-3.5">
           {editableDrafts.map((d, idx) => {
             const locked = d.status === 'done' && !resetLocked;
@@ -801,7 +853,7 @@ export function PlanningStagesPage() {
                     </div>
                   ) : (
                     <div className="mt-2.5 space-y-2 text-[12px]">
-                      <div className="grid grid-cols-[90px_minmax(0,1fr)_110px] gap-2">
+                      <div className="grid grid-cols-[90px_minmax(0,1fr)_auto] gap-2">
                         <input
                           aria-label={`${d.stage_label} 任务编号`}
                           value={d.task_code}
@@ -814,12 +866,63 @@ export function PlanningStagesPage() {
                           onChange={(e) => updateDraft(d.id, { title: e.target.value })}
                           className="rounded-[6px] border border-[var(--line)] bg-white px-2 py-1 text-[12px]"
                         />
-                        <input
-                          aria-label={`${d.stage_label} 周期`}
-                          value={d.week_range}
-                          onChange={(e) => updateDraft(d.id, { week_range: e.target.value })}
-                          className="rounded-[6px] border border-[var(--line)] bg-white px-2 py-1 text-[11.5px]"
-                        />
+                        {(() => {
+                          const db = parseWeekBounds(d.week_range, idx * 2 + 1);
+                          const prevEnd =
+                            idx > 0
+                              ? parseWeekBounds(editableDrafts[idx - 1]!.week_range, (idx - 1) * 2 + 1).end
+                              : 0;
+                          const minStart = idx > 0 ? prevEnd + 1 : 1;
+                          const maxOpt = Math.max(MAX_SELECTABLE_WEEK, db.end + 4);
+                          const startOpts = Array.from(
+                            { length: Math.max(1, maxOpt - Math.min(minStart, db.start) + 1) },
+                            (_, k) => Math.min(minStart, db.start) + k,
+                          );
+                          const endOpts = Array.from(
+                            { length: Math.max(1, maxOpt - db.start + 1) },
+                            (_, k) => db.start + k,
+                          );
+                          return (
+                            <div className="flex items-center gap-1">
+                              <select
+                                aria-label={`${d.stage_label} 开始周`}
+                                value={String(db.start)}
+                                onChange={(e) => {
+                                  const ns = Number(e.target.value);
+                                  const span = Math.max(0, db.end - db.start);
+                                  setEditableDrafts((prev) =>
+                                    updateDraftStageWeekBounds(prev, d.id, ns, ns + span, resetLocked),
+                                  );
+                                }}
+                                className="rounded-[6px] border border-[var(--line)] bg-white px-1.5 py-1 text-[11.5px]"
+                              >
+                                {startOpts.map((w) => (
+                                  <option key={w} value={String(w)}>
+                                    第{w}周起
+                                  </option>
+                                ))}
+                              </select>
+                              <span className="text-[11px] text-[var(--muted)]">至</span>
+                              <select
+                                aria-label={`${d.stage_label} 结束周`}
+                                value={String(db.end)}
+                                onChange={(e) => {
+                                  const ne = Number(e.target.value);
+                                  setEditableDrafts((prev) =>
+                                    updateDraftStageWeekBounds(prev, d.id, db.start, ne, resetLocked),
+                                  );
+                                }}
+                                className="rounded-[6px] border border-[var(--line)] bg-white px-1.5 py-1 text-[11.5px]"
+                              >
+                                {endOpts.map((w) => (
+                                  <option key={w} value={String(w)}>
+                                    第{w}周止
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          );
+                        })()}
                       </div>
                       <input
                         aria-label={`${d.stage_label} 阶段交付物`}
@@ -891,6 +994,7 @@ export function PlanningStagesPage() {
             );
           })}
         </div>
+        )}
       </div>
 
       {/* Add / Insert-Replace Stage Dialog with Position Tabs */}
@@ -988,16 +1092,53 @@ export function PlanningStagesPage() {
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              <label className="block">
-                <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">周期</span>
-                <input
-                  required
-                  value={newWeekRange}
-                  onChange={(e) => setNewWeekRange(e.target.value)}
-                  placeholder="第1—2周"
-                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
-                />
-              </label>
+              <div>
+                <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  起止周次
+                </span>
+                {(() => {
+                  const nb = parseWeekBounds(newWeekRange, 1);
+                  const weekOpts = Array.from({ length: MAX_SELECTABLE_WEEK }, (_, i) => i + 1);
+                  return (
+                    <div className="flex items-center gap-1">
+                      <select
+                        aria-label="新增阶段开始周"
+                        value={String(nb.start)}
+                        onChange={(e) => {
+                          const ns = Number(e.target.value);
+                          const span = Math.max(0, nb.end - nb.start);
+                          setNewWeekRange(formatWeekBounds(ns, ns + span));
+                        }}
+                        className="min-w-0 flex-1 rounded-[7px] border border-[var(--line-strong)] bg-white px-2 py-1.5"
+                      >
+                        {weekOpts.map((w) => (
+                          <option key={w} value={String(w)}>
+                            第{w}周起
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-[11.5px] text-[var(--muted)]">至</span>
+                      <select
+                        aria-label="新增阶段结束周"
+                        value={String(nb.end)}
+                        onChange={(e) => {
+                          const ne = Number(e.target.value);
+                          setNewWeekRange(formatWeekBounds(nb.start, ne));
+                        }}
+                        className="min-w-0 flex-1 rounded-[7px] border border-[var(--line-strong)] bg-white px-2 py-1.5"
+                      >
+                        {weekOpts
+                          .filter((w) => w >= nb.start)
+                          .map((w) => (
+                            <option key={w} value={String(w)}>
+                              第{w}周止
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  );
+                })()}
+              </div>
               <label className="block">
                 <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">
                   阶段交付物

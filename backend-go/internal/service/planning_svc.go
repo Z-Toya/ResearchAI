@@ -149,6 +149,13 @@ type SelectCandidateResult struct {
 	ResearchQuestion    string `json:"research_question"`
 }
 
+type UnselectCandidateResult struct {
+	UnselectedCandidateID string `json:"unselected_candidate_id"`
+	ResearchQuestion      string `json:"research_question"`
+	ClearedStageCount     int    `json:"cleared_stage_count"`
+	ScheduleVersion       string `json:"schedule_version"`
+}
+
 type PlanningStageDraftDTO struct {
 	ID                 string                      `json:"id"`
 	StageID            string                      `json:"stage_id,omitempty"`
@@ -768,7 +775,20 @@ func (p *PlanningManager) UpdateConfig(ctx context.Context, projectID string, in
 			if rq == "" {
 				rq = mt.Title
 			}
+			var prevProj model.Project
+			_ = tx.Where("id = ?", projectID).Take(&prevProj).Error
 			projUpdates["research_question"] = rq
+			row.LiteratureGuardJSON = appendTopicChangeToGuardJSON(row.LiteratureGuardJSON, TopicChangeItemDTO{
+				ID:            "tc-" + model.ID()[:8],
+				ProjectID:     projectID,
+				ProjectName:   prevProj.Name,
+				Action:        "manual_updated",
+				PreviousTitle: strings.TrimSpace(prevProj.ResearchQuestion),
+				CurrentTitle:  mt.Title,
+				Detail:        rq,
+				ChangedAt:     model.Now(),
+			})
+			cfgUpdates["literature_guard_json"] = row.LiteratureGuardJSON
 		}
 
 		if len(cfgUpdates) > 0 {
@@ -886,12 +906,12 @@ func (p *PlanningManager) UpdateConfig(ctx context.Context, projectID string, in
 				}
 				if found {
 					updates := map[string]any{
-						"title":            title,
-						"reason":           reason,
-						"gate_status":      "ready",
-						"is_selected":      true,
-						"pending_scope":    "",
-						"plan_meta_json":   metaJSON,
+						"title":             title,
+						"reason":            reason,
+						"gate_status":       "ready",
+						"is_selected":       true,
+						"pending_scope":     "",
+						"plan_meta_json":    metaJSON,
 						"score_feasibility": feas,
 					}
 					if focusMode != "" {
@@ -1722,6 +1742,11 @@ func (p *PlanningManager) ImportIdeaFromQA(ctx context.Context, projectID, trace
 
 		autoSelect := input.AutoSelect && gateStatus == "ready"
 		if autoSelect {
+			var prevSel model.CandidateTopic
+			prevTitle := ""
+			if err := tx.Where("project_id = ? AND is_selected = ?", projectID, true).Take(&prevSel).Error; err == nil {
+				prevTitle = strings.TrimSpace(prevSel.Title)
+			}
 			if err := tx.Model(&model.CandidateTopic{}).Where("project_id = ?", projectID).Update("is_selected", false).Error; err != nil {
 				return err
 			}
@@ -1732,6 +1757,23 @@ func (p *PlanningManager) ImportIdeaFromQA(ctx context.Context, projectID, trace
 			if err := tx.Table("projects").Where("id = ?", projectID).Update("research_question", rq).Error; err != nil {
 				return err
 			}
+			action := "selected"
+			if prevTitle != "" && prevTitle != title {
+				action = "switched"
+			}
+			nextGuard := appendTopicChangeToGuardJSON(cfgRow.LiteratureGuardJSON, TopicChangeItemDTO{
+				ID:            "tc-" + model.ID()[:8],
+				ProjectID:     projectID,
+				ProjectName:   proj.Name,
+				Action:        action,
+				PreviousTitle: prevTitle,
+				CurrentTitle:  title,
+				Detail:        rq,
+				ChangedAt:     model.Now(),
+			})
+			_ = tx.Model(&model.PlanningConfig{}).
+				Where("project_id = ?", projectID).
+				Update("literature_guard_json", nextGuard).Error
 		}
 
 		if msgID != "" {
@@ -1866,6 +1908,12 @@ func (p *PlanningManager) SelectCandidate(ctx context.Context, projectID, candid
 			return nil
 		}
 
+		var prevSelected model.CandidateTopic
+		prevTitle := ""
+		if err := tx.Where("project_id = ? AND is_selected = ?", projectID, true).Take(&prevSelected).Error; err == nil {
+			prevTitle = strings.TrimSpace(prevSelected.Title)
+		}
+
 		if err := tx.Model(&model.CandidateTopic{}).
 			Where("project_id = ?", projectID).
 			Update("is_selected", false).Error; err != nil {
@@ -1897,9 +1945,118 @@ func (p *PlanningManager) SelectCandidate(ctx context.Context, projectID, candid
 		if err := tx.Table("projects").Where("id = ?", projectID).Update("research_question", rq).Error; err != nil {
 			return err
 		}
+		action := "selected"
+		if prevTitle != "" && prevTitle != cand.Title {
+			action = "switched"
+		}
+		nextGuard := appendTopicChangeToGuardJSON(cfg.LiteratureGuardJSON, TopicChangeItemDTO{
+			ID:            "tc-" + model.ID()[:8],
+			ProjectID:     projectID,
+			ProjectName:   proj.Name,
+			Action:        action,
+			PreviousTitle: prevTitle,
+			CurrentTitle:  cand.Title,
+			Detail:        rq,
+			ChangedAt:     model.Now(),
+		})
+		_ = tx.Model(&model.PlanningConfig{}).
+			Where("project_id = ?", projectID).
+			Update("literature_guard_json", nextGuard).Error
 		result = SelectCandidateResult{
 			SelectedCandidateID: cand.ID,
 			ResearchQuestion:    rq,
+		}
+		return nil
+	})
+	return result, err
+}
+
+func (p *PlanningManager) UnselectCandidate(ctx context.Context, projectID, candidateID string) (UnselectCandidateResult, error) {
+	var result UnselectCandidateResult
+	err := p.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockProject(tx, projectID); err != nil {
+			return err
+		}
+		cand, err := readCandidate(tx, projectID, candidateID)
+		if err != nil {
+			return err
+		}
+		if !cand.IsSelected {
+			return Conflict("当前选题已变化，请刷新后重试")
+		}
+		state, err := readScheduleState(tx, projectID)
+		if err != nil {
+			return err
+		}
+		for _, stage := range state.stages {
+			if len(parseStoredDeliverables(stage.DeliverablesJSON)) > 0 {
+				return Conflict("当前排期有已归档的成果文件，无法清空排期")
+			}
+		}
+		cfg, err := p.ensureConfig(tx, projectID)
+		if err != nil {
+			return err
+		}
+		var proj model.Project
+		if err := tx.Where("id = ?", projectID).Take(&proj).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return NotFound("课题不存在")
+			}
+			return err
+		}
+
+		if err := tx.Model(&model.CandidateTopic{}).
+			Where("project_id = ?", projectID).
+			Update("is_selected", false).Error; err != nil {
+			return err
+		}
+
+		rq := ""
+		if cfg.MentorMode == "fixed" {
+			rq = firstNonEmptyStr(cfg.MentorTopicDetail, proj.Name)
+		}
+		if err := tx.Table("projects").Where("id = ?", projectID).Update("research_question", rq).Error; err != nil {
+			return err
+		}
+		nextGuard := appendTopicChangeToGuardJSON(cfg.LiteratureGuardJSON, TopicChangeItemDTO{
+			ID:            "tc-" + model.ID()[:8],
+			ProjectID:     projectID,
+			ProjectName:   proj.Name,
+			Action:        "unselected",
+			PreviousTitle: cand.Title,
+			CurrentTitle:  "已取消原选题（待重新选择课题方向）",
+			Detail:        fmt.Sprintf("取消选题《%s》并清空原课题排期", cand.Title),
+			ChangedAt:     model.Now(),
+		})
+		if err := tx.Model(&model.PlanningConfig{}).
+			Where("project_id = ?", projectID).
+			Update("literature_guard_json", nextGuard).Error; err != nil {
+			return err
+		}
+
+		clearedCount := len(state.stages)
+		schedVer := state.currentVersion()
+		if clearedCount > 0 {
+			schedVer, err = saveScheduleVersionOpts(
+				tx,
+				projectID,
+				state,
+				[]model.PlanStage{},
+				"取消当前选题并清空原课题关联阶段排期，待重选课题后重新生成",
+				true,
+			)
+			if err != nil {
+				return err
+			}
+		} else if err := syncProjectProgress(tx, projectID, nil); err != nil {
+			return err
+		}
+
+		result = UnselectCandidateResult{
+			UnselectedCandidateID: cand.ID,
+			ResearchQuestion:      rq,
+			ClearedStageCount:     clearedCount,
+			ScheduleVersion:       schedVer,
 		}
 		return nil
 	})
@@ -2010,21 +2167,21 @@ func buildTemplateStageDrafts(proj model.Project, cfg PlanningConfigDTO, selecte
 			desc = detail.DetailedWork
 		}
 		out = append(out, PlanningStageDraftDTO{
-			ID:              fmt.Sprintf("sd-%d", i+1),
-			StageID:         st.ID,
-			StageLabel:      fmt.Sprintf("%s：%s（%s）", stageOrder[i], cleanTitle, st.WeekRange),
-			TaskCode:        st.TaskCode,
-			Title:           st.Title,
-			WeekRange:       st.WeekRange,
-			Description:     desc,
-			Deliverable:     st.Deliverable,
+			ID:                 fmt.Sprintf("sd-%d", i+1),
+			StageID:            st.ID,
+			StageLabel:         fmt.Sprintf("%s：%s（%s）", stageOrder[i], cleanTitle, st.WeekRange),
+			TaskCode:           st.TaskCode,
+			Title:              st.Title,
+			WeekRange:          st.WeekRange,
+			Description:        desc,
+			Deliverable:        st.Deliverable,
 			PlanningBasis:      detail.PlanningBasis,
 			QuickValidation:    detail.QuickValidation,
 			WorkMilestones:     detail.WorkMilestones,
 			DetailedWork:       detail.DetailedWork,
 			AcceptanceCriteria: detail.AcceptanceCriteria,
 			Status:             st.Status,
-			Deliverables:    parseStageDeliverables(st.ProjectID, st.ID, st.DeliverablesJSON),
+			Deliverables:       parseStageDeliverables(st.ProjectID, st.ID, st.DeliverablesJSON),
 		})
 	}
 	for _, draft := range defaults {
@@ -2127,7 +2284,7 @@ func (p *PlanningManager) ConfirmStages(ctx context.Context, projectID string, i
 				stage.Title = title
 				stage.WeekRange = strings.TrimSpace(draft.WeekRange)
 				if stage.WeekRange == "" {
-					stage.WeekRange = SlotsToWeekRange(clampInt(i, 0, 5), 1)
+					stage.WeekRange = fmt.Sprintf("第%d—%d周", i*2+1, i*2+2)
 				}
 				stage.Deliverable = strings.TrimSpace(draft.Deliverable)
 				if stage.Deliverable == "" {
@@ -2213,7 +2370,7 @@ func (p *PlanningManager) ConfirmStages(ctx context.Context, projectID string, i
 			stage.Title = title
 			stage.WeekRange = strings.TrimSpace(draft.WeekRange)
 			if stage.WeekRange == "" {
-				stage.WeekRange = SlotsToWeekRange(clampInt(i, 0, 5), 1)
+				stage.WeekRange = fmt.Sprintf("第%d—%d周", i*2+1, i*2+2)
 			}
 			stage.Deliverable = strings.TrimSpace(draft.Deliverable)
 			if stage.Deliverable == "" {

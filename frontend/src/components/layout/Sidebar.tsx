@@ -63,6 +63,11 @@ function SidebarItem({
         >
           {count}
         </span>
+      ) : dot ? (
+        <span
+          aria-label={`${label}未读红点`}
+          className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#e11d48]"
+        />
       ) : null}
     </NavLink>
   );
@@ -96,17 +101,11 @@ export function Sidebar({
   const readNoticeIds = useMentorNoticeStore((s) => s.readIds);
 
   if (viewMode === 'mentor') {
-    const attentionCount = mentorOverview?.attention_count ?? (import.meta.env.VITE_API_MODE === 'real' ? 0 : 2);
     const unreadSubCount = (mentorOverview?.notifications ?? []).filter((n) =>
       isMentorNoticeUnread(n, readNoticeIds),
     ).length;
-    const progressReminderLabel =
-      unreadSubCount > 0
-        ? `${unreadSubCount}条新提交`
-        : attentionCount > 0
-          ? `${attentionCount}项提醒`
-          : undefined;
-    const hasProgressReminder = unreadSubCount > 0 || attentionCount > 0;
+    const progressReminderLabel = unreadSubCount > 0 ? `${unreadSubCount}条新提醒` : undefined;
+    const hasProgressReminder = unreadSubCount > 0;
     return (
       <aside
         className="app-sidebar fixed bottom-0 left-0 top-0 z-40 flex w-[224px] flex-col px-3 pb-6 pt-[18px] text-[#d8e3ef]"
@@ -269,6 +268,7 @@ export function Sidebar({
         to={`/student/${projectId}/experiments/archives`}
         label="实验与进度"
         icon={<FlaskConical className="h-4 w-4" />}
+        dot={unreadCount > 0}
         activeMatch={location.pathname.startsWith(`/student/${projectId}/experiments`)}
       />
       <SidebarItem

@@ -13,6 +13,7 @@ import {
 } from '@/services/api/mentor';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
+import { useMentorNoticeStore } from '@/stores/useMentorNoticeStore';
 import { useUiStore } from '@/stores/useUiStore';
 import type { MentorMode } from '@/types/domain';
 
@@ -45,6 +46,16 @@ export function MentorGuidancePage() {
     queryKey: qk.mentorInspect(projectId),
     queryFn: () => getMentorInspect(projectId),
   });
+
+  const markProjectNoticesRead = useMentorNoticeStore((s) => s.markProjectNoticesRead);
+  useEffect(() => {
+    if (overview?.notifications) {
+      markProjectNoticesRead(projectId, overview.notifications, {
+        studentId: inspect?.student_id,
+        studentName: inspect?.student_name,
+      });
+    }
+  }, [projectId, overview?.notifications, inspect?.student_id, inspect?.student_name, markProjectNoticesRead]);
 
   const targetOptions = useMemo(() => {
     const items: string[] = [];
@@ -122,21 +133,44 @@ export function MentorGuidancePage() {
     sendMut.mutate();
   };
 
-  const studentOptions =
-    overview && overview.students.length > 0
-      ? overview.students
-      : [
-          {
-            project_id: 'proj-a',
-            student_name: '林同学',
-            project_name: '低资源场景下的检索增强问答研究',
-          },
-          {
-            project_id: 'proj-b',
-            student_name: '林同学',
-            project_name: '跨模态医学影像小样本分割研究',
-          },
-        ];
+  const studentOptions = useMemo(() => {
+    const raw =
+      overview && overview.students.length > 0
+        ? overview.students
+        : [
+            {
+              student_id: 'stu-lin',
+              project_id: 'proj-a',
+              student_name: '林同学',
+              project_name: '低资源场景下的检索增强问答研究',
+              related_projects: [
+                {
+                  project_id: 'proj-a',
+                  project_name: '低资源场景下的检索增强问答研究',
+                  selected_topic_title: '查询重写与轻量重排序的低算力组合优化',
+                  completion_pct: 62,
+                  is_primary: true,
+                },
+              ],
+            },
+          ];
+    const seen = new Set<string>();
+    return raw.filter((item) => {
+      const k = item.student_id || item.student_name;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }, [overview]);
+
+  const activeStudentOptionValue = useMemo(() => {
+    const matched = studentOptions.find(
+      (item) =>
+        item.project_id === projectId ||
+        item.related_projects?.some((rp) => rp.project_id === projectId),
+    );
+    return matched?.project_id || projectId;
+  }, [studentOptions, projectId]);
 
   return (
     <div className="space-y-4">
@@ -207,6 +241,67 @@ export function MentorGuidancePage() {
               ))}
             </div>
           )}
+
+          {/* Topic Modification & Switching History inside the single bound student view */}
+          <div className="mt-3 rounded-[9px] border border-[#dce6f2] bg-[#f8fbff] p-3 text-[12px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="text-[var(--navy-dark)]">
+                课题修改与切换记录（{inspect.student_name}）
+              </strong>
+              {(inspect.related_projects?.length ?? 0) > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[var(--muted)]">该学生名下课题切换：</span>
+                  {inspect.related_projects?.map((rp) => (
+                    <button
+                      key={rp.project_id}
+                      type="button"
+                      onClick={() => navigate(`/mentor/projects/${rp.project_id}/guidance`)}
+                      className={`rounded-[5px] border px-2 py-0.5 text-[11px] font-medium ${
+                        rp.project_id === projectId
+                          ? 'border-[var(--primary-navy)] bg-[var(--primary-navy)] text-white'
+                          : 'border-[var(--line-strong)] bg-white text-[var(--ink-secondary)] hover:border-[var(--primary-navy)]'
+                      }`}
+                    >
+                      {rp.project_name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {(inspect.topic_history?.length ?? 0) > 0 ? (
+              <div className="mt-2 space-y-1.5">
+                {inspect.topic_history?.slice(0, 5).map((tc) => (
+                  <div
+                    key={tc.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--line)] bg-white px-2.5 py-1.5 text-[11.5px]"
+                  >
+                    <div className="min-w-0">
+                      <span className="mr-1.5 rounded bg-[var(--primary-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--primary-navy)]">
+                        {tc.action === 'switched'
+                          ? '课题切换'
+                          : tc.action === 'manual_updated'
+                            ? '课题修改'
+                            : tc.action === 'unselected'
+                              ? '取消选题'
+                              : '选定课题'}
+                      </span>
+                      <strong className="text-[var(--navy-dark)]">{tc.current_title}</strong>
+                      {tc.previous_title && tc.previous_title !== tc.current_title && (
+                        <span className="ml-1.5 text-[var(--muted)]">
+                          （原：{tc.previous_title}）
+                        </span>
+                      )}
+                    </div>
+                    <span className="shrink-0 text-[11px] text-[var(--muted)]">{tc.changed_at}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-1 text-[11.5px] text-[var(--muted)]">
+                当前保持选定课题「{inspect.selected_candidate_title || inspect.selected_question}」，暂无换题记录；后续若学生修改或重选课题将在此统一记录。
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -219,17 +314,17 @@ export function MentorGuidancePage() {
 
           <div className="mb-3.5">
             <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
-              学生与课题
+              绑定学生
             </label>
             <select
               aria-label="学生与课题"
-              value={projectId}
+              value={activeStudentOptionValue}
               onChange={(e) => navigate(`/mentor/projects/${e.target.value}/guidance`)}
               className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-2 text-[12.5px]"
             >
               {studentOptions.map((item) => (
-                <option key={item.project_id} value={item.project_id}>
-                  {item.student_name} · {item.project_name}
+                <option key={item.student_id || item.project_id} value={item.project_id}>
+                  {item.student_name}
                 </option>
               ))}
             </select>

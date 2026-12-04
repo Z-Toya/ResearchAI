@@ -92,6 +92,7 @@ func (a *API) Routes() *gin.Engine {
 		"POST /projects/:id/planning/candidates":                        a.createCandidate,
 		"POST /projects/:id/planning/candidates/generate":               a.generateCandidates,
 		"POST /projects/:id/planning/candidates/:cid/select":            a.selectCandidate,
+		"POST /projects/:id/planning/candidates/:cid/unselect":          a.unselectCandidate,
 		"POST /projects/:id/planning/candidates/:cid/approve":           a.approveCandidate,
 		"POST /projects/:id/planning/candidates/:cid/score-adjustments": a.adjustCandidateScore,
 		"DELETE /projects/:id/planning/candidates/:cid":                 a.deleteCandidate,

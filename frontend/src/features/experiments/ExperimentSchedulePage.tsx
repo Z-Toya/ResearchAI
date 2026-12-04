@@ -25,7 +25,14 @@ import { StatusTag } from '@/components/common/StatusTag';
 import { VersionDiffSummaryBox } from '@/components/common/VersionDiffSummaryBox';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { Sheet } from '@/components/ui/Sheet';
-import { resequenceScheduleStages } from '@/features/experiments/stageOrderUtils';
+import {
+  formatWeekBounds,
+  MAX_SELECTABLE_WEEK,
+  normalizeSequentialScheduleStages,
+  parseWeekBounds,
+  resequenceScheduleStages,
+  updateScheduleStageWeekBounds,
+} from '@/features/experiments/stageOrderUtils';
 import { DEFAULT_AI_MODEL, FALLBACK_AI_MODELS } from '@/features/planning/modelCatalog';
 import { useProjectId } from '@/hooks/useProjectId';
 import { listAIModels } from '@/services/api/ai';
@@ -61,15 +68,14 @@ const STATUS_LABELS: Record<TaskStatus, string> = {
 type InsertMode = 'replace' | 'append';
 
 function parseWeekRange(range: string) {
-  const hasProposal = range.includes('开题');
+  const cleaned = range.replace(/·?开题节点/g, '').trim();
   const match =
-    range.match(/(\d+)(?:\s*周?\s*[-—–−－~～至到]\s*第?\s*(\d+))?\s*周/) ??
-    range.trim().match(/^(\d+)(?:\s*[-—–−－~～至到]\s*(\d+))?$/);
+    cleaned.match(/(\d+)(?:\s*周?\s*[-—–−－~～至到]\s*第?\s*(\d+))?\s*周/) ??
+    cleaned.match(/^(\d+)(?:\s*[-—–−－~～至到]\s*(\d+))?$/);
   const start = Number(match?.[1]);
   const end = Math.max(start, Number(match?.[2] ?? start));
   return {
     weeks: Number.isSafeInteger(end) && start > 0 ? { start, end } : undefined,
-    hasProposal,
   };
 }
 
@@ -168,7 +174,13 @@ export function ExperimentSchedulePage() {
 
   useEffect(() => {
     if (schedule?.stages) {
-      setDraft(schedule);
+      const initialLocked = new Set(
+        schedule.stages.filter((s) => s.status === 'done').map((s) => s.id),
+      );
+      setDraft({
+        ...schedule,
+        stages: normalizeSequentialScheduleStages(schedule.stages, initialLocked),
+      });
     }
   }, [schedule]);
 
@@ -429,6 +441,13 @@ export function ExperimentSchedulePage() {
     setDraftStages((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
   };
 
+  const updateRowWeekBounds = (id: string, nextStart: number, nextEnd: number) => {
+    if (persistedDoneIds.has(id)) return;
+    setDraftStages((prev) =>
+      updateScheduleStageWeekBounds(prev, id, nextStart, nextEnd, persistedDoneIds, autoResequence),
+    );
+  };
+
   const removeRow = (id: string) => {
     if (persistedDoneIds.has(id)) return;
     setDraftStages((prev) => {
@@ -577,14 +596,12 @@ export function ExperimentSchedulePage() {
   };
 
   const rows = draftStages.map((task) => ({ task, ...parseWeekRange(task.week_range) }));
-  const lastWeek = Math.max(0, ...rows.map(({ weeks }) => weeks?.end ?? 0));
-  const weekStep = Math.max(1, Math.ceil(lastWeek / 24));
-  const weekLabels = Array.from(
-    { length: Math.ceil(lastWeek / weekStep) },
-    (_, index) => 1 + index * weekStep,
-  );
+  const maxStageEnd = Math.max(0, ...rows.map(({ weeks }) => weeks?.end ?? 0));
+  const lastWeek = Math.max(20, maxStageEnd + 4);
+  const weekStep = 1;
+  const weekLabels = Array.from({ length: lastWeek }, (_, index) => 1 + index);
   const weekPercent = (weekCount: number) => `${(weekCount / Math.max(1, lastWeek)) * 100}%`;
-  const gridColumns = '280px minmax(0, 1fr) 92px';
+  const gridColumns = '324px minmax(0, 1fr)';
   const tickGuides =
     lastWeek > 0
       ? {
@@ -812,64 +829,6 @@ export function ExperimentSchedulePage() {
           </div>
         </div>
 
-        {(() => {
-          const unreadFbs = feedbacks.filter((fb) => fb.status === 'unread');
-          if (unreadFbs.length === 0) return null;
-          return (
-            <div
-              role="region"
-              aria-label="排期页导师意见待确认提示"
-              className="mb-3 rounded-[9px] border border-[#f3d19e] bg-[#fffaf0] px-3.5 py-2.5 text-[12px]"
-            >
-              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 font-bold text-[var(--amber)]">
-                  <MessageSquareWarning className="h-4 w-4 shrink-0" />
-                  收到 {unreadFbs.length} 条导师新下发意见（未自动新增排期任务，请先在详情中阅读理解，再点击确认选择其在排期中的位置）
-                </span>
-              </div>
-              <div className="space-y-1.5">
-                {unreadFbs.map((fb) => {
-                  const matchedStage = draftStages.find((st) => {
-                    const hay = `${fb.target_ref} ${fb.content}`.toUpperCase();
-                    return st.task_code && hay.includes(st.task_code.toUpperCase());
-                  });
-                  return (
-                    <div
-                      key={fb.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] border border-[#f3dfb8] bg-white px-3 py-1.5"
-                    >
-                      <div className="min-w-0 flex-1 text-[11.5px]">
-                        <strong className="text-[var(--navy-dark)]">
-                          [{fb.category} · {fb.target_ref}]
-                        </strong>{' '}
-                        <span className="text-[var(--ink-secondary)]">{fb.content}</span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {matchedStage && (
-                          <button
-                            type="button"
-                            onClick={() => setDetailStageId(matchedStage.id)}
-                            className="rounded border border-[#93b4dc] bg-[#f4f8fe] px-2.5 py-0.5 text-[11px] font-medium text-[var(--primary-navy)] hover:bg-[#e8f1fd]"
-                          >
-                            打开 {matchedStage.task_code} 详情查看
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => openFeedbackPlacementModal(fb, matchedStage)}
-                          className="rounded bg-[var(--primary-navy)] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#163a69]"
-                        >
-                          已看懂 · 确认并选择排期位置
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })()}
-
         {conflictBanner && (
           <div className="mb-3 flex items-center justify-between rounded-[8px] border border-[#f3d19e] bg-[var(--amber-soft)] px-3.5 py-2 text-[12px] text-[var(--amber)]">
             <span>计划已被更新（409 / 40901），请刷新最新排期后再修改。</span>
@@ -887,7 +846,7 @@ export function ExperimentSchedulePage() {
         )}
 
         <div className="overflow-x-auto rounded-[6px]">
-          <div style={{ minWidth: 372 + Math.max(1, weekLabels.length) * 50 }}>
+          <div style={{ minWidth: 324 + lastWeek * 68 }}>
             <div
               className="grid items-center bg-[var(--surface-subtle)] text-[11.5px] font-semibold text-[var(--ink-secondary)]"
               style={{ gridTemplateColumns: gridColumns }}
@@ -909,11 +868,41 @@ export function ExperimentSchedulePage() {
                   );
                 })}
               </div>
-              <div className="border-l border-[var(--line)] px-2 py-2.5 text-center">开题节点</div>
             </div>
 
-            {rows.map(({ task: s, weeks, hasProposal }, idx) => {
+            {rows.length === 0 && (
+              <div className="border-t border-[var(--line)] bg-[#f8fbff] px-5 py-7 text-center text-[12.5px] text-[var(--ink-secondary)]">
+                <p>当前暂无排期任务（若刚取消选题，原课题排期已全部清空）。请先选定新课题后重新生成阶段排期。</p>
+                <div className="mt-3 flex items-center justify-center gap-2.5">
+                  <Link
+                    to={`/student/${projectId}/planning/candidates`}
+                    className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-1.5 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[var(--surface-hover)]"
+                  >
+                    前往候选方向选课题
+                  </Link>
+                  <Link
+                    to={`/student/${projectId}/planning/stages?autogen=1`}
+                    className="rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#163a69]"
+                  >
+                    前往阶段计划重新生成排期
+                  </Link>
+                </div>
+              </div>
+            )}
+            {rows.map(({ task: s, weeks }, idx) => {
               const isLocked = persistedDoneIds.has(s.id);
+              const rowBounds = parseWeekBounds(s.week_range, idx * 2 + 1);
+              const prevStageEnd = idx > 0 ? (rows[idx - 1]?.weeks?.end ?? idx * 2) : 0;
+              const minStartOption = autoResequence && idx > 0 ? prevStageEnd + 1 : 1;
+              const maxWeekOption = Math.max(MAX_SELECTABLE_WEEK, lastWeek, rowBounds.end + 4);
+              const startWeekChoices = Array.from(
+                { length: Math.max(1, maxWeekOption - Math.min(minStartOption, rowBounds.start) + 1) },
+                (_, k) => Math.min(minStartOption, rowBounds.start) + k,
+              );
+              const endWeekChoices = Array.from(
+                { length: Math.max(1, maxWeekOption - rowBounds.start + 1) },
+                (_, k) => rowBounds.start + k,
+              );
               const timelineLabel =
                 weeks &&
                 (weeks.start === weeks.end
@@ -928,14 +917,45 @@ export function ExperimentSchedulePage() {
                       ? 'bg-[var(--amber-soft)] text-[var(--amber)]'
                       : 'bg-[var(--teal-soft)] text-[var(--teal)]';
 
+              const fallbackStageId =
+                draftStages.find((st) => st.status !== 'done')?.id ?? draftStages[0]?.id;
+              const rowUnreadFbs = feedbacks.filter((fb) => {
+                if (fb.status !== 'unread') return false;
+                const hay = `${fb.target_ref} ${fb.content}`.toUpperCase();
+                const explicitMatch = Boolean(
+                  s.task_code && hay.includes(s.task_code.toUpperCase()),
+                );
+                if (explicitMatch) return true;
+                const matchesAnyStage = draftStages.some(
+                  (st) => st.task_code && hay.includes(st.task_code.toUpperCase()),
+                );
+                return !matchesAnyStage && s.id === fallbackStageId;
+              });
+              const hasRowUnreadFeedback = rowUnreadFbs.length > 0;
+
               return (
                 <div
                   key={s.id}
                   className="grid border-b border-[var(--line)] text-[12px] last:border-b-0"
                   style={{ gridTemplateColumns: gridColumns }}
                 >
-                  <div className="sticky left-0 z-10 bg-white px-2.5 py-2">
-                    <div className="flex items-center justify-between gap-1">
+                  <div
+                    className={`sticky left-0 z-10 border-r border-[var(--line)] px-2.5 py-2 ${
+                      hasRowUnreadFeedback ? 'bg-[#fffdf9]' : 'bg-white'
+                    }`}
+                  >
+                    {hasRowUnreadFeedback && (
+                      <span
+                        aria-label={`${s.task_code} 导师意见未读红点`}
+                        title={`该任务有 ${rowUnreadFbs.length} 条待确认导师意见`}
+                        className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full bg-[#e11d48] ring-2 ring-white"
+                      />
+                    )}
+                    <div
+                      className={`flex items-center justify-between gap-1 ${
+                        hasRowUnreadFeedback ? 'pr-3' : ''
+                      }`}
+                    >
                       {isLocked ? (
                         <div className="flex min-w-0 items-center gap-1 font-semibold text-[var(--navy-dark)]">
                           <span className="truncate">{s.title}</span>
@@ -1003,7 +1023,7 @@ export function ExperimentSchedulePage() {
                       </div>
                     ) : (
                       <>
-                        <div className="mt-1.5 flex gap-1.5">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
                           <select
                             aria-label={`${s.task_code} 状态`}
                             value={s.status}
@@ -1017,12 +1037,38 @@ export function ExperimentSchedulePage() {
                             <option value="pending">待开展</option>
                             <option value="done">标记完成</option>
                           </select>
-                          <input
-                            aria-label={`${s.task_code} 周期`}
-                            value={s.week_range}
-                            onChange={(e) => updateRowField(s.id, { week_range: e.target.value })}
-                            className="min-w-0 flex-1 rounded border border-[var(--line)] px-1.5 py-0.5 text-[11px]"
-                          />
+                          <select
+                            aria-label={`${s.task_code} 开始周`}
+                            value={String(rowBounds.start)}
+                            onChange={(e) => {
+                              const nextStart = Number(e.target.value);
+                              const span = Math.max(0, rowBounds.end - rowBounds.start);
+                              updateRowWeekBounds(s.id, nextStart, nextStart + span);
+                            }}
+                            className="rounded border border-[var(--line)] bg-white px-1 py-0.5 text-[11px]"
+                          >
+                            {startWeekChoices.map((w) => (
+                              <option key={w} value={String(w)}>
+                                第{w}周起
+                              </option>
+                            ))}
+                          </select>
+                          <span className="text-[10.5px] text-[var(--muted)]">至</span>
+                          <select
+                            aria-label={`${s.task_code} 结束周`}
+                            value={String(rowBounds.end)}
+                            onChange={(e) => {
+                              const nextEnd = Number(e.target.value);
+                              updateRowWeekBounds(s.id, rowBounds.start, nextEnd);
+                            }}
+                            className="rounded border border-[var(--line)] bg-white px-1 py-0.5 text-[11px]"
+                          >
+                            {endWeekChoices.map((w) => (
+                              <option key={w} value={String(w)}>
+                                第{w}周止
+                              </option>
+                            ))}
+                          </select>
                         </div>
                         <input
                           aria-label={`${s.task_code} 交付物`}
@@ -1051,32 +1097,30 @@ export function ExperimentSchedulePage() {
                         onClick={() =>
                           setDetailStageId((prev) => (prev === s.id ? null : s.id))
                         }
-                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-semibold transition-colors ${
+                        className={`relative inline-flex items-center gap-1 rounded border px-2 py-0.5 font-semibold transition-colors ${
                           detailStageId === s.id
                             ? 'border-[var(--primary-navy)] bg-[var(--primary-navy)] text-white'
                             : 'border-[#93b4dc] bg-[#f4f8fe] text-[var(--primary-navy)] hover:bg-[#e8f1fd]'
                         }`}
                       >
                         详情
+                        {hasRowUnreadFeedback && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-[#e11d48] ring-1 ring-white"
+                          />
+                        )}
                       </button>
-                      {(() => {
-                        const rowUnreadFbs = feedbacks.filter((fb) => {
-                          if (fb.status !== 'unread') return false;
-                          const hay = `${fb.target_ref} ${fb.content}`.toUpperCase();
-                          return Boolean(s.task_code && hay.includes(s.task_code.toUpperCase()));
-                        });
-                        if (rowUnreadFbs.length === 0) return null;
-                        return (
-                          <button
-                            type="button"
-                            onClick={() => setDetailStageId(s.id)}
-                            className="inline-flex items-center gap-0.5 rounded border border-[#f3c693] bg-[#fff5eb] px-1.5 py-0.5 font-semibold text-[#c2410c] hover:bg-[#ffedd5]"
-                          >
-                            <MessageSquareWarning className="h-2.5 w-2.5" />
-                            导师意见 ({rowUnreadFbs.length})
-                          </button>
-                        );
-                      })()}
+                      {hasRowUnreadFeedback && (
+                        <button
+                          type="button"
+                          onClick={() => setDetailStageId(s.id)}
+                          className="relative inline-flex items-center gap-0.5 rounded border border-[#f3c693] bg-[#fff5eb] px-1.5 py-0.5 font-semibold text-[#c2410c] hover:bg-[#ffedd5]"
+                        >
+                          <MessageSquareWarning className="h-2.5 w-2.5" />
+                          导师意见 ({rowUnreadFbs.length})
+                        </button>
+                      )}
                       {s.quick_validation && (
                         <span
                           title={s.quick_validation}
@@ -1106,26 +1150,21 @@ export function ExperimentSchedulePage() {
                       >
                         <span
                           title={s.week_range}
-                          className={`block truncate rounded-[5px] px-1 py-1.5 text-center text-[11px] font-semibold ${pillTone}`}
+                          className={`relative block truncate rounded-[5px] px-1 py-1.5 text-center text-[11px] font-semibold ${pillTone}`}
                         >
                           {timelineLabel}
+                          {hasRowUnreadFeedback && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[#e11d48]"
+                            />
+                          )}
                         </span>
                       </div>
                     )}
-                    {!weeks && !hasProposal && (
+                    {!weeks && (
                       <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[11px] text-[var(--muted)]">
                         周期待定
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-center border-l border-[var(--line)]">
-                    {hasProposal && (
-                      <span
-                        role="img"
-                        aria-label={`${s.task_code} 开题节点`}
-                        className={`rounded-[5px] px-2 py-1 text-[11px] font-semibold ${pillTone}`}
-                      >
-                        开题
                       </span>
                     )}
                   </div>
@@ -1190,12 +1229,19 @@ export function ExperimentSchedulePage() {
 
             <div className="flex-1 space-y-3 overflow-y-auto px-[18px] py-4 text-[12px]">
               {(() => {
+                const fallbackStageId =
+                  draftStages.find((st) => st.status !== 'done')?.id ?? draftStages[0]?.id;
                 const stageFeedbacks = feedbacks.filter((fb) => {
                   const hay = `${fb.target_ref} ${fb.content}`.toUpperCase();
-                  return Boolean(
+                  const explicitMatch = Boolean(
                     activeDetailStage.task_code &&
                       hay.includes(activeDetailStage.task_code.toUpperCase()),
                   );
+                  if (explicitMatch) return true;
+                  const matchesAnyStage = draftStages.some(
+                    (st) => st.task_code && hay.includes(st.task_code.toUpperCase()),
+                  );
+                  return !matchesAnyStage && activeDetailStage.id === fallbackStageId;
                 });
                 if (stageFeedbacks.length === 0) return null;
                 return (
@@ -1467,18 +1513,53 @@ export function ExperimentSchedulePage() {
               </div>
             </div>
 
-            <label className="block">
+            <div>
               <span className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-                周期（顶替插入后后续任务周次将按此跨度自动顺延）
+                起止周次（直接选择开始周与结束周，后续依赖任务将自动按顺序顺延不重叠）
               </span>
-              <input
-                required
-                value={newWeekRange}
-                onChange={(e) => setNewWeekRange(e.target.value)}
-                placeholder="如 第1—2周 或 第1—3周"
-                className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
-              />
-            </label>
+              {(() => {
+                const nb = parseWeekBounds(newWeekRange, 1);
+                const weekOpts = Array.from({ length: MAX_SELECTABLE_WEEK }, (_, i) => i + 1);
+                return (
+                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                    <select
+                      aria-label="新增任务开始周"
+                      value={String(nb.start)}
+                      onChange={(e) => {
+                        const ns = Number(e.target.value);
+                        const span = Math.max(0, nb.end - nb.start);
+                        setNewWeekRange(formatWeekBounds(ns, ns + span));
+                      }}
+                      className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-2.5 py-1.5"
+                    >
+                      {weekOpts.map((w) => (
+                        <option key={w} value={String(w)}>
+                          第 {w} 周开始
+                        </option>
+                      ))}
+                    </select>
+                    <span className="text-[12px] text-[var(--muted)]">至</span>
+                    <select
+                      aria-label="新增任务结束周"
+                      value={String(nb.end)}
+                      onChange={(e) => {
+                        const ne = Number(e.target.value);
+                        setNewWeekRange(formatWeekBounds(nb.start, ne));
+                      }}
+                      className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-2.5 py-1.5"
+                    >
+                      {weekOpts
+                        .filter((w) => w >= nb.start)
+                        .map((w) => (
+                          <option key={w} value={String(w)}>
+                            第 {w} 周结束
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                );
+              })()}
+            </div>
 
             <div>
               <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
@@ -1736,17 +1817,53 @@ export function ExperimentSchedulePage() {
                         className="w-full rounded border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px]"
                       />
                     </label>
-                    <label className="block">
+                    <div>
                       <span className="mb-0.5 block text-[11px] font-semibold text-[var(--ink-secondary)]">
-                        计划周期
+                        计划起止周
                       </span>
-                      <input
-                        aria-label="导师建议任务周期"
-                        value={fbCustomWeek}
-                        onChange={(e) => setFbCustomWeek(e.target.value)}
-                        className="w-full rounded border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px]"
-                      />
-                    </label>
+                      {(() => {
+                        const fb = parseWeekBounds(fbCustomWeek, 5);
+                        const weekOpts = Array.from({ length: MAX_SELECTABLE_WEEK }, (_, i) => i + 1);
+                        return (
+                          <div className="flex items-center gap-1">
+                            <select
+                              aria-label="导师建议任务开始周"
+                              value={String(fb.start)}
+                              onChange={(e) => {
+                                const ns = Number(e.target.value);
+                                const span = Math.max(0, fb.end - fb.start);
+                                setFbCustomWeek(formatWeekBounds(ns, ns + span));
+                              }}
+                              className="min-w-0 flex-1 rounded border border-[var(--line-strong)] bg-white px-1.5 py-1 text-[12px]"
+                            >
+                              {weekOpts.map((w) => (
+                                <option key={w} value={String(w)}>
+                                  第{w}周起
+                                </option>
+                              ))}
+                            </select>
+                            <span className="text-[11px] text-[var(--muted)]">至</span>
+                            <select
+                              aria-label="导师建议任务结束周"
+                              value={String(fb.end)}
+                              onChange={(e) => {
+                                const ne = Number(e.target.value);
+                                setFbCustomWeek(formatWeekBounds(fb.start, ne));
+                              }}
+                              className="min-w-0 flex-1 rounded border border-[var(--line-strong)] bg-white px-1.5 py-1 text-[12px]"
+                            >
+                              {weekOpts
+                                .filter((w) => w >= fb.start)
+                                .map((w) => (
+                                  <option key={w} value={String(w)}>
+                                    第{w}周止
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                        );
+                      })()}
+                    </div>
                   </div>
                   <label className="block">
                     <span className="mb-0.5 block text-[11px] font-semibold text-[var(--ink-secondary)]">

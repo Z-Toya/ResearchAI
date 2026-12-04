@@ -1,6 +1,12 @@
 import { http, HttpResponse } from 'msw';
 import type { ProjectSeed } from '@/mocks/fixtures/projectA';
-import { getMockDb, recomputeProjectStats, saveMockScheduleVersion, saveMockSourceTask } from '@/mocks/state';
+import {
+  getMockDb,
+  recomputeProjectStats,
+  recordMockTopicChange,
+  saveMockScheduleVersion,
+  saveMockSourceTask,
+} from '@/mocks/state';
 import { API_ERROR_CODES } from '@/types/api';
 import type {
   ArchiveMaterialItem,
@@ -1344,6 +1350,7 @@ export const planningAndExecHandlers = [
       });
     }
 
+    const prevSelected = project.candidates.find((c) => c.is_selected);
     for (const c of project.candidates) {
       c.is_selected = c.id === candidate.id;
     }
@@ -1357,9 +1364,75 @@ export const planningAndExecHandlers = [
     } else {
       project.overview.research_question = body.sub_question?.trim() || candidate.title;
     }
+    recordMockTopicChange(project.overview.id, {
+      id: `tc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      project_id: project.overview.id,
+      project_name: project.overview.name,
+      action: prevSelected && prevSelected.id !== candidate.id ? 'switched' : 'selected',
+      previous_title: prevSelected?.title,
+      current_title: candidate.title,
+      detail: project.overview.research_question,
+      changed_at: '刚刚',
+    });
     return ok({
       selected_candidate_id: candidate.id,
       research_question: project.overview.research_question,
+    });
+  }),
+
+  http.post('/api/v1/projects/:id/planning/candidates/:cid/unselect', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
+    const project = resolved.project;
+    const cid = params.cid as string;
+    const candidate = project.candidates.find((c) => c.id === cid);
+    if (!candidate) {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '候选研究问题不存在');
+    }
+
+    if (!candidate.is_selected) {
+      return fail(409, API_ERROR_CODES.CONFLICT, '当前选题已变化，请刷新后重试');
+    }
+    if (project.stages.some((stage) => (stage.deliverables?.length ?? 0) > 0)) {
+      return fail(409, API_ERROR_CODES.CONFLICT, '当前排期有已归档的成果文件，无法清空排期');
+    }
+
+    for (const c of project.candidates) {
+      c.is_selected = false;
+    }
+
+    const isFixed = project.planning_config.mentor_mode === 'fixed';
+    project.overview.research_question = isFixed
+      ? project.planning_config.mentor_topic_detail?.trim() || project.overview.name
+      : '';
+    recordMockTopicChange(project.overview.id, {
+      id: `tc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      project_id: project.overview.id,
+      project_name: project.overview.name,
+      action: 'unselected',
+      previous_title: candidate.title,
+      current_title: '已取消原选题（待重新选择课题方向）',
+      detail: `取消选题《${candidate.title}》并清空原课题排期`,
+      changed_at: '刚刚',
+    });
+
+    const clearedCount = project.stages.length;
+    if (clearedCount > 0) {
+      saveMockScheduleVersion(
+        project,
+        [],
+        '取消当前选题并清空原课题关联阶段排期，待重选课题后重新生成',
+      );
+    } else {
+      recomputeProjectStats(project);
+    }
+
+    return ok({
+      unselected_candidate_id: candidate.id,
+      research_question: project.overview.research_question,
+      cleared_stage_count: clearedCount,
+      schedule_version: project.schedule_version,
     });
   }),
 
@@ -1387,6 +1460,19 @@ export const planningAndExecHandlers = [
     };
     const quickFirst = body.include_quick_validation_phase !== false;
     const project = resolved.project;
+    const selectedCand = project.candidates.find((c) => c.is_selected);
+    const hasSelectedTopic =
+      Boolean(selectedCand) ||
+      project.planning_config.mentor_mode === 'fixed' ||
+      Boolean(project.overview.research_question?.trim());
+    if (
+      !body.force_regenerate &&
+      project.stages.length === 0 &&
+      project.candidates.length > 0 &&
+      !hasSelectedTopic
+    ) {
+      return ok([]);
+    }
     const currentByCode = new Map(project.stages.map((task) => [task.task_code, task]));
     const freshSchedule = project.stages.length === 0 || body.reset_locked;
     const withRevision = (draft: PlanningStageDraft, index: number) => {
@@ -1418,23 +1504,30 @@ export const planningAndExecHandlers = [
       })));
     }
     const chosenModel = body.model || 'deepseek-chat';
-    const customTopic = (project.planning_config.mentor_topic_detail || '').trim();
+    const customTopic = (
+      selectedCand?.title ||
+      project.planning_config.mentor_topic_detail ||
+      project.overview.research_question ||
+      ''
+    ).trim();
     const promptNote = body.prompt?.trim() ? `（已融合要求：${body.prompt.trim().slice(0, 36)}）` : '';
     const count = Math.min(6, Math.max(3, body.stage_count ?? 4));
     const totalWeeks = Math.min(24, Math.max(4, body.total_weeks || 10));
     const base = resolved.project.stage_drafts.map((d, idx) => ({
       ...d,
       title:
-        body.reset_locked && customTopic
-          ? `${d.task_code} 围绕「${customTopic.slice(0, 14)}」的阶段${idx + 1}验证`
+        freshSchedule && customTopic && idx > 0
+          ? `${d.task_code} 围绕「${customTopic.slice(0, 16)}」的阶段${idx + 1}验证`
           : d.title,
       description:
-        d.status === 'done' && !body.reset_locked
+        d.status === 'done' && !freshSchedule
           ? d.description
-          : idx === 1 && promptNote
-            ? `${d.description} ${promptNote}`
-            : d.description,
-      deliverable: d.status === 'done' && !body.reset_locked ? undefined : `${d.task_code} 阶段验证产出与图表`,
+          : freshSchedule && customTopic
+            ? `围绕选定方向「${customTopic.slice(0, 28)}」推进${d.title} ${promptNote}`.trim()
+            : idx === 1 && promptNote
+              ? `${d.description} ${promptNote}`
+              : d.description,
+      deliverable: d.status === 'done' && !freshSchedule ? undefined : `${d.task_code} 阶段验证产出与图表`,
       ai_source: 'simulated' as const,
       ai_model: chosenModel,
       context_summary: `已结合课题条件、${resolved.project.papers.length} 篇文献`,

@@ -85,6 +85,19 @@ type VerifiedPaperRefDTO struct {
 	PageSummaryExcerpt string `json:"page_summary_excerpt,omitempty"`
 }
 
+// TopicChangeItemDTO records a student's topic selection, switch, cancellation, or manual update
+// so the mentor view binds 1 student = 1 entry and surfaces topic modification history inside the student page.
+type TopicChangeItemDTO struct {
+	ID            string `json:"id"`
+	ProjectID     string `json:"project_id"`
+	ProjectName   string `json:"project_name,omitempty"`
+	Action        string `json:"action"` // "selected" | "switched" | "unselected" | "manual_updated"
+	PreviousTitle string `json:"previous_title,omitempty"`
+	CurrentTitle  string `json:"current_title"`
+	Detail        string `json:"detail,omitempty"`
+	ChangedAt     string `json:"changed_at"`
+}
+
 // LiteratureGuardReportDTO records how topic constraints drove literature retrieval,
 // second-pass re-search anti-hallucination checks, page-level synthesis, and extracted Research Gaps.
 type LiteratureGuardReportDTO struct {
@@ -105,6 +118,7 @@ type LiteratureGuardReportDTO struct {
 	SynthesisHow              string                  `json:"synthesis_how"`
 	SynthesisInnovations      []string                `json:"synthesis_innovations"`
 	VerifiedPapers            []VerifiedPaperRefDTO   `json:"verified_papers"`
+	TopicHistory              []TopicChangeItemDTO    `json:"topic_history,omitempty"`
 	CheckedAt                 string                  `json:"checked_at"`
 }
 
@@ -316,6 +330,54 @@ func parseLiteratureGuardReport(raw string) *LiteratureGuardReportDTO {
 		return nil
 	}
 	return &out
+}
+
+func parseTopicHistory(raw string) []TopicChangeItemDTO {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return nil
+	}
+	var wrapper struct {
+		TopicHistory []TopicChangeItemDTO `json:"topic_history"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &wrapper); err != nil || len(wrapper.TopicHistory) == 0 {
+		return nil
+	}
+	return wrapper.TopicHistory
+}
+
+func appendTopicChangeToGuardJSON(existingRaw string, item TopicChangeItemDTO) string {
+	payload := map[string]any{}
+	trimmed := strings.TrimSpace(existingRaw)
+	if trimmed != "" && trimmed != "{}" {
+		_ = json.Unmarshal([]byte(trimmed), &payload)
+	}
+	existing := parseTopicHistory(existingRaw)
+	next := make([]TopicChangeItemDTO, 0, len(existing)+1)
+	next = append(next, item)
+	for _, h := range existing {
+		if len(next) >= 30 {
+			break
+		}
+		next = append(next, h)
+	}
+	payload["topic_history"] = next
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return existingRaw
+	}
+	return string(raw)
+}
+
+func mergeTopicHistoryIntoReportJSON(existingRaw string, report LiteratureGuardReportDTO) []byte {
+	if len(report.TopicHistory) == 0 {
+		report.TopicHistory = parseTopicHistory(existingRaw)
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 func parseStageDetailMeta(raw string) StageDetailMeta {

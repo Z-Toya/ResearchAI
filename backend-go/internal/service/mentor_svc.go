@@ -30,12 +30,20 @@ type MentorSubmissionNotificationDTO struct {
 	ProjectName string `json:"project_name"`
 	StudentID   string `json:"student_id"`
 	StudentName string `json:"student_name"`
-	Kind        string `json:"kind"` // "deliverable" | "experiment" | "report"
+	Kind        string `json:"kind"` // "topic" | "deliverable" | "experiment" | "report"
 	Title       string `json:"title"`
 	Detail      string `json:"detail,omitempty"`
 	TargetPath  string `json:"target_path"`
 	CreatedAt   string `json:"created_at"`
 	Unreviewed  bool   `json:"unreviewed"`
+}
+
+type MentorStudentProjectOptionDTO struct {
+	ProjectID          string `json:"project_id"`
+	ProjectName        string `json:"project_name"`
+	SelectedTopicTitle string `json:"selected_topic_title"`
+	CompletionPct      int    `json:"completion_pct"`
+	IsPrimary          bool   `json:"is_primary"`
 }
 
 type MentorStudentProgressDTO struct {
@@ -60,6 +68,8 @@ type MentorStudentProgressDTO struct {
 	UnreadSubmissionCount int                              `json:"unread_submission_count"`
 	LatestSubmission      *MentorSubmissionNotificationDTO `json:"latest_submission,omitempty"`
 	StagesSummary         []MentorStageSummaryDTO          `json:"stages_summary"`
+	TopicHistory          []TopicChangeItemDTO             `json:"topic_history,omitempty"`
+	RelatedProjects       []MentorStudentProjectOptionDTO  `json:"related_projects,omitempty"`
 }
 
 type MentorOverviewDTO struct {
@@ -132,30 +142,33 @@ type StageReportDTO struct {
 }
 
 type MentorInspectDTO struct {
-	ProjectID              string                    `json:"project_id"`
-	ProjectName            string                    `json:"project_name"`
-	StudentName            string                    `json:"student_name"`
-	StudentGrade           string                    `json:"student_grade"`
-	LastSyncedAt           string                    `json:"last_synced_at"`
-	MentorMode             string                    `json:"mentor_mode"`
-	MentorTopicDetail      string                    `json:"mentor_topic_detail"`
-	Keywords               string                    `json:"keywords"`
-	CareerGoal             string                    `json:"career_goal"`
-	GPUSpec                string                    `json:"gpu_spec"`
-	SelectedQuestion       string                    `json:"selected_question"`
-	SelectedCandidateTitle string                    `json:"selected_candidate_title"`
-	SelectedCandidate      *CandidateTopicDTO        `json:"selected_candidate,omitempty"`
-	LiteratureGuard        *LiteratureGuardReportDTO `json:"literature_guard,omitempty"`
-	FixedAnalysis          *FixedTopicAnalysisDTO    `json:"fixed_analysis,omitempty"`
-	CompletionPct          int                       `json:"completion_pct"`
-	CurrentVersion         string                    `json:"current_version"`
-	Stages                 []PlanStageDTO            `json:"stages"`
-	ScheduleVersions       []PlanVersionDTO          `json:"schedule_versions,omitempty"`
-	PaperCount             int64                     `json:"paper_count"`
-	ProposalDeadline       string                    `json:"proposal_deadline"`
-	DaysRemaining          int                       `json:"days_remaining"`
-	Experiments            []ExperimentDTO           `json:"experiments"`
-	Reports                []StageReportDTO          `json:"reports"`
+	ProjectID              string                          `json:"project_id"`
+	ProjectName            string                          `json:"project_name"`
+	StudentID              string                          `json:"student_id,omitempty"`
+	StudentName            string                          `json:"student_name"`
+	StudentGrade           string                          `json:"student_grade"`
+	LastSyncedAt           string                          `json:"last_synced_at"`
+	MentorMode             string                          `json:"mentor_mode"`
+	MentorTopicDetail      string                          `json:"mentor_topic_detail"`
+	Keywords               string                          `json:"keywords"`
+	CareerGoal             string                          `json:"career_goal"`
+	GPUSpec                string                          `json:"gpu_spec"`
+	SelectedQuestion       string                          `json:"selected_question"`
+	SelectedCandidateTitle string                          `json:"selected_candidate_title"`
+	SelectedCandidate      *CandidateTopicDTO              `json:"selected_candidate,omitempty"`
+	LiteratureGuard        *LiteratureGuardReportDTO       `json:"literature_guard,omitempty"`
+	FixedAnalysis          *FixedTopicAnalysisDTO          `json:"fixed_analysis,omitempty"`
+	TopicHistory           []TopicChangeItemDTO            `json:"topic_history,omitempty"`
+	RelatedProjects        []MentorStudentProjectOptionDTO `json:"related_projects,omitempty"`
+	CompletionPct          int                             `json:"completion_pct"`
+	CurrentVersion         string                          `json:"current_version"`
+	Stages                 []PlanStageDTO                  `json:"stages"`
+	ScheduleVersions       []PlanVersionDTO                `json:"schedule_versions,omitempty"`
+	PaperCount             int64                           `json:"paper_count"`
+	ProposalDeadline       string                          `json:"proposal_deadline"`
+	DaysRemaining          int                             `json:"days_remaining"`
+	Experiments            []ExperimentDTO                 `json:"experiments"`
+	Reports                []StageReportDTO                `json:"reports"`
 }
 
 type MentorFeedbackDTO struct {
@@ -312,11 +325,18 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 		return MentorOverviewDTO{}, err
 	}
 
-	students := make([]MentorStudentProgressDTO, 0, len(rows))
+	type projEvalItem struct {
+		dto             MentorStudentProgressDTO
+		latestTopicAt   string
+		activityWeight  int
+		notifications   []MentorSubmissionNotificationDTO
+		topicHistory    []TopicChangeItemDTO
+		submittedRepCnt int
+	}
+
+	byStudent := map[string][]projEvalItem{}
+	studentOrder := []string{}
 	allNotifications := []MentorSubmissionNotificationDTO{}
-	normalCount := 0
-	attentionCount := 0
-	pendingReviewCount := 0
 	unreadNotificationCount := 0
 
 	for _, r := range rows {
@@ -340,6 +360,16 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 		}
 		if selectedTopic == "" {
 			selectedTopic = r.ResearchQuestion
+		}
+
+		projTopicHistory := parseTopicHistory(cfg.LiteratureGuardJSON)
+		for i := range projTopicHistory {
+			if projTopicHistory[i].ProjectID == "" {
+				projTopicHistory[i].ProjectID = r.ProjectID
+			}
+			if projTopicHistory[i].ProjectName == "" {
+				projTopicHistory[i].ProjectName = r.ProjectName
+			}
 		}
 
 		var stages []model.PlanStage
@@ -387,6 +417,36 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 			Scan(&latestFb).Error
 
 		stuNotifications := []MentorSubmissionNotificationDTO{}
+		for idx, tc := range projTopicHistory {
+			if idx >= 3 {
+				break
+			}
+			unreviewed := latestFb.CreatedAt == "" || (tc.ChangedAt != "" && tc.ChangedAt > latestFb.CreatedAt)
+			noticeTitle := fmt.Sprintf("选定了研究课题《%s》", tc.CurrentTitle)
+			noticeDetail := strings.TrimSpace(tc.Detail)
+			switch tc.Action {
+			case "switched", "manual_updated":
+				noticeTitle = fmt.Sprintf("修改/切换研究课题为《%s》", tc.CurrentTitle)
+				if tc.PreviousTitle != "" {
+					noticeDetail = fmt.Sprintf("原课题：%s", tc.PreviousTitle)
+				}
+			case "unselected":
+				noticeTitle = fmt.Sprintf("取消了原课题《%s》（待重新选题）", firstNonEmptyStr(tc.PreviousTitle, r.ProjectName))
+			}
+			stuNotifications = append(stuNotifications, MentorSubmissionNotificationDTO{
+				ID:          fmt.Sprintf("topic:%s:%s", r.ProjectID, tc.ID),
+				ProjectID:   r.ProjectID,
+				ProjectName: r.ProjectName,
+				StudentID:   r.StudentID,
+				StudentName: r.StudentName,
+				Kind:        "topic",
+				Title:       noticeTitle,
+				Detail:      noticeDetail,
+				TargetPath:  fmt.Sprintf("/mentor/projects/%s/experiments?tab=progress", r.ProjectID),
+				CreatedAt:   tc.ChangedAt,
+				Unreviewed:  unreviewed,
+			})
+		}
 		for _, st := range stages {
 			delivs := parseStageDeliverables(r.ProjectID, st.ID, st.DeliverablesJSON)
 			for _, d := range delivs {
@@ -505,22 +565,13 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 			risk = "normal"
 		}
 
-		if risk == "normal" {
-			normalCount++
-		} else {
-			attentionCount++
-		}
-
 		pendingReview := "选题与排期跟进"
 		if len(submittedReps) > 0 {
 			pendingReview = fmt.Sprintf("待审报告 %d 份", len(submittedReps))
-			pendingReviewCount += len(submittedReps)
 		} else if deliverableCount > 0 {
 			pendingReview = fmt.Sprintf("阶段成果 %d 份", deliverableCount)
-			pendingReviewCount++
 		} else if latestExpLabel != "" {
 			pendingReview = latestExpLabel
-			pendingReviewCount++
 		} else if selectedTopic != "" {
 			pendingReview = "核查选题与排期"
 		}
@@ -542,29 +593,136 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 			mode = "open"
 		}
 
-		students = append(students, MentorStudentProgressDTO{
-			StudentID:             r.StudentID,
-			StudentName:           r.StudentName,
-			Grade:                 r.Grade,
-			ProjectID:             r.ProjectID,
-			ProjectName:           r.ProjectName,
-			MentorMode:            mode,
-			ResearchQuestion:      r.ResearchQuestion,
-			SelectedTopicTitle:    selectedTopic,
-			MentorTopicDetail:     cfg.MentorTopicDetail,
-			StageName:             stageIdxName(r.CurrentStageIdx),
-			CompletionPct:         r.CompletionPct,
-			LatestUpdate:          latestUpdate,
-			RiskLevel:             risk,
-			StatusNote:            statusNote,
-			PendingReview:         pendingReview,
-			UnreadFeedbackCount:   int(unreadCount),
-			DeliverableCount:      deliverableCount,
-			HasUnreadSubmission:   stuUnreadSubCount > 0,
-			UnreadSubmissionCount: stuUnreadSubCount,
-			LatestSubmission:      latestStuSub,
-			StagesSummary:         stageSummaries,
+		latestTopicAt := ""
+		if len(projTopicHistory) > 0 {
+			latestTopicAt = projTopicHistory[0].ChangedAt
+		}
+		weight := deliverableCount*100 + len(syncedExps)*40 + len(submittedReps)*50 + len(stages)*10 + r.CompletionPct
+
+		if _, seen := byStudent[r.StudentID]; !seen {
+			studentOrder = append(studentOrder, r.StudentID)
+		}
+		byStudent[r.StudentID] = append(byStudent[r.StudentID], projEvalItem{
+			dto: MentorStudentProgressDTO{
+				StudentID:             r.StudentID,
+				StudentName:           r.StudentName,
+				Grade:                 r.Grade,
+				ProjectID:             r.ProjectID,
+				ProjectName:           r.ProjectName,
+				MentorMode:            mode,
+				ResearchQuestion:      r.ResearchQuestion,
+				SelectedTopicTitle:    selectedTopic,
+				MentorTopicDetail:     cfg.MentorTopicDetail,
+				StageName:             stageIdxName(r.CurrentStageIdx),
+				CompletionPct:         r.CompletionPct,
+				LatestUpdate:          latestUpdate,
+				RiskLevel:             risk,
+				StatusNote:            statusNote,
+				PendingReview:         pendingReview,
+				UnreadFeedbackCount:   int(unreadCount),
+				DeliverableCount:      deliverableCount,
+				HasUnreadSubmission:   stuUnreadSubCount > 0,
+				UnreadSubmissionCount: stuUnreadSubCount,
+				LatestSubmission:      latestStuSub,
+				StagesSummary:         stageSummaries,
+			},
+			latestTopicAt:   latestTopicAt,
+			activityWeight:  weight,
+			notifications:   stuNotifications,
+			topicHistory:    projTopicHistory,
+			submittedRepCnt: len(submittedReps),
 		})
+	}
+
+	students := make([]MentorStudentProgressDTO, 0, len(studentOrder))
+	normalCount := 0
+	attentionCount := 0
+	pendingReviewCount := 0
+
+	for _, stuID := range studentOrder {
+		items := byStudent[stuID]
+		primaryIdx := 0
+		for i := 1; i < len(items); i++ {
+			cur := items[primaryIdx]
+			cand := items[i]
+			if cand.latestTopicAt != "" && cand.latestTopicAt > cur.latestTopicAt {
+				primaryIdx = i
+			} else if cur.latestTopicAt == "" && cand.activityWeight > cur.activityWeight {
+				primaryIdx = i
+			}
+		}
+		merged := items[primaryIdx].dto
+		related := make([]MentorStudentProjectOptionDTO, 0, len(items))
+		combinedHistory := []TopicChangeItemDTO{}
+		combinedNotices := []MentorSubmissionNotificationDTO{}
+		totalDeliv := 0
+		totalUnreadSub := 0
+		totalUnreadFb := 0
+		totalReps := 0
+		for i, it := range items {
+			related = append(related, MentorStudentProjectOptionDTO{
+				ProjectID:          it.dto.ProjectID,
+				ProjectName:        it.dto.ProjectName,
+				SelectedTopicTitle: firstNonEmptyStr(it.dto.SelectedTopicTitle, it.dto.ProjectName),
+				CompletionPct:      it.dto.CompletionPct,
+				IsPrimary:          i == primaryIdx,
+			})
+			combinedHistory = append(combinedHistory, it.topicHistory...)
+			combinedNotices = append(combinedNotices, it.notifications...)
+			totalDeliv += it.dto.DeliverableCount
+			totalUnreadSub += it.dto.UnreadSubmissionCount
+			totalUnreadFb += it.dto.UnreadFeedbackCount
+			totalReps += it.submittedRepCnt
+		}
+		sort.SliceStable(combinedHistory, func(i, j int) bool {
+			return combinedHistory[i].ChangedAt > combinedHistory[j].ChangedAt
+		})
+		if len(combinedHistory) == 0 && len(items) > 1 {
+			for i, it := range items {
+				action := "selected"
+				detail := "当前主跟进课题"
+				if i != primaryIdx {
+					action = "switched"
+					detail = "该学生名下关联历史/并行课题记录"
+				}
+				combinedHistory = append(combinedHistory, TopicChangeItemDTO{
+					ID:           "seed-proj-" + it.dto.ProjectID,
+					ProjectID:    it.dto.ProjectID,
+					ProjectName:  it.dto.ProjectName,
+					Action:       action,
+					CurrentTitle: firstNonEmptyStr(it.dto.SelectedTopicTitle, it.dto.ProjectName),
+					Detail:       detail,
+					ChangedAt:    it.dto.LatestUpdate,
+				})
+			}
+		}
+		sort.SliceStable(combinedNotices, func(i, j int) bool {
+			if combinedNotices[i].CreatedAt != combinedNotices[j].CreatedAt {
+				return combinedNotices[i].CreatedAt > combinedNotices[j].CreatedAt
+			}
+			return combinedNotices[i].ID > combinedNotices[j].ID
+		})
+		merged.DeliverableCount = totalDeliv
+		merged.UnreadSubmissionCount = totalUnreadSub
+		merged.HasUnreadSubmission = totalUnreadSub > 0
+		merged.UnreadFeedbackCount = totalUnreadFb
+		merged.TopicHistory = combinedHistory
+		merged.RelatedProjects = related
+		if len(combinedNotices) > 0 {
+			topCopy := combinedNotices[0]
+			merged.LatestSubmission = &topCopy
+		}
+		if merged.RiskLevel == "normal" {
+			normalCount++
+		} else {
+			attentionCount++
+		}
+		if totalReps > 0 {
+			pendingReviewCount += totalReps
+		} else if totalDeliv > 0 || merged.PendingReview != "选题与排期跟进" {
+			pendingReviewCount++
+		}
+		students = append(students, merged)
 	}
 
 	sort.SliceStable(allNotifications, func(i, j int) bool {
@@ -670,9 +828,69 @@ func (m *MentorManager) GetProjectInspect(ctx context.Context, projectID string)
 		selectedQ = selectedCandTitle
 	}
 
+	var siblingProjs []model.Project
+	_ = m.DB.WithContext(ctx).
+		Where("student_id = ? AND mentor_id = ?", proj.StudentID, proj.MentorID).
+		Order("id").
+		Find(&siblingProjs).Error
+	relatedProjects := make([]MentorStudentProjectOptionDTO, 0, len(siblingProjs))
+	combinedHistory := []TopicChangeItemDTO{}
+	for _, sp := range siblingProjs {
+		var spCfg model.PlanningConfig
+		_ = m.DB.WithContext(ctx).Where("project_id = ?", sp.ID).Take(&spCfg).Error
+		var spCand model.CandidateTopic
+		spTopic := ""
+		if err := m.DB.WithContext(ctx).Where("project_id = ? AND is_selected = ?", sp.ID, true).Take(&spCand).Error; err == nil {
+			spTopic = spCand.Title
+		}
+		if spTopic == "" {
+			spTopic = firstNonEmptyStr(sp.ResearchQuestion, spCfg.MentorTopicDetail, sp.Name)
+		}
+		relatedProjects = append(relatedProjects, MentorStudentProjectOptionDTO{
+			ProjectID:          sp.ID,
+			ProjectName:        sp.Name,
+			SelectedTopicTitle: spTopic,
+			CompletionPct:      sp.CompletionPct,
+			IsPrimary:          sp.ID == proj.ID,
+		})
+		spHist := parseTopicHistory(spCfg.LiteratureGuardJSON)
+		for i := range spHist {
+			if spHist[i].ProjectID == "" {
+				spHist[i].ProjectID = sp.ID
+			}
+			if spHist[i].ProjectName == "" {
+				spHist[i].ProjectName = sp.Name
+			}
+		}
+		combinedHistory = append(combinedHistory, spHist...)
+	}
+	sort.SliceStable(combinedHistory, func(i, j int) bool {
+		return combinedHistory[i].ChangedAt > combinedHistory[j].ChangedAt
+	})
+	if len(combinedHistory) == 0 && len(relatedProjects) > 1 {
+		for _, rp := range relatedProjects {
+			action := "selected"
+			detail := "当前查看课题"
+			if !rp.IsPrimary {
+				action = "switched"
+				detail = "该学生关联历史/备选课题记录"
+			}
+			combinedHistory = append(combinedHistory, TopicChangeItemDTO{
+				ID:           "seed-proj-" + rp.ProjectID,
+				ProjectID:    rp.ProjectID,
+				ProjectName:  rp.ProjectName,
+				Action:       action,
+				CurrentTitle: rp.SelectedTopicTitle,
+				Detail:       detail,
+				ChangedAt:    fmt.Sprintf("进度 %d%%", rp.CompletionPct),
+			})
+		}
+	}
+
 	return MentorInspectDTO{
 		ProjectID:              proj.ID,
 		ProjectName:            proj.Name,
+		StudentID:              proj.StudentID,
 		StudentName:            student.Name,
 		StudentGrade:           student.Grade,
 		LastSyncedAt:           lastSynced,
@@ -686,6 +904,8 @@ func (m *MentorManager) GetProjectInspect(ctx context.Context, projectID string)
 		SelectedCandidate:      selectedCandDTO,
 		LiteratureGuard:        nil,
 		FixedAnalysis:          cfgDTO.FixedAnalysis,
+		TopicHistory:           combinedHistory,
+		RelatedProjects:        relatedProjects,
 		CompletionPct:          proj.CompletionPct,
 		CurrentVersion:         sched.CurrentVersion,
 		Stages:                 sched.Stages,

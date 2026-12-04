@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1637,6 +1639,12 @@ func persistGeneratedCandidates(
 			createdDTOs = append(createdDTOs, toCandidateDTO(rec, current, mode))
 		}
 		if len(guardRaw) > 0 {
+			var parsedGuard LiteratureGuardReportDTO
+			if json.Unmarshal(guardRaw, &parsedGuard) == nil {
+				if mergedGuard := mergeTopicHistoryIntoReportJSON(row.LiteratureGuardJSON, parsedGuard); len(mergedGuard) > 0 {
+					guardRaw = mergedGuard
+				}
+			}
 			_ = tx.Model(&model.PlanningConfig{}).
 				Where("project_id = ?", projectID).
 				Update("literature_guard_json", string(guardRaw)).Error
@@ -1843,11 +1851,16 @@ func (p *PlanningManager) AnalyzeFixedTopic(ctx context.Context, projectID, trac
 		if err := lockProject(tx, projectID); err != nil {
 			return err
 		}
+		cfgRow, _ := p.ensureConfig(tx, projectID)
+		mergedGuard := mergeTopicHistoryIntoReportJSON(cfgRow.LiteratureGuardJSON, guard.Report)
+		if len(mergedGuard) == 0 {
+			mergedGuard = guardJSON
+		}
 		if err := tx.Model(&model.PlanningConfig{}).
 			Where("project_id = ?", projectID).
 			Updates(map[string]any{
 				"fixed_analysis_json":   string(rawJSON),
-				"literature_guard_json": string(guardJSON),
+				"literature_guard_json": string(mergedGuard),
 			}).Error; err != nil {
 			return err
 		}
@@ -2147,6 +2160,15 @@ func (p *PlanningManager) GenerateStageDrafts(ctx context.Context, projectID, tr
 		return nil, err
 	}
 
+	hasSelectedTopic := pctx.SelectedCandidate != nil || pctx.Config.MentorMode == "fixed" || strings.TrimSpace(pctx.Project.ResearchQuestion) != ""
+	if !input.ForceRegenerate && len(pctx.Stages) == 0 && !hasSelectedTopic {
+		var candCount int64
+		_ = p.DB.WithContext(ctx).Model(&model.CandidateTopic{}).Where("project_id = ?", projectID).Count(&candCount).Error
+		if candCount > 0 {
+			return []PlanningStageDraftDTO{}, nil
+		}
+	}
+
 	drafts := p.generateStageDrafts(ctx, projectID, traceID, input, pctx, userPrompt)
 	stagesByCode := make(map[string]model.PlanStage, len(pctx.Stages))
 	for _, stage := range pctx.Stages {
@@ -2319,7 +2341,7 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 					drafts[i].TaskCode = fmt.Sprintf("E%02d", i+1)
 				}
 				if strings.TrimSpace(drafts[i].WeekRange) == "" {
-					drafts[i].WeekRange = SlotsToWeekRange(clampInt(i, 0, 5), 1)
+					drafts[i].WeekRange = fmt.Sprintf("第%d—%d周", i*2+1, i*2+2)
 				}
 				if !isValidTaskStatus(drafts[i].Status) || drafts[i].Status == "done" {
 					drafts[i].Status = "pending"
@@ -2375,6 +2397,7 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 			} else if pctx.Config.FixedAnalysis != nil && len(pctx.Config.FixedAnalysis.InnovationPoints) > 0 {
 				innoHint = pctx.Config.FixedAnalysis.InnovationPoints[0]
 			}
+			ensureNonOverlappingDraftWeeks(drafts)
 			for i := range drafts {
 				def := buildDefaultStageDetail(
 					drafts[i].TaskCode, drafts[i].Title, drafts[i].WeekRange,
@@ -2405,6 +2428,7 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 	notice := formatFallbackReason(p.Cfg.Router.Mode, llmErr)
 	if !input.ForceRegenerate && !input.ResetLocked && userPrompt == "" && input.StageCount == 0 && input.TotalWeeks == 0 {
 		fallback := buildTemplateStageDrafts(pctx.Project, pctx.Config, pctx.SelectedTitle, pctx.Stages)
+		ensureNonOverlappingDraftWeeks(fallback)
 		for i := range fallback {
 			fallback[i].AISource = "fallback"
 			fallback[i].AIModel = "local-template"
@@ -2414,7 +2438,63 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 		}
 		return fallback
 	}
-	return buildCustomizedFallbackStageDrafts(pctx, input, notice)
+	customFallback := buildCustomizedFallbackStageDrafts(pctx, input, notice)
+	ensureNonOverlappingDraftWeeks(customFallback)
+	return customFallback
+}
+
+var draftWeekNumRe = regexp.MustCompile(`\d+`)
+
+// ensureNonOverlappingDraftWeeks enforces sequential, non-overlapping week ranges across dependent stages
+// and removes legacy "开题节点" suffixes so week ranges stay cleanly selectable as start/end weeks.
+func ensureNonOverlappingDraftWeeks(drafts []PlanningStageDraftDTO) {
+	prevEnd := 0
+	for i := range drafts {
+		oldWR := strings.TrimSpace(drafts[i].WeekRange)
+		cleanWR := strings.ReplaceAll(oldWR, "·开题节点", "")
+		cleanWR = strings.ReplaceAll(cleanWR, "开题节点", "")
+		matches := draftWeekNumRe.FindAllString(cleanWR, 2)
+		startW, endW := 0, 0
+		if len(matches) >= 1 {
+			startW, _ = strconv.Atoi(matches[0])
+			endW = startW
+		}
+		if len(matches) >= 2 {
+			endW, _ = strconv.Atoi(matches[1])
+		}
+		if startW < 1 {
+			startW = prevEnd + 1
+			endW = startW + 1
+		}
+		if endW < startW {
+			endW = startW
+		}
+		if drafts[i].Status == "done" {
+			if endW > prevEnd {
+				prevEnd = endW
+			}
+		} else {
+			span := endW - startW + 1
+			if span < 1 {
+				span = 2
+			}
+			if startW <= prevEnd {
+				startW = prevEnd + 1
+				endW = startW + span - 1
+			}
+			prevEnd = endW
+		}
+		var formatted string
+		if startW == endW {
+			formatted = fmt.Sprintf("第%d周", startW)
+		} else {
+			formatted = fmt.Sprintf("第%d—%d周", startW, endW)
+		}
+		drafts[i].WeekRange = formatted
+		if oldWR != "" && oldWR != formatted && strings.Contains(drafts[i].StageLabel, oldWR) {
+			drafts[i].StageLabel = strings.ReplaceAll(drafts[i].StageLabel, oldWR, formatted)
+		}
+	}
 }
 
 // SeedInitialCandidates persists optional AI-ideated candidate topics inside the project creation transaction.

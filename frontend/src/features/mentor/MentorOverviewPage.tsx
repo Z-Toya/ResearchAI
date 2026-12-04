@@ -60,6 +60,7 @@ export function MentorOverviewPage() {
   const [selectedStudentKey, setSelectedStudentKey] = useState<string>('all');
   const readNoticeIds = useMentorNoticeStore((s) => s.readIds);
   const markNoticeRead = useMentorNoticeStore((s) => s.markNoticeRead);
+  const markProjectNoticesRead = useMentorNoticeStore((s) => s.markProjectNoticesRead);
   const markAllNoticesRead = useMentorNoticeStore((s) => s.markAllNoticesRead);
 
   const {
@@ -87,26 +88,52 @@ export function MentorOverviewPage() {
     );
   }
 
-  const firstProjectId = overview.students[0]?.project_id || 'proj-a';
+  const uniqueStudents = (() => {
+    const seen = new Set<string>();
+    return overview.students.filter((stu) => {
+      const k = stu.student_id || stu.student_name;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  })();
+
+  const firstProjectId = uniqueStudents[0]?.project_id || 'proj-a';
   const allNotices = overview.notifications ?? [];
   const unreadNotices = allNotices.filter((n) => isMentorNoticeUnread(n, readNoticeIds));
 
-  const unreadByProject = new Map<string, MentorSubmissionNotification[]>();
+  const unreadByStudent = new Map<string, MentorSubmissionNotification[]>();
   for (const n of unreadNotices) {
-    const list = unreadByProject.get(n.project_id) ?? [];
+    const k = n.student_id || n.student_name;
+    const list = unreadByStudent.get(k) ?? [];
     list.push(n);
-    unreadByProject.set(n.project_id, list);
+    unreadByStudent.set(k, list);
   }
 
   const handleOpenSubmission = (notice: MentorSubmissionNotification) => {
     markNoticeRead(notice.id);
+    markProjectNoticesRead(notice.project_id, allNotices, {
+      studentId: notice.student_id,
+      studentName: notice.student_name,
+    });
     navigate(notice.target_path);
+  };
+
+  const openStudentPath = (
+    stu: { project_id: string; student_id: string; student_name: string },
+    path: string,
+  ) => {
+    markProjectNoticesRead(stu.project_id, allNotices, {
+      studentId: stu.student_id,
+      studentName: stu.student_name,
+    });
+    navigate(path);
   };
 
   const visibleStudents =
     selectedStudentKey === 'all'
-      ? overview.students
-      : overview.students.filter((s) => `${s.student_id}:${s.project_id}` === selectedStudentKey);
+      ? uniqueStudents
+      : uniqueStudents.filter((s) => (s.student_id || s.student_name) === selectedStudentKey);
 
   return (
     <div>
@@ -222,11 +249,11 @@ export function MentorOverviewPage() {
                 : 'border-[var(--line)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
             }`}
           >
-            全部学生 ({overview.students.length})
+            全部学生 ({uniqueStudents.length})
           </button>
-          {overview.students.map((stu) => {
-            const key = `${stu.student_id}:${stu.project_id}`;
-            const stuUnreadList = unreadByProject.get(stu.project_id) ?? [];
+          {uniqueStudents.map((stu) => {
+            const key = stu.student_id || stu.student_name;
+            const stuUnreadList = unreadByStudent.get(key) ?? [];
             const hasRedDot = stuUnreadList.length > 0;
             const active = selectedStudentKey === key;
             return (
@@ -245,14 +272,11 @@ export function MentorOverviewPage() {
                 {hasRedDot && (
                   <span
                     aria-label={`${stu.student_name}标签新提交红点`}
-                    title={`${stu.student_name}有 ${stuUnreadList.length} 条未读提交`}
+                    title={`${stu.student_name}有 ${stuUnreadList.length} 条未读动态`}
                     className="absolute -left-1 -top-1 h-2.5 w-2.5 rounded-full bg-[#e11d48] ring-2 ring-white"
                   />
                 )}
                 <span>{stu.student_name}</span>
-                <span className="ml-1 text-[11px] text-[var(--muted)]">
-                  · {stu.project_name.slice(0, 8)}
-                </span>
               </button>
             );
           })}
@@ -276,7 +300,7 @@ export function MentorOverviewPage() {
                 const topicText =
                   s.selected_topic_title || s.research_question || s.mentor_topic_detail || '';
                 const modeLabel = s.mentor_mode ? MODE_LABELS[s.mentor_mode] : undefined;
-                const stuUnreadList = unreadByProject.get(s.project_id) ?? [];
+                const stuUnreadList = unreadByStudent.get(s.student_id || s.student_name) ?? [];
                 const latestUnread = stuUnreadList[0];
 
                 return (
@@ -373,7 +397,10 @@ export function MentorOverviewPage() {
                         <button
                           type="button"
                           onClick={() =>
-                            navigate(`/mentor/projects/${s.project_id}/experiments?tab=progress`)
+                            openStudentPath(
+                              s,
+                              `/mentor/projects/${s.project_id}/experiments?tab=progress`,
+                            )
                           }
                           className="rounded-[6px] border border-[#93b4dc] bg-[#f4f8fe] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#e8f1fd]"
                         >
@@ -381,14 +408,18 @@ export function MentorOverviewPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => navigate(`/mentor/projects/${s.project_id}/experiments`)}
+                          onClick={() =>
+                            openStudentPath(s, `/mentor/projects/${s.project_id}/experiments`)
+                          }
                           className="rounded-[6px] bg-[var(--primary-navy)] px-2.5 py-1 text-[12px] font-medium text-white hover:bg-[#163a69]"
                         >
                           实验详情
                         </button>
                         <button
                           type="button"
-                          onClick={() => navigate(`/mentor/projects/${s.project_id}/guidance`)}
+                          onClick={() =>
+                            openStudentPath(s, `/mentor/projects/${s.project_id}/guidance`)
+                          }
                           className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px] font-medium text-[var(--crimson)] hover:bg-[var(--surface-hover)]"
                         >
                           给予建议

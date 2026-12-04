@@ -140,6 +140,15 @@ func (a *API) selectCandidate(c *gin.Context) {
 	response.OK(c, out)
 }
 
+func (a *API) unselectCandidate(c *gin.Context) {
+	out, err := a.planningSvc().UnselectCandidate(c.Request.Context(), c.Param("id"), c.Param("cid"))
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.OK(c, out)
+}
+
 func (a *API) analyzeFixedTopic(c *gin.Context) {
 	var body service.AnalyzeFixedTopicInput
 	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {

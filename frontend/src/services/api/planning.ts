@@ -12,6 +12,7 @@ import type {
   PlanWeightMode,
   QaPlanningIdeaPayload,
   QaPlanningIdeaResult,
+  UnselectCandidateResult,
 } from '@/types/domain';
 
 export function getPlanningConfig(projectId: string): Promise<PlanningConfig> {
@@ -163,6 +164,20 @@ export function selectCandidate(
       method: 'POST',
       projectId,
       body,
+    },
+  );
+}
+
+export function unselectCandidate(
+  projectId: string,
+  candidateId: string,
+): Promise<UnselectCandidateResult> {
+  return apiFetch<UnselectCandidateResult>(
+    `/api/v1/projects/${projectId}/planning/candidates/${candidateId}/unselect`,
+    {
+      method: 'POST',
+      projectId,
+      body: {},
     },
   );
 }

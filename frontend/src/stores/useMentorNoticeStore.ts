@@ -30,16 +30,25 @@ function persistReadIds(readIds: Record<string, boolean>): void {
 interface MentorNoticeState {
   readIds: Record<string, boolean>;
   dismissedPopupIds: Record<string, boolean>;
+  dismissedStudentFeedbackPopupIds: Record<string, boolean>;
   markNoticeRead: (id: string) => void;
-  markProjectNoticesRead: (projectId: string, notices: MentorSubmissionNotification[]) => void;
+  markProjectNoticesRead: (
+    projectId: string,
+    notices: MentorSubmissionNotification[],
+    studentMatch?: { studentId?: string; studentName?: string },
+  ) => void;
   markAllNoticesRead: (notices: MentorSubmissionNotification[]) => void;
   dismissPopup: (id: string) => void;
+  dismissPopups: (ids: string[]) => void;
+  dismissStudentFeedbackPopup: (id: string) => void;
+  dismissStudentFeedbackPopups: (ids: string[]) => void;
   resetNotices: () => void;
 }
 
 export const useMentorNoticeStore = create<MentorNoticeState>((set) => ({
   readIds: loadInitialReadIds(),
   dismissedPopupIds: {},
+  dismissedStudentFeedbackPopupIds: {},
   markNoticeRead: (id) =>
     set((state) => {
       if (state.readIds[id]) return state;
@@ -50,13 +59,27 @@ export const useMentorNoticeStore = create<MentorNoticeState>((set) => ({
         dismissedPopupIds: { ...state.dismissedPopupIds, [id]: true },
       };
     }),
-  markProjectNoticesRead: (projectId, notices) =>
+  markProjectNoticesRead: (projectId, notices, studentMatch) =>
     set((state) => {
       const next = { ...state.readIds };
       const nextDismissed = { ...state.dismissedPopupIds };
+      const targetStudentIds = new Set<string>();
+      const targetStudentNames = new Set<string>();
+      if (studentMatch?.studentId) targetStudentIds.add(studentMatch.studentId);
+      if (studentMatch?.studentName) targetStudentNames.add(studentMatch.studentName);
+      for (const n of notices) {
+        if (n.project_id === projectId) {
+          if (n.student_id) targetStudentIds.add(n.student_id);
+          if (n.student_name) targetStudentNames.add(n.student_name);
+        }
+      }
       let changed = false;
       for (const n of notices) {
-        if (n.project_id === projectId && !next[n.id]) {
+        const matchesStudent =
+          n.project_id === projectId ||
+          (Boolean(n.student_id) && targetStudentIds.has(n.student_id)) ||
+          (Boolean(n.student_name) && targetStudentNames.has(n.student_name));
+        if (matchesStudent && !next[n.id]) {
           next[n.id] = true;
           nextDismissed[n.id] = true;
           changed = true;
@@ -81,9 +104,39 @@ export const useMentorNoticeStore = create<MentorNoticeState>((set) => ({
     set((state) => ({
       dismissedPopupIds: { ...state.dismissedPopupIds, [id]: true },
     })),
+  dismissPopups: (ids) =>
+    set((state) => {
+      if (ids.length === 0) return state;
+      const nextDismissed = { ...state.dismissedPopupIds };
+      let changed = false;
+      for (const id of ids) {
+        if (!nextDismissed[id]) {
+          nextDismissed[id] = true;
+          changed = true;
+        }
+      }
+      return changed ? { dismissedPopupIds: nextDismissed } : state;
+    }),
+  dismissStudentFeedbackPopup: (id) =>
+    set((state) => ({
+      dismissedStudentFeedbackPopupIds: { ...state.dismissedStudentFeedbackPopupIds, [id]: true },
+    })),
+  dismissStudentFeedbackPopups: (ids) =>
+    set((state) => {
+      if (ids.length === 0) return state;
+      const nextDismissed = { ...state.dismissedStudentFeedbackPopupIds };
+      let changed = false;
+      for (const id of ids) {
+        if (!nextDismissed[id]) {
+          nextDismissed[id] = true;
+          changed = true;
+        }
+      }
+      return changed ? { dismissedStudentFeedbackPopupIds: nextDismissed } : state;
+    }),
   resetNotices: () => {
     persistReadIds({});
-    set({ readIds: {}, dismissedPopupIds: {} });
+    set({ readIds: {}, dismissedPopupIds: {}, dismissedStudentFeedbackPopupIds: {} });
   },
 }));
 

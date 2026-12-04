@@ -516,6 +516,13 @@ export interface GenerateCandidatesResult {
   meta: AIGenerationMeta;
 }
 
+export interface UnselectCandidateResult {
+  unselected_candidate_id: string;
+  research_question: string;
+  cleared_stage_count: number;
+  schedule_version: string;
+}
+
 export interface QaPlanningIdeaPayload {
   message_id?: string;
   session_id?: string;
@@ -832,13 +839,32 @@ export interface ConfirmFeedbackPayload {
   custom_deliverable?: string;
 }
 
+export interface TopicChangeItem {
+  id: string;
+  project_id: string;
+  project_name?: string;
+  action: 'selected' | 'switched' | 'unselected' | 'manual_updated';
+  previous_title?: string;
+  current_title: string;
+  detail?: string;
+  changed_at: string;
+}
+
+export interface MentorStudentProjectOption {
+  project_id: string;
+  project_name: string;
+  selected_topic_title: string;
+  completion_pct: number;
+  is_primary: boolean;
+}
+
 export interface MentorSubmissionNotification {
   id: string;
   project_id: string;
   project_name: string;
   student_id: string;
   student_name: string;
-  kind: 'deliverable' | 'experiment' | 'report';
+  kind: 'topic' | 'deliverable' | 'experiment' | 'report';
   title: string;
   detail?: string;
   target_path: string;
@@ -868,6 +894,8 @@ export interface MentorStudentProgress {
   unread_submission_count?: number;
   latest_submission?: MentorSubmissionNotification;
   stages_summary?: MentorStageSummary[];
+  topic_history?: TopicChangeItem[];
+  related_projects?: MentorStudentProjectOption[];
 }
 
 export interface MentorOverviewResponse {
@@ -897,6 +925,7 @@ export interface MentorFeedback {
 export interface MentorInspectResponse {
   project_id: string;
   project_name: string;
+  student_id?: string;
   student_name: string;
   student_grade?: string;
   last_synced_at?: string;
@@ -910,6 +939,8 @@ export interface MentorInspectResponse {
   selected_candidate?: CandidateTopic;
   literature_guard?: LiteratureGuardReport;
   fixed_analysis?: FixedTopicAnalysis;
+  topic_history?: TopicChangeItem[];
+  related_projects?: MentorStudentProjectOption[];
   completion_pct?: number;
   current_version?: string;
   stages?: PlanStageItem[];

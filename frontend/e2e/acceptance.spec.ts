@@ -53,21 +53,22 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     await page.getByLabel('规划总周数').selectOption('16');
     await page.getByLabel('规划阶段数').selectOption('6');
     await page.getByRole('button', { name: /AI 生成阶段计划/ }).click();
-    await expect(page.getByLabel(/第5阶段.*周期/)).toHaveValue('第11—13周');
+    await expect(page.getByLabel(/第5阶段.*开始周/)).toHaveValue('11');
+    await expect(page.getByLabel(/第5阶段.*结束周/)).toHaveValue('13');
     await page.getByRole('button', { name: '确认并写入排期' }).click();
     await expect(page.getByText(/已确认阶段计划并写入排期（v3\.0）/)).toBeVisible();
     await page.getByRole('button', { name: '查看执行进度' }).click();
 
     await expect(page.getByText('第16周', { exact: true })).toBeVisible();
+    await expect(page.getByText('第20周', { exact: true })).toBeVisible();
     const earlier = page.getByRole('img', { name: 'T05 第11—13周' });
     const later = page.getByRole('img', { name: 'T06 第14—16周' });
-    await expect(earlier).toHaveAttribute('style', /left: 62\.5%; width: 18\.75%/);
-    await expect(later).toHaveAttribute('style', /left: 81\.25%; width: 18\.75%/);
+    await expect(earlier).toHaveAttribute('style', /left: 50%; width: 15%/);
+    await expect(later).toHaveAttribute('style', /left: 65%; width: 15%/);
 
-    await page.getByLabel('T05 周期').fill('第12—14周');
-    await page.getByLabel('T04 周期').fill('开题节点');
-    await expect(page.getByRole('img', { name: 'T04 开题节点' })).toBeVisible();
-    await expect(page.getByRole('img', { name: /T04 第/ })).toHaveCount(0);
+    await page.getByLabel('T05 结束周').selectOption('14');
+    await expect(page.getByRole('img', { name: 'T05 第11—14周' })).toBeVisible();
+    await expect(page.getByRole('img', { name: 'T06 第15—17周' })).toBeVisible();
     await page.getByRole('button', { name: '保存排期修订' }).click();
     await expect(page.getByText(/计划版本 v4\.0/)).toBeVisible();
 
@@ -76,7 +77,7 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     const previous = history.getByRole('region', { name: '版本 v3.0' });
     const latest = history.getByRole('region', { name: '版本 v4.0' });
     await expect(previous.getByText('第11—13周', { exact: true })).toBeVisible();
-    await expect(latest.getByText('第12—14周', { exact: true })).toBeVisible();
+    await expect(latest.getByText('第11—14周', { exact: true })).toBeVisible();
     const changedTask = latest.getByRole('listitem').filter({ hasText: 'T05' });
     await expect(changedTask.getByText('泛化评测报表与总结文档', { exact: true })).toBeVisible();
     await expect(changedTask.getByText('待开展', { exact: true }).last()).toBeVisible();
@@ -93,8 +94,8 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     await page.getByRole('link', { name: '相关推荐', exact: true }).click();
     await page.getByRole('button', { name: '加入学习任务' }).click();
     await expect(page.getByRole('button', { name: '已加入课题' })).toBeDisabled();
-    await page.getByRole('link', { name: '实验与进度', exact: true }).click();
-    await page.getByRole('button', { name: '进度排期', exact: true }).click();
+    await page.getByRole('link', { name: /^实验与进度/ }).click();
+    await page.getByRole('button', { name: /^进度排期/ }).click();
     await expect(page.getByText(/计划版本 v4\.0/)).toBeVisible();
     await expect(page.getByLabel('Q01 标题')).toHaveValue(/验证科研问答结论/);
     await expect(page.getByLabel('S01 标题')).toHaveValue(/统计显著性检验/);

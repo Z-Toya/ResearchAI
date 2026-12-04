@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Outlet, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useProjectId } from '@/hooks/useProjectId';
 import { listExperiments, syncExperimentToMentor } from '@/services/api/experiments';
+import { getProjectOverview } from '@/services/api/projects';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
 
@@ -12,6 +13,13 @@ export function ExperimentsLayout() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
+
+  const { data: overview } = useQuery({
+    queryKey: qk.projectOverview(projectId),
+    queryFn: () => getProjectOverview(projectId),
+    enabled: Boolean(projectId),
+  });
+  const hasUnreadMentorFeedback = (overview?.stats.unread_feedback_count ?? 0) > 0;
 
   const { data: experiments = [] } = useQuery({
     queryKey: qk.experiments(projectId),
@@ -83,13 +91,19 @@ export function ExperimentsLayout() {
         <button
           type="button"
           onClick={() => navigate(`/student/${projectId}/experiments/schedule`)}
-          className={`rounded-[6px] px-3.5 py-1.5 text-[12.5px] font-semibold ${
+          className={`relative inline-flex items-center gap-1.5 rounded-[6px] px-3.5 py-1.5 text-[12.5px] font-semibold ${
             tab === 'schedule'
               ? 'bg-white text-[var(--primary-navy)] shadow-[var(--shadow-sm)]'
               : 'text-[var(--ink-secondary)]'
           }`}
         >
-          进度排期
+          <span>进度排期</span>
+          {hasUnreadMentorFeedback && (
+            <span
+              aria-label="进度排期未读红点"
+              className="h-2 w-2 rounded-full bg-[#e11d48]"
+            />
+          )}
         </button>
         <button
           type="button"

@@ -3,7 +3,6 @@ import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { AppShell } from '@/components/layout/AppShell';
 import { TooltipProvider } from '@/components/ui/Tooltip';
-import { AiStudioPage } from '@/features/ai-studio/AiStudioPage';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { ExperimentArchivesPage } from '@/features/experiments/ExperimentArchivesPage';
 import { ExperimentSchedulePage } from '@/features/experiments/ExperimentSchedulePage';
@@ -86,10 +85,10 @@ export function App() {
                   <Route path="conditions" element={<PlanningConditionsPage />} />
                   <Route path="candidates" element={<PlanningCandidatesPage />} />
                   <Route path="stages" element={<PlanningStagesPage />} />
-                  <Route path="studio" element={<AiStudioPage />} />
+                  <Route path="studio" element={<Navigate to="../candidates" replace />} />
                 </Route>
 
-                <Route path="ai-studio" element={<Navigate to="../planning/studio" replace />} />
+                <Route path="ai-studio" element={<Navigate to="../planning/candidates" replace />} />
 
                 <Route path="experiments" element={<ExperimentsLayout />}>
                   <Route index element={<Navigate to="archives" replace />} />

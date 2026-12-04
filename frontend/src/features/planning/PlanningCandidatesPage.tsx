@@ -39,6 +39,7 @@ import {
   getPlanningConfig,
   listCandidates,
   selectCandidate,
+  unselectCandidate,
   updatePlanningConfig,
 } from '@/services/api/planning';
 import { getProjectOverview } from '@/services/api/projects';
@@ -276,11 +277,13 @@ export function PlanningCandidatesPage() {
     }) => selectCandidate(projectId, candidateId, subQ, { select_as_method: selectAsMethod }),
     onSuccess: (_res, vars) => {
       void queryClient.invalidateQueries({ queryKey: ['p', projectId, 'candidates'] });
+      void queryClient.invalidateQueries({ queryKey: qk.planningStagesDraft(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.schedule(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
       pushToast(
         vars.selectAsMethod
           ? '已选定该项目实现方法方案（原课题题目保持不变，后续排期将围绕该方法展开）'
-          : '已更新当前课题选定研究方向',
+          : '已更新当前课题选定研究方向，可重新生成对应阶段排期',
         'success',
       );
     },
@@ -289,6 +292,34 @@ export function PlanningCandidatesPage() {
       pushToast(
         action.kind === 'toast' || action.kind === 'error_state' ? action.message : '选定方向失败',
         'warning',
+      );
+    },
+  });
+
+  const unselectMut = useMutation({
+    mutationFn: (candidateId: string) => unselectCandidate(projectId, candidateId),
+    onSuccess: (res) => {
+      queryClient.setQueryData(qk.planningStagesDraft(projectId), []);
+      void queryClient.invalidateQueries({ queryKey: ['p', projectId, 'candidates'] });
+      void queryClient.invalidateQueries({ queryKey: qk.planningStagesDraft(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.schedule(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.scheduleVersions(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.scheduleArchiveMaterials(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.mentorInspect(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.mentorOverview() });
+      pushToast(
+        res.cleared_stage_count > 0
+          ? `已取消当前选题，并同步清空原课题的 ${res.cleared_stage_count} 个阶段排期；现在可选择其他课题并重新生成排期`
+          : '已取消当前选题，现在可重新选择其他课题并生成排期',
+        'success',
+      );
+    },
+    onError: (err) => {
+      const action = classifyApiError(err, { scene: 'planning' });
+      pushToast(
+        action.kind === 'toast' || action.kind === 'error_state' ? action.message : '取消选题失败',
+        'error',
       );
     },
   });
@@ -1116,20 +1147,25 @@ export function PlanningCandidatesPage() {
                             {c.composite_score !== null ? c.composite_score.toFixed(2) : '—'}
                           </strong>
                         </span>
-                        {c.selectable ? (
+                        {c.is_selected ? (
                           <button
                             type="button"
-                            disabled={selectMut.isPending}
+                            disabled={unselectMut.isPending || selectMut.isPending}
+                            onClick={() => unselectMut.mutate(c.id)}
+                            className="rounded-[6px] border border-[#e3a8a5] bg-[#fff5f5] px-3 py-1 text-[12px] font-semibold text-[var(--crimson)] hover:bg-[#fde8e8] disabled:opacity-50"
+                          >
+                            取消选题
+                          </button>
+                        ) : c.selectable ? (
+                          <button
+                            type="button"
+                            disabled={selectMut.isPending || unselectMut.isPending}
                             onClick={() =>
                               selectMut.mutate({ candidateId: c.id, selectAsMethod: true })
                             }
-                            className={`rounded-[6px] border px-3 py-1 text-[12px] font-semibold ${
-                              c.is_selected
-                                ? 'border-[var(--teal)] bg-[var(--teal)] text-white'
-                                : 'border-[var(--primary-navy)] bg-white text-[var(--primary-navy)] hover:bg-[#f4f8fe]'
-                            }`}
+                            className="rounded-[6px] border border-[var(--primary-navy)] bg-white px-3 py-1 text-[12px] font-semibold text-[var(--primary-navy)] hover:bg-[#f4f8fe] disabled:opacity-50"
                           >
-                            {c.is_selected ? '当前已选定方法' : '选定该实现方法'}
+                            选定该实现方法
                           </button>
                         ) : (
                           <span className="text-[11.5px] text-[var(--amber)]">资源条件未就绪</span>
@@ -1687,29 +1723,28 @@ export function PlanningCandidatesPage() {
                   </strong>
                 </span>
 
-                {c.selectable ? (
+                {c.is_selected ? (
                   <button
                     type="button"
-                    disabled={selectMut.isPending}
+                    disabled={unselectMut.isPending || selectMut.isPending}
+                    onClick={() => unselectMut.mutate(c.id)}
+                    className="rounded-[6px] border border-[#e3a8a5] bg-[#fff5f5] px-3 py-1 text-[12px] font-semibold text-[var(--crimson)] hover:bg-[#fde8e8] disabled:opacity-50"
+                  >
+                    取消选题
+                  </button>
+                ) : c.selectable ? (
+                  <button
+                    type="button"
+                    disabled={selectMut.isPending || unselectMut.isPending}
                     onClick={() =>
                       selectMut.mutate({
                         candidateId: c.id,
                         selectAsMethod: c.candidate_kind === 'method',
                       })
                     }
-                    className={`rounded-[6px] border px-3 py-1 text-[12px] font-medium ${
-                      c.is_selected
-                        ? 'border-[var(--teal)] bg-[var(--teal)] text-white'
-                        : 'border-[var(--line-strong)] bg-white hover:bg-[var(--surface-hover)]'
-                    }`}
+                    className="rounded-[6px] border border-[var(--line-strong)] bg-white px-3 py-1 text-[12px] font-medium hover:bg-[var(--surface-hover)] disabled:opacity-50"
                   >
-                    {c.is_selected
-                      ? c.candidate_kind === 'method'
-                        ? '当前已选定方法'
-                        : '当前已选定'
-                      : c.candidate_kind === 'method'
-                        ? '选定该实现方法'
-                        : '选为此方向'}
+                    {c.candidate_kind === 'method' ? '选定该实现方法' : '选为此方向'}
                   </button>
                 ) : (
                   <button
