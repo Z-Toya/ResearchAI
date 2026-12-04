@@ -17,7 +17,7 @@ import (
 	"researchai/migrations"
 )
 
-const Version = 1
+const Version = 7
 
 func ID() string  { return strings.ToLower(rand.Text()) }
 func Now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
@@ -82,17 +82,36 @@ func Migrate(db *gorm.DB) error {
 		if version == Version {
 			return nil
 		}
-		if version != 0 {
-			return errors.New("unsupported schema version")
-		}
-		for _, s := range strings.Split(migrations.Initial, ";") {
-			if strings.TrimSpace(s) != "" {
-				if err := tx.Exec(s).Error; err != nil {
-					return fmt.Errorf("migration: %w", err)
+		if version == 0 {
+			for _, s := range strings.Split(migrations.Initial, ";") {
+				if strings.TrimSpace(s) != "" {
+					if err := tx.Exec(s).Error; err != nil {
+						return fmt.Errorf("migration v1: %w", err)
+					}
 				}
 			}
+			return tx.Exec("INSERT INTO schema_migrations(version) VALUES (?)", Version).Error
 		}
-		return tx.Exec("INSERT INTO schema_migrations(version) VALUES (?)", Version).Error
+		if version < 1 || version > Version {
+			return errors.New("unsupported schema version")
+		}
+		for i, sql := range []string{migrations.PlanningExt, migrations.CandidateReview, migrations.CandidateFocus, migrations.StageDeliverables, migrations.StageSortOrder, migrations.PlanningGuardAndScheduleDetail} {
+			next := i + 2
+			if next <= version {
+				continue
+			}
+			for _, s := range strings.Split(sql, ";") {
+				if strings.TrimSpace(s) != "" {
+					if err := tx.Exec(s).Error; err != nil {
+						return fmt.Errorf("migration v%d: %w", next, err)
+					}
+				}
+			}
+			if err := tx.Exec("INSERT INTO schema_migrations(version) VALUES (?)", next).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 func Ready(db *gorm.DB) bool {

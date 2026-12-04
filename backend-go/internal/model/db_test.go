@@ -140,3 +140,41 @@ func TestSchemaAndSeed(t *testing.T) {
 		})
 	}
 }
+
+func TestUpgradeCandidateReviewFromV2(t *testing.T) {
+	db, err := Open("sqlite", filepath.Join(t.TempDir(), "v2.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	for _, sql := range []string{
+		"CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)",
+		"INSERT INTO schema_migrations (version) VALUES (2)",
+		"CREATE TABLE candidate_topics (id TEXT PRIMARY KEY, score_meaning REAL)",
+		"INSERT INTO candidate_topics (id, score_meaning) VALUES ('existing', 4.5)",
+		"CREATE TABLE plan_stages (id TEXT PRIMARY KEY, task_code TEXT NOT NULL DEFAULT 'E01')",
+		"CREATE TABLE stage_reports (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT 'R1')",
+		"CREATE TABLE planning_configs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '')",
+	} {
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := Migrate(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var candidate CandidateTopic
+	if err := db.Where("id = ?", "existing").Take(&candidate).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !Ready(db) || candidate.ScoreMeaning == nil || *candidate.ScoreMeaning != 4.5 ||
+		candidate.PendingScope != "" || candidate.ScopeBasis != "" || candidate.ScoreAdjustmentsJSON != "[]" {
+		t.Fatalf("migration must preserve existing scores and candidates: %+v", candidate)
+	}
+}

@@ -36,16 +36,22 @@ CREATE TABLE notes (
 CREATE TABLE planning_configs (
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL UNIQUE REFERENCES projects(id), mentor_mode TEXT NOT NULL DEFAULT 'open', proposal_deadline TEXT,
  midterm_deadline TEXT, thesis_deadline TEXT, degree_req TEXT NOT NULL DEFAULT '', gpu_spec TEXT NOT NULL DEFAULT '', weekly_hours INTEGER,
- datasets_json TEXT NOT NULL DEFAULT '[]', career_goal TEXT NOT NULL DEFAULT '', skill_focus TEXT NOT NULL DEFAULT ''
+ datasets_json TEXT NOT NULL DEFAULT '[]', career_goal TEXT NOT NULL DEFAULT '', skill_focus TEXT NOT NULL DEFAULT '',
+ mentor_topic_detail TEXT NOT NULL DEFAULT '', keywords TEXT NOT NULL DEFAULT '', fixed_analysis_json TEXT NOT NULL DEFAULT '',
+ literature_guard_json TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE candidate_topics (
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), code TEXT NOT NULL, title TEXT NOT NULL,
  source_tag TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', gate_status TEXT NOT NULL, score_meaning REAL, score_innovation REAL,
- score_feasibility REAL, is_selected BOOLEAN NOT NULL DEFAULT FALSE, CHECK(NOT is_selected OR gate_status='ready')
+ score_feasibility REAL, is_selected BOOLEAN NOT NULL DEFAULT FALSE, pending_scope TEXT NOT NULL DEFAULT '',
+ scope_basis TEXT NOT NULL DEFAULT '', score_adjustments_json TEXT NOT NULL DEFAULT '[]', focus_mode TEXT NOT NULL DEFAULT '',
+ plan_meta_json TEXT NOT NULL DEFAULT '',
+ CHECK(NOT is_selected OR gate_status='ready')
 );
 CREATE TABLE plan_stages (
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), task_code TEXT NOT NULL, title TEXT NOT NULL,
- week_range TEXT NOT NULL, deliverable TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, progress_note TEXT NOT NULL DEFAULT '', plan_version TEXT NOT NULL
+ week_range TEXT NOT NULL, deliverable TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, progress_note TEXT NOT NULL DEFAULT '', plan_version TEXT NOT NULL,
+ deliverables_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, detail_json TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE plan_versions (
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), version_tag TEXT NOT NULL, change_summary TEXT NOT NULL DEFAULT '',
@@ -65,7 +71,8 @@ CREATE TABLE experiment_metrics (
 CREATE TABLE stage_reports (
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), title TEXT NOT NULL, background_md TEXT NOT NULL DEFAULT '',
  results_md TEXT NOT NULL DEFAULT '', next_plan_md TEXT NOT NULL DEFAULT '', bound_paper_ids_json TEXT NOT NULL DEFAULT '[]',
- bound_exp_versions_json TEXT NOT NULL DEFAULT '[]', review_status TEXT NOT NULL DEFAULT 'draft', submitted_at TEXT
+ bound_exp_versions_json TEXT NOT NULL DEFAULT '[]', review_status TEXT NOT NULL DEFAULT 'draft', submitted_at TEXT,
+ model_used TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE recommendations (
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), rec_type TEXT NOT NULL, title TEXT NOT NULL, source_venue TEXT NOT NULL DEFAULT '',

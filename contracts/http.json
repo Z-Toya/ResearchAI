@@ -2,5 +2,31 @@
   "success":{"code":0,"message":"ok","trace_id":"sample","data":[]},
   "scope_conflict":{"code":40301,"message":"课题标识不一致","trace_id":"sample","data":null},
   "stub":{"code":50101,"message":"此业务接口将在后续联调阶段实现","trace_id":"sample","data":null},
-  "access":{"project":"path ID and optional X-Project-ID must match, then check authenticated project membership","original":"student owner only","mentor":"assigned mentor, shared versions only","router":"regular accounts see authorized projects, global aggregation requires admin"}
+  "access":{"project":"path ID and optional X-Project-ID must match, then check authenticated project membership","original":"student owner only","mentor":"assigned mentor, shared versions only","router":"regular accounts see authorized projects, global aggregation requires admin"},
+  "planning_stages":{
+    "generate":{"data":[{"id":"sd-1","stage_id":"st-existing","base_version":"v2.0","task_code":"E01","title":"复现实验基线","week_range":"第1—2周","status":"pending"}]},
+    "confirm":{"body":{"base_version":"v2.0","stages":[{"stage_id":"st-existing","task_code":"E01","title":"复现实验基线","week_range":"第1—2周","status":"pending"}]},"conflict":{"status":409,"code":40901}}
+  },
+  "schedule":{
+    "data":{"stages":[{"week_range":"第11—13周"},{"week_range":"开题节点"}]},
+    "version":{"snapshot_tasks":[{"task_code":"T05","title":"跨数据集验证","status":"pending","week_range":"第11—13周","deliverable":"泛化评测表","progress_note":"待开展"}]}
+  },
+  "planning_candidates":{
+    "review_queue":{"query":{"pending":true,"mode":"job"},"item":{"pending_review":true,"scope_basis":"说明候选与导师范围的对应关系"}},
+    "approve":{"body":{},"conflict":{"status":409,"code":40901}},
+    "score_adjustment":{"body":{"score_meaning":4.5,"score_innovation":4.2,"reason":"补充文献对照后的判断"},"bounds":{"min":1,"max":5,"max_delta_from_suggested":1}}
+  },
+  "schedule_sources":{
+    "qa_convert":{"body":{"target":"task"},"data":{"target":"task","created_id":"st-src-example","title":"验证问答结论"}},
+    "qa_planning":{"body":{"target":"planning","title":"自适应视觉Token预算分配","auto_select":false},"data":{"target":"planning","created_id":"c-qa-example","title":"自适应视觉Token预算分配","candidate_kind":"topic","destination_path":"/student/proj-a/planning/candidates"}},
+    "recommendation_adopt":{"body":{"target":"schedule"},"data":{"id":"r3","adopt_target":"schedule","adopted":true}}
+  },
+  "planning_sources":{
+    "qa_idea":{"body":{"message_id":"m-example","title":"自适应视觉Token预算分配","idea_summary":"结合问答结论动态分配页面Token预算","auto_select":false},"data":{"target":"planning","created_id":"c-qa-example","title":"自适应视觉Token预算分配","candidate_kind":"topic"}}
+  },
+  "research_sources":{
+    "qa_note":{"body":{"target":"note"},"data":{"target":"note","created_id":"n-qa-example","title":"问答整理"},"is_private":true},
+    "recommendation_paper":{"body":{"target":"compare"},"data":{"id":"r2","adopted":true,"adopted_paper_id":"p-rec-r2"}},
+    "paper_compare":{"body":{"paper_ids":["p-rec-r2","pA"]},"pending_cell":{"paper_id":"p-rec-r2","text":"原件待上传","verified":false}}
+  }
 }

@@ -383,6 +383,8 @@
       "weekly_hours": 20,
       "career_goal": "算法工程就业",
       "skill_focus": "检索评测、延迟优化、消融分析",
+      "mentor_topic_detail": "导师提供低算力检索重排与医院病历检索两个备选方向，要求优先基于公开中文评测集开展可复现对照。",
+      "keywords": "查询重写、轻量重排序、单卡低延迟、单变量消融",
       "id": "config-proj-a",
       "datasets_json": "[{\"name\": \"公开评测集（中文检索 v1.2）\", \"status\": \"ready\"}, {\"name\": \"合作医院私有病历语料\", \"status\": \"pending\"}]"
     },
@@ -397,6 +399,8 @@
       "weekly_hours": 24,
       "career_goal": "学术深造",
       "skill_focus": "医学图像分割、域自适应、3D 评价指标",
+      "mentor_topic_detail": "限定在跨模态医学影像（CT/MRI）小样本器官分割范围内，需结合解剖先验改善小器官边缘断裂。",
+      "keywords": "小样本分割、解剖先验提示、跨模态特征对齐、边缘不确定性",
       "id": "config-proj-b",
       "datasets_json": "[{\"name\": \"BTCV 公开 CT 数据集\", \"status\": \"ready\"}]"
     },

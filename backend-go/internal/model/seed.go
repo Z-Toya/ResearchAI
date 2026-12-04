@@ -24,8 +24,17 @@ func Seed(db *gorm.DB, profile string) error {
 	}
 
 	return db.Transaction(func(tx *gorm.DB) error {
+		var existingProjects int64
+		if err := tx.Table("projects").Count(&existingProjects).Error; err != nil {
+			return err
+		}
+		alreadySeeded := existingProjects >= int64(len(records["projects"])) && existingProjects > 0
+
 		for _, entity := range BusinessModels() {
 			table := entity.TableName()
+			if alreadySeeded && table == "candidate_topics" {
+				continue
+			}
 			for _, row := range records[table] {
 				if table == "users" {
 					name := row["login_name"].(string)
