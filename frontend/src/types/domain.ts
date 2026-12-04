@@ -444,6 +444,8 @@ export interface RouterSimulateResponse {
   is_mock: boolean;
   description: string;
   steps: RouterSimulateStep[];
+  output_preview?: string;
+  latency_ms?: number;
 }
 
 export interface RouterTierMetric {
