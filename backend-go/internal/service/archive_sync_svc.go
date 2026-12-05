@@ -393,6 +393,28 @@ func summarizeArchiveNote(exp ExperimentDTO) string {
 	}
 }
 
+func sharedArchiveProgressNotes(experiments []ExperimentDTO) map[string]bool {
+	notes := make(map[string]bool, len(experiments))
+	for _, exp := range experiments {
+		if exp.SyncedToMentor {
+			notes[summarizeArchiveNote(exp)] = true
+		}
+	}
+	return notes
+}
+
+func mentorProgressNote(note, status string, sharedNotes map[string]bool) string {
+	text := strings.TrimSpace(note)
+	// Legacy snapshots store the generated note without an experiment ID.
+	// Return an archive note only if it matches a currently shared experiment's summary.
+	if strings.HasPrefix(text, "[") || strings.HasPrefix(text, "已关联实验档案 ") {
+		if !sharedNotes[text] {
+			return defaultProgressNote(status)
+		}
+	}
+	return note
+}
+
 func selectLatestExperimentsByCode(all []ExperimentDTO) []ExperimentDTO {
 	byCode := map[string]ExperimentDTO{}
 	order := []string{}

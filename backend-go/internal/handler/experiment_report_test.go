@@ -293,6 +293,14 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 		}
 	}
 
+	metricValue := 97.3
+	if err := api.DB.Create(&model.ExperimentMetric{
+		ID: "metric-e55-v11", ProjectID: project, ExperimentID: latestExp.ID,
+		GroupName: "主实验", RecallAt10: &metricValue,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
 	// Default sync-archives ({}) enters schedule WITHOUT sharing with mentor ("入排期不等于分享").
 	res := call("POST", "/projects/"+project+"/schedule/sync-archives", "{}", student, project)
 	if res.Code != 200 {
@@ -322,6 +330,22 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 		}
 	}
 
+	const metricText = "97.3%"
+	studentHistory := call("GET", "/projects/"+project+"/schedule/versions", "", student, project)
+	if studentHistory.Code != 200 || !strings.Contains(studentHistory.Body.String(), latestExp.Summary) ||
+		!strings.Contains(studentHistory.Body.String(), metricText) {
+		t.Fatalf("student history should retain the private experiment summary and metric: %d %s", studentHistory.Code, studentHistory.Body)
+	}
+	inspectPath := "/projects/" + project + "/mentor/experiments"
+	mentorBefore := call("GET", inspectPath, "", mentor, project)
+	_, privateInspect := decodeEnvelope[service.MentorInspectDTO](t, mentorBefore)
+	if mentorBefore.Code != 200 || len(privateInspect.ScheduleVersions) < 2 ||
+		privateInspect.ScheduleVersions[0].DiffFromPrevious == nil ||
+		strings.Contains(mentorBefore.Body.String(), latestExp.Summary) ||
+		strings.Contains(mentorBefore.Body.String(), metricText) {
+		t.Fatalf("mentor history and differences must hide the private summary and metrics: %d %s", mentorBefore.Code, mentorBefore.Body)
+	}
+
 	// Explicit auto_sync_mentor=true shares ONLY the current version (v1.1), keeping v1.0 private.
 	resExplicit := call("POST", "/projects/"+project+"/schedule/sync-archives", `{"auto_sync_mentor":true}`, student, project)
 	if resExplicit.Code != 200 {
@@ -338,6 +362,22 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 	}
 	if !gotLatest.SyncedToMentor {
 		t.Fatalf("latest experiment version %s should be synced when auto_sync_mentor=true", gotLatest.VersionTag)
+	}
+
+	mentorAfter := call("GET", inspectPath, "", mentor, project)
+	_, sharedInspect := decodeEnvelope[service.MentorInspectDTO](t, mentorAfter)
+	foundSharedNote := false
+	for _, version := range sharedInspect.ScheduleVersions {
+		for _, task := range version.SnapshotTasks {
+			if task.TaskCode == latestExp.ExpCode && task.ProgressNote != nil &&
+				strings.Contains(*task.ProgressNote, latestExp.Summary) &&
+				strings.Contains(*task.ProgressNote, metricText) {
+				foundSharedNote = true
+			}
+		}
+	}
+	if mentorAfter.Code != 200 || !foundSharedNote {
+		t.Fatalf("mentor history should show the experiment summary after sharing: %d %s", mentorAfter.Code, mentorAfter.Body)
 	}
 
 	_, shared := decodeEnvelope[[]service.ExperimentDTO](t, call("GET", "/projects/"+project+"/mentor/experiments?raw=1", "", mentor, project))

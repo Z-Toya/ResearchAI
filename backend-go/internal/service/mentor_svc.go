@@ -275,6 +275,7 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 		_ = m.DB.WithContext(ctx).Scopes(model.ScopeByProject(r.ProjectID)).Find(&stages).Error
 		sortPlanStages(stages)
 		stageFilesByStage := loadProjectStageFiles(m.DB.WithContext(ctx), r.ProjectID)
+		sharedNotes := sharedArchiveProgressNotes(syncedExps)
 		stageSummaries := make([]MentorStageSummaryDTO, 0, len(stages))
 		activeStageNote := ""
 		hasRefining := false
@@ -283,7 +284,7 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 			merged := mergeStageDeliverables(parseStageDeliverables(r.ProjectID, st.ID, st.DeliverablesJSON), stageFilesByStage[st.ID])
 			delivs, hidUnsynced := filterDeliverablesForScope(merged, true, syncedExpSet)
 			deliverableCount += len(delivs)
-			stageNote := st.ProgressNote
+			stageNote := mentorProgressNote(st.ProgressNote, st.Status, sharedNotes)
 			if hidUnsynced && len(delivs) == 0 {
 				stageNote = defaultProgressNote(st.Status)
 			}
@@ -697,14 +698,16 @@ func (m *MentorManager) GetProjectInspect(ctx context.Context, projectID string)
 	if err != nil {
 		return MentorInspectDTO{}, err
 	}
-	versions, _ := m.Schedule.ListVersions(ctx, projectID)
-
 	var paperCount int64
 	_ = m.DB.WithContext(ctx).Table("papers").
 		Where("project_id = ? AND parse_status NOT IN ('deleted','deleting')", projectID).
 		Count(&paperCount).Error
 
 	exps, err := m.loadSyncedExperiments(ctx, projectID)
+	if err != nil {
+		return MentorInspectDTO{}, err
+	}
+	versions, err := m.Schedule.listVersions(ctx, projectID, sharedArchiveProgressNotes(exps))
 	if err != nil {
 		return MentorInspectDTO{}, err
 	}

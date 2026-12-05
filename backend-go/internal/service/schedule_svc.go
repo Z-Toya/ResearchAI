@@ -637,6 +637,10 @@ func (s *ScheduleManager) GetScheduleWithScope(ctx context.Context, projectID st
 }
 
 func (s *ScheduleManager) ListVersions(ctx context.Context, projectID string) ([]PlanVersionDTO, error) {
+	return s.listVersions(ctx, projectID, nil)
+}
+
+func (s *ScheduleManager) listVersions(ctx context.Context, projectID string, sharedNotes map[string]bool) ([]PlanVersionDTO, error) {
 	var versions []model.PlanVersion
 	if err := s.DB.WithContext(ctx).Scopes(model.ScopeByProject(projectID)).Find(&versions).Error; err != nil {
 		return nil, err
@@ -647,6 +651,14 @@ func (s *ScheduleManager) ListVersions(ctx context.Context, projectID string) ([
 		tasks := []SnapshotTaskDTO{}
 		if strings.TrimSpace(v.SnapshotJSON) != "" {
 			_ = json.Unmarshal([]byte(v.SnapshotJSON), &tasks)
+		}
+		if sharedNotes != nil {
+			for i := range tasks {
+				if note := tasks[i].ProgressNote; note != nil {
+					visible := mentorProgressNote(*note, tasks[i].Status, sharedNotes)
+					tasks[i].ProgressNote = &visible
+				}
+			}
 		}
 		out = append(out, PlanVersionDTO{
 			ID:            v.ID,
@@ -922,6 +934,7 @@ func (s *ScheduleManager) hydrateScheduleVerification(ctx context.Context, proje
 		}
 	}
 	stageFilesByStage := loadProjectStageFiles(s.DB.WithContext(ctx), projectID)
+	sharedNotes := sharedArchiveProgressNotes(exps)
 
 	for i := range resp.Stages {
 		st := &resp.Stages[i]
@@ -929,6 +942,7 @@ func (s *ScheduleManager) hydrateScheduleVerification(ctx context.Context, proje
 		if onlySyncedExps {
 			filtered, hidUnsynced := filterDeliverablesForScope(st.Deliverables, true, syncedExpIDs)
 			st.Deliverables = filtered
+			st.ProgressNote = mentorProgressNote(st.ProgressNote, st.Status, sharedNotes)
 			if hidUnsynced && len(st.Deliverables) == 0 {
 				st.ProgressNote = defaultProgressNote(st.Status)
 			}
