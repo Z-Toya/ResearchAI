@@ -803,7 +803,7 @@ func (s *ScheduleManager) SyncArchiveMaterials(ctx context.Context, projectID st
 
 		finalStages := append([]model.PlanStage(nil), state.stages...)
 		dir := filepath.Join(s.uploadRoot(), "deliverables", filepath.Base(projectID))
-		syncedCodes := make([]string, 0, len(latestExps))
+		syncedExpIDs := make([]string, 0, len(latestExps))
 
 		for _, exp := range latestExps {
 			determinedStatus, _ := evaluateExperimentCompletion(exp)
@@ -812,7 +812,7 @@ func (s *ScheduleManager) SyncArchiveMaterials(ctx context.Context, projectID st
 			}
 			filename, mdContent := formatArchiveResultMarkdown(exp)
 			if findImportedArchiveStage(finalStages, exp, filename) >= 0 {
-				syncedCodes = append(syncedCodes, exp.ExpCode)
+				syncedExpIDs = append(syncedExpIDs, exp.ID)
 				continue
 			}
 			contentBytes := []byte(mdContent)
@@ -888,12 +888,12 @@ func (s *ScheduleManager) SyncArchiveMaterials(ctx context.Context, projectID st
 				finalStages = append(finalStages, st)
 			}
 			syncedCount++
-			syncedCodes = append(syncedCodes, exp.ExpCode)
+			syncedExpIDs = append(syncedExpIDs, exp.ID)
 		}
 
-		if autoSyncMentor && len(syncedCodes) > 0 {
+		if autoSyncMentor && len(syncedExpIDs) > 0 {
 			if err := tx.Model(&model.Experiment{}).
-				Where("project_id = ? AND exp_code IN ? AND synced_to_mentor = ?", projectID, syncedCodes, false).
+				Where("project_id = ? AND id IN ? AND synced_to_mentor = ?", projectID, syncedExpIDs, false).
 				Updates(map[string]any{
 					"synced_to_mentor": true,
 					"synced_at":        time.Now().Format("2006-01-02 15:04"),

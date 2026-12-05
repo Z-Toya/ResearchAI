@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"researchai/internal/model"
 	"researchai/internal/service"
 )
 
@@ -307,4 +308,67 @@ func TestStudentExperimentAndReportLifecycle(t *testing.T) {
 		}
 	}
 	t.Fatalf("normal experiment creation should be importable into schedule: %d %s", res.Code, res.Body)
+}
+
+func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
+	api, call, student, mentor := setupPlanningAPI(t)
+	api.Cfg.Server.Upload = t.TempDir()
+	const project = "proj-a"
+
+	oldExp := model.Experiment{
+		ID:             "exp-e55-v10",
+		ProjectID:      project,
+		ExpCode:        "E55",
+		VersionTag:     "v1.0",
+		Title:          "旧版本草稿实验",
+		Summary:        "不应随自动入排期同步给导师的旧版本",
+		SyncedToMentor: false,
+	}
+	latestExp := model.Experiment{
+		ID:             "exp-e55-v11",
+		ProjectID:      project,
+		ExpCode:        "E55",
+		VersionTag:     "v1.1",
+		Title:          "当前版本正式实验",
+		Summary:        "应随自动入排期同步给导师的当前版本",
+		SyncedToMentor: false,
+	}
+	for _, exp := range []model.Experiment{oldExp, latestExp} {
+		if err := api.DB.Create(&exp).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := call("POST", "/projects/"+project+"/schedule/sync-archives", "{}", student, project)
+	if res.Code != 200 {
+		t.Fatalf("sync-archives failed: %d %s", res.Code, res.Body)
+	}
+
+	var gotOld, gotLatest model.Experiment
+	if err := api.DB.Where("id = ?", oldExp.ID).Take(&gotOld).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := api.DB.Where("id = ?", latestExp.ID).Take(&gotLatest).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gotOld.SyncedToMentor {
+		t.Fatalf("older experiment version %s should NOT be auto-synced to mentor", gotOld.VersionTag)
+	}
+	if !gotLatest.SyncedToMentor {
+		t.Fatalf("latest experiment version %s should be auto-synced to mentor", gotLatest.VersionTag)
+	}
+
+	_, shared := decodeEnvelope[[]service.ExperimentDTO](t, call("GET", "/projects/"+project+"/mentor/experiments?raw=1", "", mentor, project))
+	foundLatest := false
+	for _, exp := range shared {
+		if exp.ID == oldExp.ID {
+			t.Fatalf("older unsynced version %s leaked to mentor: %+v", oldExp.ID, exp)
+		}
+		if exp.ID == latestExp.ID {
+			foundLatest = true
+		}
+	}
+	if !foundLatest {
+		t.Fatalf("latest synced version %s missing from mentor experiments: %+v", latestExp.ID, shared)
+	}
 }
