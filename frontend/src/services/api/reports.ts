@@ -27,6 +27,7 @@ export function createReport(
 }
 
 export type ExpectedReportDraftPayload = {
+  expected_stage_id?: string;
   expected_title?: string;
   expected_background_md?: string;
   expected_results_md?: string;
@@ -48,10 +49,11 @@ export type SubmitReportPayload = ExpectedReportDraftPayload;
 export function toExpectedReportDraft(
   report: Pick<
     StageReport,
-    'title' | 'background_md' | 'results_md' | 'next_plan_md' | 'bound_paper_ids' | 'bound_exp_versions'
+    'stage_id' | 'title' | 'background_md' | 'results_md' | 'next_plan_md' | 'bound_paper_ids' | 'bound_exp_versions'
   >,
 ): ExpectedReportDraftPayload {
   return {
+    expected_stage_id: report.stage_id ?? '',
     expected_title: report.title,
     expected_background_md: report.background_md,
     expected_results_md: report.results_md,

@@ -56,6 +56,7 @@ const STATUS_LABEL: Record<TaskStatus, string> = {
 
 type DraftBaselineSnapshot = {
   id: string;
+  stage_id: string;
   title: string;
   background_md: string;
   results_md: string;
@@ -67,6 +68,7 @@ type DraftBaselineSnapshot = {
 function captureDraftBaseline(report: StageReport): DraftBaselineSnapshot {
   return {
     id: report.id,
+    stage_id: report.stage_id ?? '',
     title: report.title,
     background_md: report.background_md,
     results_md: report.results_md,
@@ -91,6 +93,7 @@ function sameBaselineContent(
   if (!base) return false;
   return (
     base.id === report.id &&
+    base.stage_id === (report.stage_id ?? '') &&
     base.title === report.title &&
     base.background_md === report.background_md &&
     base.results_md === report.results_md &&
@@ -278,18 +281,21 @@ export function StageReportPage() {
 
   const isDirty = useMemo(() => {
     if (!activeReport || activeReport.review_status !== 'draft' || !baselineForDirty) return false;
+    // 只改了所属阶段也算未保存修改：提交前必须先保存，否则冻结的仍是旧阶段
     return (
+      stageDraft !== (baselineForDirty.stage_id ?? '') ||
       titleDraft.trim() !== baselineForDirty.title.trim() ||
       backgroundMd !== baselineForDirty.background_md ||
       resultsMd !== baselineForDirty.results_md ||
       nextPlanMd !== baselineForDirty.next_plan_md
     );
-  }, [activeReport, baselineForDirty, titleDraft, backgroundMd, resultsMd, nextPlanMd]);
+  }, [activeReport, baselineForDirty, stageDraft, titleDraft, backgroundMd, resultsMd, nextPlanMd]);
 
   const hasRemoteDrift = useMemo(() => {
     if (!activeReport || !draftBase || draftBase.id !== activeReport.id) return false;
     return (
       activeReport.title !== draftBase.title ||
+      (activeReport.stage_id ?? '') !== draftBase.stage_id ||
       activeReport.background_md !== draftBase.background_md ||
       activeReport.results_md !== draftBase.results_md ||
       activeReport.next_plan_md !== draftBase.next_plan_md ||
@@ -432,6 +438,7 @@ export function StageReportPage() {
         draftBase && draftBase.id === target.id ? draftBase : target;
       let baseline: Pick<
         StageReport,
+        | 'stage_id'
         | 'title'
         | 'background_md'
         | 'results_md'

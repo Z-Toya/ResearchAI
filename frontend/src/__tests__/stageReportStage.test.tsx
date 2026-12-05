@@ -34,7 +34,7 @@ vi.mock('@/services/api/papers', () => ({ listPapers: vi.fn() }));
 
 import { listExperiments } from '@/services/api/experiments';
 import { listPapers } from '@/services/api/papers';
-import { createReport, listReports } from '@/services/api/reports';
+import { createReport, listReports, submitReport, updateReport } from '@/services/api/reports';
 import { getSchedule, listStageFiles } from '@/services/api/schedule';
 import { useUiStore } from '@/stores/useUiStore';
 
@@ -189,5 +189,25 @@ describe('StageReportPage bound to a schedule stage', () => {
 
     await waitFor(() => expect(mocked(createReport)).toHaveBeenCalledTimes(1));
     expect(mocked(createReport).mock.calls[0]?.[1]).toMatchObject({ stage_id: 'st-e01', title: 'E01 阶段报告' });
+  });
+
+  it('saves a stage-only change before submitting instead of freezing the old stage', async () => {
+    mocked(updateReport).mockResolvedValue(report({ stage_id: 'st-e01' }));
+    mocked(submitReport).mockResolvedValue(report({ stage_id: 'st-e01', review_status: 'submitted' }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '编辑草稿' }));
+
+    fireEvent.change(screen.getByLabelText('报告所属阶段'), { target: { value: 'st-e01' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交导师审阅' }));
+    const dialog = await screen.findByRole('dialog');
+    // A stage-only change counts as unsaved work, so the confirm button offers to save first.
+    fireEvent.click(within(dialog).getByRole('button', { name: '自动保存并提交冻结' }));
+
+    await waitFor(() => expect(mocked(submitReport)).toHaveBeenCalledTimes(1));
+    expect(mocked(updateReport).mock.calls[0]?.[2]).toMatchObject({
+      stage_id: 'st-e01',
+      expected_stage_id: 'st-e02',
+    });
+    expect(mocked(submitReport).mock.calls[0]?.[2]).toMatchObject({ expected_stage_id: 'st-e01' });
   });
 });

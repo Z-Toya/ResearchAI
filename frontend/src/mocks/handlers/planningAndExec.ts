@@ -133,6 +133,7 @@ function normalizeUniqueStrings(list: string[] | undefined): string[] {
 function matchesMockExpectedDraft(
   current: StageReport,
   expected: {
+    expected_stage_id?: string;
     expected_title?: string;
     expected_background_md?: string;
     expected_results_md?: string;
@@ -141,6 +142,9 @@ function matchesMockExpectedDraft(
     expected_bound_exp_versions?: string[];
   },
 ): boolean {
+  if (expected.expected_stage_id !== undefined && expected.expected_stage_id !== (current.stage_id ?? '')) {
+    return false;
+  }
   if (expected.expected_title !== undefined && expected.expected_title !== current.title) {
     return false;
   }
@@ -628,6 +632,7 @@ export const planningAndExecHandlers = [
       return fail(409, API_ERROR_CODES.CONFLICT, '已提交的报告处于冻结只读状态');
     }
     const body = (await request.json()) as Partial<StageReport> & {
+      expected_stage_id?: string;
       expected_title?: string;
       expected_background_md?: string;
       expected_results_md?: string;
@@ -644,6 +649,7 @@ export const planningAndExecHandlers = [
     }
     const nextDraft: StageReport = {
       ...current,
+      ...(body.stage_id !== undefined ? { stage_id: body.stage_id } : {}),
       ...(body.title !== undefined ? { title: body.title.trim() } : {}),
       ...(body.background_md !== undefined ? { background_md: body.background_md } : {}),
       ...(body.results_md !== undefined ? { results_md: body.results_md } : {}),
@@ -665,6 +671,7 @@ export const planningAndExecHandlers = [
     if (idx === -1) return fail(404, API_ERROR_CODES.NOT_FOUND, '报告不存在');
     const current = hydrateMockReport(resolved.project, resolved.project.reports[idx]!);
     const body = (await request.json().catch(() => ({}))) as {
+      expected_stage_id?: string;
       expected_title?: string;
       expected_background_md?: string;
       expected_results_md?: string;
