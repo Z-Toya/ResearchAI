@@ -10,6 +10,78 @@ import (
 	"researchai/migrations"
 )
 
+func TestUpgradePreservesExistingSessionsAndMessages(t *testing.T) {
+	for _, base := range []string{"dev-v3", "dev-v9", "local-member5-v4"} {
+		t.Run(base, func(t *testing.T) {
+			db, err := Open("sqlite", filepath.Join(t.TempDir(), "upgrade.db"), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool, _ := db.DB()
+			defer pool.Close()
+			steps := 3
+			if base == "dev-v9" {
+				steps = 9
+			}
+			for _, sql := range migrationsSQL[:steps] {
+				for _, statement := range strings.Split(sql, ";") {
+					if strings.TrimSpace(statement) != "" {
+						if err := db.Exec(statement).Error; err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			if err := db.Exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)").Error; err != nil {
+				t.Fatal(err)
+			}
+			version := steps
+			if base == "local-member5-v4" {
+				applySQL(t, db, migrations.SessionsFavorites)
+				version = 4
+			}
+			if err := db.Exec("INSERT INTO schema_migrations VALUES (?)", version).Error; err != nil {
+				t.Fatal(err)
+			}
+			applySQL(t, db, `INSERT INTO users(id,login_name,name,role) VALUES('u1','u1','student','student');
+INSERT INTO projects(id,code,student_id,name) VALUES('proj-a','P1','u1','project')`)
+			if base == "local-member5-v4" {
+				applySQL(t, db, `INSERT INTO recommendation_favorites(id,project_id,snapshot_json,created_at) VALUES('saved','proj-a','{}','2026-12-01')`)
+			}
+			if err := db.Exec("INSERT INTO qa_sessions(id,project_id,title) VALUES('existing','proj-a','existing chat')").Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec("INSERT INTO qa_messages(id,project_id,session_id,client_request_id,input_hash,started_at,role,status,content) VALUES('existing-message','proj-a','existing','existing-request','digest','2026-12-01','assistant','completed','keep this answer')").Error; err != nil {
+				t.Fatal(err)
+			}
+			var before, after int64
+			db.Table("qa_messages").Count(&before)
+			if err := Migrate(db); err != nil {
+				t.Fatal(err)
+			}
+			if err := Migrate(db); err != nil {
+				t.Fatal(err)
+			}
+			db.Table("qa_messages").Count(&after)
+			if before == 0 || before != after || !Ready(db) {
+				t.Fatalf("messages before=%d after=%d ready=%v", before, after, Ready(db))
+			}
+			var hidden int64
+			db.Table("qa_sessions").Where("archived=TRUE OR deleted_at IS NOT NULL").Count(&hidden)
+			if hidden != 0 {
+				t.Fatal("migration hid existing sessions")
+			}
+			if base == "local-member5-v4" {
+				var saved int64
+				db.Table("recommendation_favorites").Where("id = 'saved'").Count(&saved)
+				if saved != 1 {
+					t.Fatal("migration lost existing favorite")
+				}
+			}
+		})
+	}
+}
+
 func TestSQLiteFilePath(t *testing.T) {
 	t.Chdir(t.TempDir())
 	path := filepath.Join("研究 data #1%", "m0.db")
@@ -83,7 +155,7 @@ func TestSchemaAndSeed(t *testing.T) {
 					tables[v] = true
 				}
 			}
-			expected := []string{"users", "projects", "papers", "paper_pages", "annotations", "notes", "planning_configs", "candidate_topics", "plan_stages", "plan_versions", "stage_files", "experiments", "experiment_metrics", "stage_reports", "recommendations", "qa_sessions", "qa_messages", "mentor_feedbacks", "chapter_caches", "model_call_logs"}
+			expected := []string{"users", "projects", "papers", "paper_pages", "annotations", "notes", "planning_configs", "candidate_topics", "plan_stages", "plan_versions", "stage_files", "experiments", "experiment_metrics", "stage_reports", "recommendations", "recommendation_favorites", "qa_sessions", "qa_messages", "mentor_feedbacks", "chapter_caches", "model_call_logs"}
 			if len(tables) != len(expected) {
 				t.Fatalf("tables: %v", tables)
 			}

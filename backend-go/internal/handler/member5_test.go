@@ -439,7 +439,7 @@ func TestMember5_Recommendations_And_IdempotentAdopt(t *testing.T) {
 		t.Fatalf("expected NLP papers + cross-domain transfer + tutorials in 6-card sharing feed, got %+v", newRecs.Data)
 	}
 
-	// 6. Existing seeded project supports ?discover=1 to expand into full real-source sharing feed without duplicating.
+	// 6. Discovery replaces the visible feed rather than appending to existing cards.
 	discRR := call("GET", "/projects/proj-a/recommendations?discover=1", "", stu, "proj-a")
 	if discRR.Code != 200 {
 		t.Fatalf("discover recs failed: %d %s", discRR.Code, discRR.Body.String())
@@ -448,7 +448,7 @@ func TestMember5_Recommendations_And_IdempotentAdopt(t *testing.T) {
 		Data []service.RecommendationView `json:"data"`
 	}
 	_ = json.Unmarshal(discRR.Body.Bytes(), &discRecs)
-	if len(discRecs.Data) < 6 {
+	if len(discRecs.Data) != 6 {
 		t.Fatalf("expected discover=1 to enrich seeded project with verified real-source entries, got %d", len(discRecs.Data))
 	}
 
@@ -458,7 +458,7 @@ func TestMember5_Recommendations_And_IdempotentAdopt(t *testing.T) {
 		t.Fatalf("expected 404 for cross-project delete, got %d", crossDel.Code)
 	}
 	var targetRec service.RecommendationView
-	for _, r := range discRecs.Data {
+	for _, r := range listEnv.Data {
 		if r.ID == "r1" {
 			targetRec = r
 			break

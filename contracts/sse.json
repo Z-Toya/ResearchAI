@@ -5,5 +5,5 @@
  {"event":"delta","data":{"text":"本轮缺少可核验的资料。"}},
  {"event":"trace","data":{"step":4,"name":"来源核对","status":"done","detail":"未引用"}},
  {"event":"citations","data":{"citations":[]}},
- {"event":"done","data":{"status":"completed","session_id":"sample-session","message_id":"sample-message","model_tier":"light","latency_ms":1,"tokens_in":null,"tokens_out":null,"cost_cny":null,"cost_complete":false,"is_mock":true}}
+ {"event":"done","data":{"status":"completed","session_id":"sample-session","message_id":"sample-message","model_tier":"light","latency_ms":1,"tokens_in":null,"tokens_out":null,"cost_cny":null,"cost_complete":false,"is_mock":true,"error_message":""}}
 ]

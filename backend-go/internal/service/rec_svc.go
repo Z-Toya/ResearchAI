@@ -37,6 +37,7 @@ type RecommendationView struct {
 	Adopted        bool     `json:"adopted"`
 	AdoptedAt      *string  `json:"adopted_at,omitempty"`
 	AdoptedPaperID string   `json:"adopted_paper_id,omitempty"`
+	Favorited      bool     `json:"favorited"`
 }
 
 // RecommendationFixture represents a curated, real-source entry in contracts/fixtures/recommendations/*.json
@@ -438,6 +439,16 @@ func (s RecommendationService) enrichViews(ctx context.Context, projectID string
 		view.ContentKind = ContentKindFor(view.RecType, view.IsCrossDomain)
 		out = append(out, view)
 	}
+	var ids []string
+	if s.DB.WithContext(ctx).Table("recommendation_favorites").Where("project_id=?", projectID).Pluck("id", &ids).Error == nil {
+		set := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			set[id] = true
+		}
+		for i := range out {
+			out[i].Favorited = set[out[i].ID]
+		}
+	}
 	return out
 }
 
@@ -446,13 +457,12 @@ func (s RecommendationService) List(ctx context.Context, projectID string) ([]Re
 	return s.ListWithOptions(ctx, projectID, false)
 }
 
-// ListWithOptions returns project recommendations and, when discover is true, discovers and appends
-// fresh real-source papers, cross-domain transfer studies, and technical tutorials without duplicating existing rows.
+// ListWithOptions replaces the visible feed on discovery; saved snapshots are independent.
 func (s RecommendationService) ListWithOptions(ctx context.Context, projectID string, discover bool) ([]RecommendationView, error) {
 	var rows []model.Recommendation
 	if err := s.DB.WithContext(ctx).
 		Table("recommendations").
-		Where("project_id=?", projectID).
+		Where("project_id=? AND feed_visible=TRUE", projectID).
 		Order("id").
 		Find(&rows).Error; err != nil {
 		return nil, err
@@ -467,14 +477,14 @@ func (s RecommendationService) ListWithOptions(ctx context.Context, projectID st
 		for tk := range recCopyDismissedTitles(s.DB, projectID) {
 			skipTitles[tk] = true
 		}
-		populated, err := s.populateFromFixtures(ctx, projectID, skipTitles)
+		populated, err := s.populateFromFixtures(ctx, projectID, skipTitles, discover)
 		if err != nil {
 			return nil, err
 		}
 		if len(populated) > 0 {
 			if err := s.DB.WithContext(ctx).
 				Table("recommendations").
-				Where("project_id=?", projectID).
+				Where("project_id=? AND feed_visible=TRUE", projectID).
 				Order("id").
 				Find(&rows).Error; err != nil {
 				return nil, err
@@ -699,7 +709,7 @@ func (s RecommendationService) loadProjectProfile(ctx context.Context, projectID
 	return profile, true
 }
 
-func (s RecommendationService) populateFromFixtures(ctx context.Context, projectID string, skipTitles map[string]bool) ([]model.Recommendation, error) {
+func (s RecommendationService) populateFromFixtures(ctx context.Context, projectID string, skipTitles map[string]bool, replaceFeed bool) ([]model.Recommendation, error) {
 	profile, ok := s.loadProjectProfile(ctx, projectID)
 	if !ok {
 		return nil, nil
@@ -747,6 +757,7 @@ func (s RecommendationService) populateFromFixtures(ctx context.Context, project
 	}
 
 	created := make([]model.Recommendation, 0, len(ranked))
+	writeRows := make([]map[string]any, 0, len(ranked))
 	for _, item := range ranked {
 		f := item.Fixture
 		id := recBuildStableID(projectID, f.Key)
@@ -772,6 +783,7 @@ func (s RecommendationService) populateFromFixtures(ctx context.Context, project
 			Adopted:     false,
 		}
 		row := map[string]any{
+			"feed_visible": true,
 			"id":           rec.ID,
 			"project_id":   rec.ProjectID,
 			"rec_type":     rec.RecType,
@@ -782,11 +794,7 @@ func (s RecommendationService) populateFromFixtures(ctx context.Context, project
 			"target_task":  rec.TargetTask,
 			"adopted":      false,
 		}
-		if err := s.DB.WithContext(ctx).Table("recommendations").
-			Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
-			Create(row).Error; err != nil {
-			return nil, err
-		}
+		writeRows = append(writeRows, row)
 		recPutMeta(id, recStoredMeta{
 			SourceURL:     f.SourceURL,
 			Summary:       f.Summary,
@@ -795,6 +803,22 @@ func (s RecommendationService) populateFromFixtures(ctx context.Context, project
 			Tags:          f.Tags,
 		})
 		created = append(created, rec)
+	}
+	// Publish a complete replacement atomically; failures leave the old feed visible.
+	if err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if replaceFeed {
+			if err := tx.Table("recommendations").Where("project_id=?", projectID).Update("feed_visible", false).Error; err != nil {
+				return err
+			}
+		}
+		for _, row := range writeRows {
+			if err := tx.Table("recommendations").Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns([]string{"reason", "target_task", "feed_visible"})}).Create(row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return created, nil
 }

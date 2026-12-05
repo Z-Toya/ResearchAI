@@ -19,6 +19,10 @@ func TestOpenAIStream(t *testing.T) {
 		{"reasoner_thinking", "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking...\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n", 200, true, false},
 		{"unreported", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n", 200, false, false},
 		{"interrupted", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n", 200, false, true},
+		{"null error", "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n", 200, false, false},
+		{"stop without sentinel", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\n", 200, true, false},
+		{"empty heartbeat", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: \n\ndata: [DONE]\n\n", 200, false, false},
+		{"malformed after content", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: {bad}\n\n", 200, false, true},
 		{"throttled", "", 429, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

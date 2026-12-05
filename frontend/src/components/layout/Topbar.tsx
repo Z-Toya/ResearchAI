@@ -411,7 +411,7 @@ export function Topbar({
               </div>
             </>
           ) : (
-            <span>调度策略：按任务选用对应模型 · 已读章节自动缓存</span>
+            <span>离线规则分析 · 费用仅作参考</span>
           )}
           {isRealMode && (
             <button

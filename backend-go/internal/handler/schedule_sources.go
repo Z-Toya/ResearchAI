@@ -14,6 +14,15 @@ type qaConvertBody struct {
 }
 
 func (a *API) convertQaMessage(c *gin.Context) {
+	var count int64
+	if err := a.DB.Table("qa_messages m").Joins("JOIN qa_sessions s ON s.id=m.session_id AND s.project_id=m.project_id").Where("m.project_id=? AND m.id=? AND s.deleted_at IS NULL", c.Param("id"), c.Param("mid")).Count(&count).Error; err != nil {
+		dbError(c)
+		return
+	}
+	if count == 0 {
+		missing(c)
+		return
+	}
 	var body qaConvertBody
 	if err := c.ShouldBindJSON(&body); err != nil {
 		bad(c)

@@ -8,6 +8,7 @@ import { StatusTag } from '@/components/common/StatusTag';
 import { getRouterMetrics } from '@/services/api/router';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
+import { QuickCostEstimate } from './QuickCostEstimate';
 
 function formatCny(value: number): string {
   if (!Number.isFinite(value)) return '¥0.0000';
@@ -44,11 +45,11 @@ export function RouterMetricsPage() {
 
   const comparisonChartData = [
     {
-      name: '全走深度推理（理论估算）',
+      name: '同 Token 推理档参考费率',
       费用元: metrics.theoretical_baseline_cost_cny,
     },
     {
-      name: '分级调度（实测折算）',
+      name: '历史调用记录费率折算',
       费用元: metrics.measured_cost_cny,
     },
   ];
@@ -58,10 +59,10 @@ export function RouterMetricsPage() {
       <div className="mb-[18px] flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">
-            多口径成本测算与模型分工
+            成本测算
           </h1>
           <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
-            严格区分实测用量折算、理论估算基线与 Mock 模拟计数（{metrics.scope_label}）
+            实测用量、理论估算与 Mock 分开展示（{metrics.scope_label}）。
           </p>
         </div>
         <button
@@ -73,6 +74,12 @@ export function RouterMetricsPage() {
         </button>
       </div>
 
+      <details className="mb-4 text-[12px] text-[var(--muted)]">
+        <summary className="cursor-pointer">计算口径说明</summary>
+        <p className="mt-2">
+        以下金额按历史调用记录中的配置费率折算，不等于供应商实际账单。本地推理的参考费率不代表 API 支出，硬件与电费未计入；同 Token 基线没有重新执行强模型，也没有测量无缓存输入。真实质量、耗时与降本收益待全员合并后评测。
+        </p>
+      </details>
       {metrics.unknown_usage_calls > 0 && (
         <div className="mb-4 flex items-center gap-2 rounded-[8px] border border-[#f3d19e] bg-[var(--amber-soft)] px-4 py-2.5 text-[12.5px] text-[var(--amber)]">
           <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -83,34 +90,26 @@ export function RouterMetricsPage() {
         </div>
       )}
 
-      <div className="mb-4 grid grid-cols-4 gap-3.5">
+      <div className="mb-4 grid grid-cols-1 gap-3.5 xl:grid-cols-3">
         <StatCard
-          label="实测总费用（按供应商用量折算）"
+          label="实测用量折算"
           value={formatCny(metrics.measured_cost_cny)}
           valueColor="var(--teal)"
-          sub={`口径：实测 · 共 ${metrics.measured_calls} 次真实调用`}
+          sub={`${metrics.measured_calls} 次有完整用量的历史调用，按记录费率折算。`}
         />
-        <StatCard
-          label="全推理无缓存基线（理论估算）"
-          value={formatCny(metrics.theoretical_baseline_cost_cny)}
-          valueColor="var(--primary-navy)"
-          sub={`口径：理论估算 · 预计节省 ${metrics.theoretical_saving_pct}%`}
-        />
+        <QuickCostEstimate />
         <StatCard
           label="Mock 模拟调用次数"
           value={metrics.mock_calls}
           unit="次"
-          sub="口径：Mock · 单独计数，不计入实测费用"
-        />
-        <StatCard
-          label="轻/重模型公开价格差距"
-          value={metrics.price_gap_label}
-          valueColor="var(--green)"
-          sub={`高频轻量任务占比约 ${metrics.light_task_share_pct}%`}
+          sub="模拟调用独立统计，不计入实测费用。"
         />
       </div>
 
-      <div className="mb-4 grid grid-cols-[minmax(0,1.65fr)_minmax(300px,1fr)] gap-4">
+      <p className="mb-5 text-[12px] text-[var(--muted)]">金额均为参考折算，本地推理不产生云端 Token 账单。</p>
+      <details className="rounded-xl border border-[var(--line)] bg-white p-4">
+        <summary className="cursor-pointer text-[13px] font-semibold text-[var(--navy-dark)]">查看历史调用明细与参考基线</summary>
+      <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.65fr)_minmax(300px,1fr)]">
         <div className="rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
           <h2 className="mb-3.5 text-[14.5px] font-bold text-[var(--navy-dark)]">
             科研常见场景模型分工与三口径明细
@@ -123,7 +122,7 @@ export function RouterMetricsPage() {
                   <th className="px-3 py-2.5">预估占比</th>
                   <th className="px-3 py-2.5">优先模型 / 备用</th>
                   <th className="px-3 py-2.5">实测调用 / 费用</th>
-                  <th className="px-3 py-2.5">公开价格比例</th>
+                  <th className="px-3 py-2.5">配置费率比例</th>
                 </tr>
               </thead>
               <tbody>
@@ -168,7 +167,7 @@ export function RouterMetricsPage() {
 
         <div className="rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
           <h2 className="mb-1 text-[14.5px] font-bold text-[var(--navy-dark)]">
-            实测 vs 理论估算对比
+            历史用量折算与参考基线
           </h2>
           <p className="mb-3 text-[11.5px] text-[var(--muted)]">
             注：Benchmark 实测对照报告见仓库 benchmark/ 目录，不与理论估算混算
@@ -192,6 +191,7 @@ export function RouterMetricsPage() {
           </div>
         </div>
       </div>
+      </details>
     </div>
   );
 }

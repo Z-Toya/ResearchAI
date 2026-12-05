@@ -80,6 +80,7 @@ export interface QaCitationsEvent {
 }
 
 export interface QaDoneEvent {
+  error_message?: string;
   status: QaDoneStatus;
   code?: number;
   session_id: string;

@@ -101,6 +101,7 @@ export function App() {
                 </Route>
 
                 <Route path="recommendations" element={<RecommendationsPage />} />
+                <Route path="favorites" element={<RecommendationsPage favoritesOnly />} />
               </Route>
 
               <Route path="/mentor/overview" element={<MentorOverviewPage />} />

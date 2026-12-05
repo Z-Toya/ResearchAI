@@ -43,13 +43,14 @@ type routerMetricsResponse struct {
 
 func (a *API) simulateRouter(c *gin.Context) {
 	var body struct {
-		Scenario  string `json:"scenario"`
-		Scene     string `json:"scene"`
-		DryRun    *bool  `json:"dry_run"`
-		Prompt    string `json:"prompt"`
-		ProjectID string `json:"project_id"`
+		Scenario  string            `json:"scenario"`
+		Scene     string            `json:"scene"`
+		DryRun    *bool             `json:"dry_run"`
+		Prompt    string            `json:"prompt"`
+		ProjectID string            `json:"project_id"`
+		Planning  *router.PlanInput `json:"planning"`
 	}
-	if c.ShouldBindJSON(&body) != nil {
+	if c.ShouldBindJSON(&body) != nil || len(body.Prompt) > 16000 {
 		bad(c)
 		return
 	}
@@ -62,6 +63,19 @@ func (a *API) simulateRouter(c *gin.Context) {
 
 	u := middleware.Identity(c)
 	engine := a.engine()
+	if body.Planning != nil {
+		if !dryRun {
+			bad(c)
+			return
+		}
+		plan, err := engine.PlanSimulation(scenario, body.Prompt, *body.Planning)
+		if err != nil {
+			bad(c)
+			return
+		}
+		response.OK(c, plan)
+		return
+	}
 	simResp, promptToRun := engine.BuildSimulation(scenario, body.Prompt, dryRun)
 
 	if dryRun {

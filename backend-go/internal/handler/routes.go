@@ -208,6 +208,11 @@ func (a *API) Routes() *gin.Engine {
 		"PUT /projects/:id/reports/:rid":                                a.updateReport,
 		"POST /projects/:id/reports/generate":                           a.generateReport,
 		"POST /projects/:id/reports/:rid/submit":                        a.submitReport,
+		"PATCH /projects/:id/qa/sessions/:sid":                          a.updateSession,
+		"DELETE /projects/:id/qa/sessions/:sid":                         a.deleteSession,
+		"GET /projects/:id/favorites":                                   a.favorites,
+		"POST /projects/:id/recommendations/:rid/favorite":              a.favoriteRecommendation,
+		"DELETE /projects/:id/favorites/:fid":                           a.removeFavorite,
 	}
 	for _, route := range contracts.Routes() {
 		f := methods[route.Method+" "+strings.TrimPrefix(route.Path, "/api/v1")]

@@ -1,4 +1,9 @@
 [
+  {"method":"PATCH","path":"/api/v1/projects/:id/qa/sessions/:sid","access":"student"},
+  {"method":"DELETE","path":"/api/v1/projects/:id/qa/sessions/:sid","access":"student"},
+  {"method":"GET","path":"/api/v1/projects/:id/favorites","access":"student"},
+  {"method":"POST","path":"/api/v1/projects/:id/recommendations/:rid/favorite","access":"student"},
+  {"method":"DELETE","path":"/api/v1/projects/:id/favorites/:fid","access":"student"},
   {
     "method": "POST",
     "path": "/api/v1/auth/login",

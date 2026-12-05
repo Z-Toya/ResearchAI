@@ -12,6 +12,7 @@ export function simulateRouter(payload: RouterSimulateRequest): Promise<RouterSi
       scenario: payload.scenario,
       dry_run: payload.dry_run,
       prompt: payload.prompt,
+      planning: payload.planning,
     },
   });
 }

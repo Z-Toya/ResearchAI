@@ -118,7 +118,7 @@ export function AnswerBubble({
           {isInterrupted && (
             <StatusTag tone="red">
               <AlertCircle className="h-3 w-3" />
-              回答中断
+              {status === 'cancelled' ? '已停止' : '回答中断'}
             </StatusTag>
           )}
           {is_mock && <StatusTag tone="neutral">模拟</StatusTag>}
@@ -160,7 +160,7 @@ export function AnswerBubble({
 
       {isInterrupted && (
         <div className="mt-2.5 flex items-center justify-between rounded-[7px] border border-[#f1c8c6] bg-[var(--crimson-soft)] px-3 py-2 text-[12px] text-[var(--crimson)]">
-          <span>{error_message || '本轮回答中途断开，已保留部分生成内容。'}</span>
+          <span>{error_message || (status === 'cancelled' ? '已停止本次生成，已保留生成内容。' : '本轮回答中途断开，已保留部分生成内容。')}</span>
           {onRegenerate && (
             <button
               type="button"

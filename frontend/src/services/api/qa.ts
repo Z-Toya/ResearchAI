@@ -9,10 +9,18 @@ import type {
   QaSession,
 } from '@/types/domain';
 
-export function listQaSessions(projectId: string): Promise<QaSession[]> {
-  return apiFetch<QaSession[]>(`/api/v1/projects/${projectId}/qa/sessions`, {
+export function listQaSessions(projectId: string, archived = false): Promise<QaSession[]> {
+  return apiFetch<QaSession[]>(`/api/v1/projects/${projectId}/qa/sessions?archived=${archived}`, {
     projectId,
   });
+}
+
+export function archiveQaSession(projectId: string, sessionId: string, archived: boolean) {
+  return apiFetch(`/api/v1/projects/${projectId}/qa/sessions/${sessionId}`, { method: 'PATCH', projectId, body: { archived } });
+}
+
+export function deleteQaSession(projectId: string, sessionId: string) {
+  return apiFetch(`/api/v1/projects/${projectId}/qa/sessions/${sessionId}`, { method: 'DELETE', projectId });
 }
 
 export function listQaMessages(projectId: string, sessionId: string): Promise<QaMessage[]> {
