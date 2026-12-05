@@ -40,6 +40,11 @@
     "access": "student"
   },
   {
+    "method": "DELETE",
+    "path": "/api/v1/projects/:id",
+    "access": "student"
+  },
+  {
     "method": "GET",
     "path": "/api/v1/projects/:id/overview",
     "access": "student"
