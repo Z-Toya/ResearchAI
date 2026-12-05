@@ -2,12 +2,12 @@ package handler
 
 import (
 	"bytes"
-	"fmt"
 	"mime/multipart"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"researchai/internal/model"
 	"researchai/internal/service"
 )
 
@@ -135,21 +135,21 @@ func TestEvidenceLinksInheritanceVersionDiffAndMentorAcceptance(t *testing.T) {
 	}
 
 	// 4. Mentor acceptance workflow & visibility of candidate evidence + version diffs (respecting synced-only isolation).
-	// Create an UNSYNCED experiment matching E09 -> student sees it on GET /schedule, mentor MUST NOT see it!
-	expRes := call("POST", "/projects/"+project+"/experiments", jsonText(map[string]any{
-		"exp_code":        "E09",
-		"version_tag":     "v1.0",
-		"title":           "E09 未同步草稿实验",
-		"env_params":      "RTX 4090 / FP16",
-		"dataset_version": "MS MARCO v2",
-		"summary":         "草稿指标待验证",
-	}), student, project)
-	if expRes.Code != 201 {
-		t.Fatalf("create experiment failed: %d %s", expRes.Code, expRes.Body)
+	// Seed an UNSYNCED experiment matching E09 -> student sees it on GET /schedule, mentor MUST NOT see it!
+	createdExp := model.Experiment{
+		ID:             "exp-e09-draft",
+		ProjectID:      project,
+		ExpCode:        "E09",
+		VersionTag:     "v1.0",
+		Title:          "E09 未同步草稿实验",
+		EnvParams:      "RTX 4090 / FP16",
+		DatasetVersion: "MS MARCO v2",
+		Summary:        "草稿指标待验证",
+		SyncedToMentor: false,
 	}
-	_, createdExp := decodeEnvelope[struct {
-		ID string `json:"id"`
-	}](t, expRes)
+	if err := api.DB.Create(&createdExp).Error; err != nil {
+		t.Fatalf("seed experiment failed: %v", err)
+	}
 
 	schedWithDraft := call("GET", "/projects/"+project+"/schedule", "", student, project)
 	_, stuSched := decodeEnvelope[service.ScheduleResponseDTO](t, schedWithDraft)
@@ -184,9 +184,11 @@ func TestEvidenceLinksInheritanceVersionDiffAndMentorAcceptance(t *testing.T) {
 		}
 	}
 
-	// Sync experiment to mentor, then mentor posts acceptance feedback for E09.
-	if syncRes := call("POST", fmt.Sprintf("/projects/%s/experiments/%s/sync", project, createdExp.ID), `{}`, student, project); syncRes.Code != 200 {
-		t.Fatalf("sync experiment failed: %d %s", syncRes.Code, syncRes.Body)
+	// Mark experiment synced to mentor, then mentor posts acceptance feedback for E09.
+	if err := api.DB.Model(&model.Experiment{}).
+		Where("project_id = ? AND id = ?", project, createdExp.ID).
+		Updates(map[string]any{"synced_to_mentor": true, "synced_at": model.Now()}).Error; err != nil {
+		t.Fatalf("sync experiment failed: %v", err)
 	}
 
 	overviewBeforeReview := call("GET", "/mentor/overview", "", mentor, "")

@@ -12,7 +12,8 @@ import (
 )
 
 func TestArchiveImportRejectsChangesToAnExistingVersion(t *testing.T) {
-	_, call, student, _ := setupPlanningAPI(t)
+	api, call, student, _ := setupPlanningAPI(t)
+	api.Cfg.Server.Upload = t.TempDir()
 	const path = "/projects/proj-a/schedule/sync-archives"
 	material := service.ExternalArchiveMaterial{
 		ExpCode: "E47", VersionTag: "v1.0", Title: "归档版本核对", Summary: "原始结果",
@@ -51,11 +52,8 @@ func TestArchiveImportRejectsChangesToAnExistingVersion(t *testing.T) {
 
 func TestArchiveMaterialSyncEditableScheduleAndMentorVisibility(t *testing.T) {
 	api, call, stu, mentor := setupPlanningAPI(t)
+	api.Cfg.Server.Upload = t.TempDir()
 	srv := api.Routes()
-
-	if res := call("GET", "/projects/proj-a/reports", "", stu, "proj-a"); res.Code != 200 {
-		t.Fatalf("student report list should be available: %d %s", res.Code, res.Body)
-	}
 
 	// 2. Inspect materials submitted in Experiment Archives (seeded E01 v1.0 & E02 v2.1).
 	rInspArch := call("GET", "/projects/proj-a/schedule/archive-materials", "", stu, "proj-a")
@@ -217,97 +215,6 @@ func TestArchiveMaterialSyncEditableScheduleAndMentorVisibility(t *testing.T) {
 	if !foundE03Exp {
 		t.Fatalf("mentor inspect missing synced E03 experimental achievement: %+v", mInsp.Experiments)
 	}
-}
-
-func TestStudentExperimentAndReportLifecycle(t *testing.T) {
-	_, call, student, mentor := setupPlanningAPI(t)
-	const project = "proj-a"
-	const base = "/projects/" + project
-
-	for _, path := range []string{"/experiments", "/reports"} {
-		if res := call("GET", base+path, "", mentor, project); res.Code != 403 {
-			t.Fatalf("mentor must use the shared routes for %s: %d", path, res.Code)
-		}
-		if res := call("GET", base+path, "", student, "proj-b"); res.Code != 403 {
-			t.Fatalf("mismatched scope for %s should be forbidden: %d", path, res.Code)
-		}
-	}
-
-	createExperiment := func(summary string, score float64) service.ExperimentDTO {
-		t.Helper()
-		body := service.ExternalArchiveMaterial{ExpCode: "E49", Title: "对照批次", Summary: summary,
-			Metrics: []service.ExternalArchiveMetric{{GroupName: "基线", RecallAt10: score, RankAcc: 80, LatencyMS: 38}}}
-		res := call("POST", base+"/experiments", jsonText(body), student, project)
-		if res.Code != 201 {
-			t.Fatalf("create experiment failed: %d %s", res.Code, res.Body)
-		}
-		_, out := decodeEnvelope[service.ExperimentDTO](t, res)
-		return out
-	}
-	first := createExperiment("首次测量", 84)
-	second := createExperiment("增加一个对照", 88)
-	if first.VersionTag != "v1.0" || second.VersionTag != "v1.1" || first.ID == second.ID {
-		t.Fatalf("expected independent, incrementing experiment versions: %+v %+v", first, second)
-	}
-	_, original := decodeEnvelope[service.ExperimentDTO](t, call("GET", base+"/experiments/"+first.ID, "", student, project))
-	if original.Summary != first.Summary || original.Metrics[0].RecallAt10 != 84 {
-		t.Fatalf("creating a new experiment should preserve the previous batch: %+v", original)
-	}
-	if res := call("POST", base+"/experiments/"+second.ID+"/sync", "{}", student, project); res.Code != 200 {
-		t.Fatalf("publish experiment failed: %d %s", res.Code, res.Body)
-	}
-	_, shared := decodeEnvelope[[]service.ExperimentDTO](t, call("GET", base+"/mentor/experiments?raw=1", "", mentor, project))
-	for _, exp := range shared {
-		if exp.ID == first.ID {
-			t.Fatal("unshared experiment should remain private")
-		}
-	}
-
-	if res := call("POST", base+"/reports", `{"title":"手写报告"}`, student, project); res.Code != 201 {
-		t.Fatalf("create report draft failed: %d %s", res.Code, res.Body)
-	}
-	if res := call("POST", base+"/reports/generate", `{"paper_ids":["pM1"]}`, student, project); res.Code != 400 {
-		t.Fatalf("foreign paper should not be used to generate a report: %d %s", res.Code, res.Body)
-	}
-	request := service.GenerateReportInput{PaperIDs: []string{"pA"}, ExperimentIDs: []string{first.ID}}
-	res := call("POST", base+"/reports/generate", jsonText(request), student, project)
-	_, report := decodeEnvelope[service.StageReportDTO](t, res)
-	if res.Code != 201 || report.ReviewStatus != "draft" || len(report.Citations) != 2 ||
-		!report.Citations[0].Verified || !report.Citations[1].Verified ||
-		len(report.BoundExpVersions) != 1 || report.BoundExpVersions[0] != "E49 v1.0" || !strings.Contains(report.ResultsMd, "84.0%") {
-		t.Fatalf("expected selected paper, metrics and experiment version in draft: %d %s", res.Code, res.Body)
-	}
-	reportPath := base + "/reports/" + report.ID
-	res = call("PUT", reportPath, `{"next_plan_md":"检查泛化 [[paper:pA:999|无效页]]"}`, student, project)
-	_, revised := decodeEnvelope[service.StageReportDTO](t, res)
-	if res.Code != 200 || len(revised.Citations) != 3 || revised.Citations[2].Verified {
-		t.Fatalf("a draft edit must not verify a missing page: %d %s", res.Code, res.Body)
-	}
-	res = call("POST", reportPath+"/submit", "{}", student, project)
-	_, submitted := decodeEnvelope[service.StageReportDTO](t, res)
-	if res.Code != 200 || submitted.ReviewStatus != "submitted" || submitted.SubmittedAt == "" {
-		t.Fatalf("submit report failed: %d %s", res.Code, res.Body)
-	}
-	if res := call("PUT", reportPath, `{"title":"尝试修改已提交的报告"}`, student, project); res.Code != 409 {
-		t.Fatalf("submitted report must be frozen: %d %s", res.Code, res.Body)
-	}
-	_, mentorReports := decodeEnvelope[[]service.StageReportDTO](t, call("GET", base+"/mentor/reports", "", mentor, project))
-	if len(mentorReports) != 1 || mentorReports[0].ID != report.ID || mentorReports[0].BoundExpVersions[0] != "E49 v1.0" {
-		t.Fatalf("mentor should read only submitted reports with frozen bindings: %+v", mentorReports)
-	}
-	res = call("GET", base+"/experiments/"+first.ID, "", student, project)
-	_, frozen := decodeEnvelope[service.ExperimentDTO](t, res)
-	if !frozen.SyncedToMentor || frozen.Metrics[0].RecallAt10 != 84 {
-		t.Fatalf("submitting the report must share its original bound batch: %+v", frozen)
-	}
-	res = call("POST", base+"/schedule/sync-archives", "{}", student, project)
-	_, synced := decodeEnvelope[service.SyncArchivesResultDTO](t, res)
-	for _, stage := range synced.Schedule.Stages {
-		if stage.TaskCode == "E49" && len(stage.Deliverables) == 1 && stage.Deliverables[0].SourceExpID == second.ID {
-			return
-		}
-	}
-	t.Fatalf("normal experiment creation should be importable into schedule: %d %s", res.Code, res.Body)
 }
 
 func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {

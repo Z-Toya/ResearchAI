@@ -934,3 +934,15 @@ func (s *ScheduleManager) SyncArchiveMaterials(ctx context.Context, projectID st
 		ArchiveStatus:  archiveSummary,
 	}, nil
 }
+
+func uniqueReportIDs(ids []string) map[string]bool {
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set
+}
+
+func reportExperimentLabel(code, version string) string {
+	return code + " " + version
+}
