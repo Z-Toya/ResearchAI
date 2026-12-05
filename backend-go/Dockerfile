@@ -11,6 +11,7 @@ FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /out/ /app/
 COPY backend-go/config.yaml /app/config.yaml
+COPY contracts/fixtures/recommendations /contracts/fixtures/recommendations
 WORKDIR /app
 USER 1000:1000
 ENTRYPOINT ["/app/server"]

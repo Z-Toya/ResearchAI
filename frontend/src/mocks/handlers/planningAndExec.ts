@@ -2320,4 +2320,14 @@ export const planningAndExecHandlers = [
 
     return ok(rec);
   }),
+
+  http.delete('/api/v1/projects/:id/recommendations/:rid', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const project = resolved.project;
+    const idx = project.recommendations.findIndex((r) => r.id === params.rid);
+    if (idx === -1) return fail(404, API_ERROR_CODES.NOT_FOUND, '推荐条目不存在');
+    project.recommendations.splice(idx, 1);
+    return ok({ id: params.rid as string, deleted: true });
+  }),
 ];

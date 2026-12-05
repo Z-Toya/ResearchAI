@@ -2,8 +2,6 @@ package handler
 
 import (
 	"context"
-	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,38 +15,75 @@ import (
 	"researchai/internal/service"
 	"strings"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type API struct {
-	DB        *gorm.DB
-	Cfg       config.Config
-	RAG       *ragclient.Client
-	Retrieval service.RetrievalService
-	Model     service.ModelRouter
-	Cache     *router.ChapterCache
-	Planning  *service.PlanningManager
-	Schedule  *service.ScheduleManager
-	Mentor    *service.MentorManager
-	PaperSvc  *service.PaperManager
+	DB            *gorm.DB
+	Cfg           config.Config
+	RAG           *ragclient.Client
+	Retrieval     service.RetrievalService
+	Model         service.ModelRouter
+	Cache         *router.ChapterCache
+	Planning      *service.PlanningManager
+	Schedule      *service.ScheduleManager
+	Mentor        *service.MentorManager
+	PaperSvc      *service.PaperManager
+	Evidence      service.EvidenceService
+	EvidenceForTx func(tx *gorm.DB) service.EvidenceService
+	RecFixtureDir string
+	RecOnline     service.AcademicFetcher
+	RecAdoptGate  *service.AdoptGate
+	Papers        service.PaperPlaceholderCreator
 }
 
 func New(db *gorm.DB, c config.Config) *API {
 	client := ragclient.New(c.RAG.URL, c.RAG.Token, c.RAG.Timeout)
 	modelCh := router.Channel{Config: c, HTTP: http.DefaultClient}
 	sched := service.NewScheduleManagerWithUpload(db, c.Server.Upload)
-	return &API{
-		DB:        db,
-		Cfg:       c,
-		RAG:       client,
-		Retrieval: client,
-		Model:     modelCh,
-		Cache:     router.NewChapterCache(256),
-		Planning:  service.NewPlanningManager(db, c, modelCh),
-		Schedule:  sched,
-		Mentor:    service.NewMentorManager(db, sched),
-		PaperSvc:  service.NewPaperManager(db, c.Server.Upload, client),
+	api := &API{
+		DB:           db,
+		Cfg:          c,
+		RAG:          client,
+		Retrieval:    client,
+		Model:        modelCh,
+		Cache:        router.NewChapterCache(256),
+		Planning:     service.NewPlanningManager(db, c, modelCh),
+		Schedule:     sched,
+		Mentor:       service.NewMentorManager(db, sched),
+		PaperSvc:     service.NewPaperManager(db, c.Server.Upload, client),
+		Evidence:     service.DefaultEvidenceService{DB: db},
+		RecAdoptGate: service.NewAdoptGate(),
 	}
+	if onlineCfg := service.OnlineAcademicConfigFromEnv(); onlineCfg.Enabled() {
+		if c.Router.Mode == "live" {
+			onlineCfg.QueryTranslator = api.translateAcademicQuery
+		}
+		api.RecOnline = service.NewOnlineAcademicFetcher(onlineCfg)
+	}
+	return api
 }
+
+func (a *API) engine() *router.Engine {
+	return router.NewEngine(a.Cfg, a.Model, a.Cache)
+}
+
+func (a *API) evidenceService() service.EvidenceService {
+	if a.Evidence != nil {
+		return a.Evidence
+	}
+	return service.DefaultEvidenceService{DB: a.DB}
+}
+
+func (a *API) evidenceServiceForTx(tx *gorm.DB) service.EvidenceService {
+	if a.EvidenceForTx != nil {
+		return a.EvidenceForTx(tx)
+	}
+	return service.DefaultEvidenceService{DB: tx}
+}
+
 func (a *API) Routes() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
@@ -129,7 +164,7 @@ func (a *API) Routes() *gin.Engine {
 		"GET /projects/:id/qa/sessions":                                 a.sessions,
 		"GET /projects/:id/qa/sessions/:sid/messages":                   a.messages,
 		"POST /projects/:id/qa/messages/:mid/convert":                   a.convertQaMessage,
-		"GET /projects/:id/recommendations":                             a.listRecommendations,
+		"GET /projects/:id/recommendations":                             a.recommendations,
 		"POST /projects/:id/recommendations/:rid/adopt":                 a.adoptRecommendation,
 		"GET /projects/:id/papers":                                      a.papers,
 		"POST /projects/:id/papers":                                     a.uploadPaper,
@@ -143,6 +178,9 @@ func (a *API) Routes() *gin.Engine {
 		"GET /projects/:id/notes":                                       a.listNotes,
 		"GET /projects/:id/notes/:nid":                                  a.getNote,
 		"PUT /projects/:id/notes/:nid":                                  a.updateNote,
+		"DELETE /projects/:id/recommendations/:rid":                     a.deleteRecommendation,
+		"POST /router/simulate":                                         a.simulateRouter,
+		"GET /router/metrics":                                           a.routerMetrics,
 	}
 	for _, route := range contracts.Routes() {
 		f := methods[route.Method+" "+strings.TrimPrefix(route.Path, "/api/v1")]

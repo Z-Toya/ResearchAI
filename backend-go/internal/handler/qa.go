@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"researchai/internal/model"
 	"researchai/internal/pkg/response"
 	"researchai/internal/router"
@@ -15,6 +12,10 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func jsonText(v any) string { raw, _ := json.Marshal(v); return string(raw) }
@@ -28,19 +29,36 @@ type message struct {
 }
 
 func (m message) done() gin.H {
-	return gin.H{"status": m.Status, "session_id": m.SessionID, "message_id": m.ID, "model_tier": m.ModelTier, "latency_ms": m.LatencyMs, "tokens_in": m.TokensIn, "tokens_out": m.TokensOut, "cost_cny": m.CostCny, "cost_complete": m.CostComplete, "is_mock": m.IsMock}
+	return gin.H{
+		"status":        m.Status,
+		"session_id":    m.SessionID,
+		"message_id":    m.ID,
+		"model_tier":    m.ModelTier,
+		"latency_ms":    m.LatencyMs,
+		"tokens_in":     m.TokensIn,
+		"tokens_out":    m.TokensOut,
+		"cost_cny":      m.CostCny,
+		"cost_complete": m.CostComplete,
+		"is_mock":       m.IsMock,
+	}
 }
-func (m message) view() gin.H {
+
+func (m message) view(cites []router.Citation) gin.H {
 	v := m.done()
 	v["id"] = m.ID
 	v["role"] = m.Role
 	v["client_request_id"] = m.ClientRequestID
 	v["content"] = m.Content
-	v["citations"] = json.RawMessage(m.CitationsJSON)
+	if cites != nil {
+		v["citations"] = cites
+	} else {
+		v["citations"] = json.RawMessage(m.CitationsJSON)
+	}
 	v["trace"] = json.RawMessage(m.TraceJSON)
 	v["created_at"] = m.StartedAt
 	return v
 }
+
 func (a *API) sessions(c *gin.Context) {
 	v, e := rows(a.DB.Table("qa_sessions").Where("project_id=?", c.Param("id")).Order("updated_at DESC"))
 	if e != nil {
@@ -49,6 +67,7 @@ func (a *API) sessions(c *gin.Context) {
 	}
 	response.OK(c, v)
 }
+
 func (a *API) messages(c *gin.Context) {
 	pid, sid := c.Param("id"), c.Param("sid")
 	var n int64
@@ -65,11 +84,41 @@ func (a *API) messages(c *gin.Context) {
 		dbError(c)
 		return
 	}
-	v := []gin.H{}
+	removedPapers, e := a.removedPaperSet(pid)
+	if e != nil {
+		dbError(c)
+		return
+	}
+	v := make([]gin.H, 0, len(ms))
 	for _, m := range ms {
-		v = append(v, m.view())
+		var cites []router.Citation
+		if err := json.Unmarshal([]byte(m.CitationsJSON), &cites); err == nil {
+			for i := range cites {
+				if cites[i].Kind == "paper" && removedPapers[cites[i].TargetID] {
+					cites[i].SourceRemoved = true
+					cites[i].Verified = false
+				}
+			}
+			v = append(v, m.view(cites))
+		} else {
+			v = append(v, m.view(nil))
+		}
 	}
 	response.OK(c, v)
+}
+
+func (a *API) removedPaperSet(pid string) (map[string]bool, error) {
+	var ids []string
+	if err := a.DB.Table("papers").
+		Where("project_id=? AND parse_status IN ('deleting','deleted')", pid).
+		Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set, nil
 }
 
 var conflict = errors.New("request conflict")
@@ -117,8 +166,23 @@ func (a *API) reserve(pid string, b question, digest, tier string) (m message, r
 				content, status = b.Query, "completed"
 			}
 			id := model.ID()
-			row := map[string]any{"id": id, "project_id": pid, "session_id": sid, "client_request_id": b.RequestID, "input_hash": digest, "started_at": now, "role": role, "status": status, "content": content, "model_tier": tier, "is_mock": a.Cfg.Router.Mode == "mock"}
-			r := tx.Table("qa_messages").Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "project_id"}, {Name: "client_request_id"}, {Name: "role"}}, DoNothing: true}).Create(row)
+			row := map[string]any{
+				"id":                id,
+				"project_id":        pid,
+				"session_id":        sid,
+				"client_request_id": b.RequestID,
+				"input_hash":        digest,
+				"started_at":        now,
+				"role":              role,
+				"status":            status,
+				"content":           content,
+				"model_tier":        tier,
+				"is_mock":           a.Cfg.Router.Mode == "mock",
+			}
+			r := tx.Table("qa_messages").Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "project_id"}, {Name: "client_request_id"}, {Name: "role"}},
+				DoNothing: true,
+			}).Create(row)
 			if r.Error != nil {
 				return r.Error
 			}
@@ -133,6 +197,7 @@ func (a *API) reserve(pid string, b question, digest, tier string) (m message, r
 	}
 	return
 }
+
 func frame(c *gin.Context, event string, data any) error {
 	b, e := json.Marshal(data)
 	if e != nil {
@@ -143,6 +208,7 @@ func frame(c *gin.Context, event string, data any) error {
 	}
 	return e
 }
+
 func (a *API) qa(c *gin.Context) {
 	var b question
 	if c.ShouldBindJSON(&b) != nil || strings.TrimSpace(b.Query) == "" || len(b.Query) > 16000 || b.RequestID == "" || len(b.RequestID) > 128 {
@@ -159,18 +225,27 @@ func (a *API) qa(c *gin.Context) {
 		response.Fail(c, 403, 40301, "勾选资料不属于此课题")
 		return
 	}
+
+	classifyStart := time.Now()
+	cls := router.ClassifyDetailed(b.Query)
 	tier := b.Tier
-	if tier == "" {
-		tier = router.Classify(b.Query)
+	classifyDetail := cls.FormatReason()
+	if tier != "" {
+		classifyDetail = fmt.Sprintf("手动指定通道：%s", tier)
+	} else {
+		tier = cls.Tier
 	}
 	if _, ok := a.Cfg.Router.Tiers[tier]; !ok {
 		bad(c)
 		return
 	}
+	classifyMS := time.Since(classifyStart).Milliseconds()
+
 	sort.Strings(b.Scope.PaperIDs)
 	sort.Strings(b.Scope.NoteIDs)
 	sort.Strings(b.Scope.ExperimentIDs)
 	digest := hash(jsonText([]any{b.Query, b.Scope, b.Tier}))
+
 	m, replay, e := a.reserve(pid, b, digest, tier)
 	if errors.Is(e, gorm.ErrRecordNotFound) {
 		missing(c)
@@ -184,9 +259,11 @@ func (a *API) qa(c *gin.Context) {
 		dbError(c)
 		return
 	}
+
 	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("X-Accel-Buffering", "no")
+
 	if replay {
 		var tr []gin.H
 		_ = json.Unmarshal([]byte(m.TraceJSON), &tr)
@@ -198,32 +275,61 @@ func (a *API) qa(c *gin.Context) {
 		_ = frame(c, "done", m.done())
 		return
 	}
+
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Duration(a.Cfg.Router.Budget)*time.Second)
 	defer cancel()
 	c.Request = c.Request.WithContext(ctx)
-	var content strings.Builder
-	traces := []gin.H{}
-	logs := []map[string]any{}
-	cites := []citation{}
-	trace := func(step int, name, status, detail string, hit bool) {
-		v := gin.H{"step": step, "name": name, "status": status, "detail": detail, "cache_hit": hit, "model_tier": tier}
-		traces = append(traces, v)
+
+	// Maintain deduplicated per-step trace snapshots for clean persistence (steps 1..4).
+	persistedTraces := make(map[int]gin.H, 4)
+	traceOrder := []int{}
+	emitTrace := func(step int, name, status, detail string, hit bool, latencyMS int64) {
+		v := gin.H{
+			"step":       step,
+			"name":       name,
+			"status":     status,
+			"detail":     detail,
+			"cache_hit":  hit,
+			"model_tier": tier,
+			"latency_ms": latencyMS,
+		}
+		if _, exists := persistedTraces[step]; !exists {
+			traceOrder = append(traceOrder, step)
+		}
+		// Keep fallback badge visible in persisted history when step 3 transitioned through fallback.
+		if prev, exists := persistedTraces[step]; exists && step == 3 && prev["status"] == "fallback" && status == "done" {
+			v["status"] = "fallback"
+		}
+		persistedTraces[step] = v
 		_ = frame(c, "trace", v)
 	}
-	trace(1, "任务识别", "done", tier, false)
+
+	emitTrace(1, "任务识别", "done", classifyDetail, false, classifyMS)
+
+	retrieveStart := time.Now()
 	evidence, cached, e := a.collect(c, pid, b)
+	retrieveMS := time.Since(retrieveStart).Milliseconds()
 	code := 0
-	trace(2, "课题检索", "done", fmt.Sprintf("可引用依据 %d 条", len(evidence)), cached)
+	var attempts []router.AttemptLog
+	var cites []router.Citation
+	answerText := ""
+
+	retrieveDetail := fmt.Sprintf("可引用依据 %d 条", len(evidence))
+	if len(evidence) == 0 && e == nil {
+		retrieveDetail = "本轮缺少可核验依据"
+	}
+	emitTrace(2, "课题检索", "done", retrieveDetail, cached, retrieveMS)
+
 	if e != nil {
 		code = 50201
 	} else {
-		keys := []string{}
+		keys := make([]string, 0, len(evidence))
 		for k := range evidence {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		lines := []string{}
+		lines := make([]string, 0, len(keys)+2)
 		for _, k := range keys {
 			x := evidence[k]
 			lines = append(lines, "[["+k+"|"+x.Label+"]] "+x.Excerpt)
@@ -307,72 +413,71 @@ func (a *API) qa(c *gin.Context) {
 				}
 			}
 		}
-		prompt := strings.Join(lines, "\n") + "\n问题：" + b.Query
-		trace(3, "模型分析", "running", tier, false)
-		complete := true
-		sumCost := 0.0
-		totalIn, totalOut := 0, 0
-		for i, side := range []string{"primary", "backup"} {
-			if code != 0 {
-				break
-			}
-			if i == 1 {
-				trace(3, "模型分析", "fallback", "切换同级备用通道", false)
-			}
-			at := time.Now()
-			usage, err := a.Model.Stream(ctx, tier, side, prompt, func(s string) error {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				content.WriteString(s)
-				return frame(c, "delta", gin.H{"text": s})
-			})
-			ep := a.Cfg.Router.Tiers[tier].Primary
-			if i == 1 {
-				ep = a.Cfg.Router.Tiers[tier].Backup
-			}
-			status := "ok"
-			if err != nil {
-				status = "failed"
-			}
-			log := map[string]any{"id": model.ID(), "project_id": pid, "message_id": m.ID, "call_id": m.ID, "attempt_no": i + 1, "trace_id": c.GetString("trace_id"), "scene": "qa", "model_tier": tier, "provider_used": ep.Provider, "model_name": ep.Model, "is_fallback": i == 1, "is_mock": m.IsMock, "status": status, "usage_source": "unknown", "price_version": a.Cfg.Router.Prices, "latency_ms": time.Since(at).Milliseconds()}
-			if m.IsMock {
-				log["usage_source"] = "mock"
-				complete = false
-			} else if usage != nil {
-				cost := (float64(usage.In)*ep.InputPrice + float64(usage.Out)*ep.OutputPrice) / 1e6
-				log["usage_source"] = "provider"
-				log["tokens_in"] = usage.In
-				log["tokens_out"] = usage.Out
-				log["cost_cny"] = cost
-				sumCost += cost
-				totalIn += usage.In
-				totalOut += usage.Out
-			} else {
-				complete = false
-			}
-			logs = append(logs, log)
-			if err == nil {
-				break
-			}
-			if i == 0 && content.Len() == 0 && errors.Is(err, router.ErrTemporary) && ctx.Err() == nil {
-				continue
-			}
-			code = 50301
-			break
-		}
-		if complete && len(logs) > 0 {
-			m.CostComplete = true
-			m.CostCny = &sumCost
-			m.TokensIn = &totalIn
-			m.TokensOut = &totalOut
-		}
+
 		if code == 0 {
-			trace(3, "模型分析", "done", "模型输出结束", false)
-			cites = citationsFor(content.String(), evidence)
-			trace(4, "来源核对", "done", fmt.Sprintf("核对 %d 条引用", len(cites)), false)
+			prompt := strings.Join(lines, "\n") + "\n问题：" + b.Query
+			emitTrace(3, "模型分析", "running", fmt.Sprintf("调用 %s 主通道", tier), false, 0)
+
+			engine := a.engine()
+			msgID := m.ID
+			dispatchRes := engine.DispatchStream(
+				ctx,
+				router.DispatchRequest{
+					ProjectID:  pid,
+					CallID:     m.ID,
+					MessageID:  &msgID,
+					TraceID:    c.GetString("trace_id"),
+					Scene:      "qa",
+					Tier:       tier,
+					UserPrompt: prompt,
+				},
+				func() {
+					emitTrace(3, "模型分析", "fallback", "主通道异常，已切换同级备用通道", false, 0)
+				},
+				func(s string) error {
+					return frame(c, "delta", gin.H{"text": s})
+				},
+			)
+			answerText = dispatchRes.Text
+			attempts = dispatchRes.Attempts
+			m.CostComplete = dispatchRes.CostComplete
+			m.CostCny = dispatchRes.CostCNY
+			m.TokensIn = dispatchRes.TokensIn
+			m.TokensOut = dispatchRes.TokensOut
+
+			if dispatchRes.Err != nil {
+				code = 50301
+			} else {
+				step3Detail := "模型输出结束"
+				if dispatchRes.UsedFallback {
+					step3Detail = "备用通道生成完成"
+				}
+				emitTrace(3, "模型分析", "done", step3Detail, false, dispatchRes.LatencyMS)
+
+				verifyStart := time.Now()
+				parsed := router.ParseCitations(answerText, evidence)
+				verified, verErr := router.VerifyCitations(ctx, a.DB, a.evidenceService(), pid, parsed)
+				verifyMS := time.Since(verifyStart).Milliseconds()
+				if verErr != nil {
+					code = 50001
+				} else {
+					cites = verified
+					unverifiedCount := 0
+					for _, ref := range cites {
+						if !ref.Verified {
+							unverifiedCount++
+						}
+					}
+					verifyDetail := fmt.Sprintf("核对 %d 条引用", len(cites))
+					if unverifiedCount > 0 {
+						verifyDetail = fmt.Sprintf("核对 %d 条引用（含 %d 条待核实）", len(cites), unverifiedCount)
+					}
+					emitTrace(4, "来源核对", "done", verifyDetail, false, verifyMS)
+				}
+			}
 		}
 	}
+
 	m.Status = "completed"
 	if code != 0 {
 		m.Status = "failed"
@@ -385,23 +490,39 @@ func (a *API) qa(c *gin.Context) {
 		code = 50301
 	}
 	m.LatencyMs = time.Since(start).Milliseconds()
+
+	finalTraces := make([]gin.H, 0, len(traceOrder))
+	for _, step := range traceOrder {
+		finalTraces = append(finalTraces, persistedTraces[step])
+	}
+	if cites == nil {
+		cites = []router.Citation{}
+	}
+
 	e = a.DB.Transaction(func(tx *gorm.DB) error {
-		for _, row := range logs {
-			if err := tx.Table("model_call_logs").Create(row).Error; err != nil {
+		if err := router.PersistAttemptLogs(tx, attempts); err != nil {
+			return err
+		}
+		// Final transactional re-verification to guard against concurrent deletion during generation.
+		// Always bind the evidence service to tx rather than outer a.DB to avoid SQLite MaxOpenConns(1) deadlocks.
+		if m.Status == "completed" && len(cites) > 0 {
+			rechecked, err := router.VerifyCitations(context.Background(), tx, a.evidenceServiceForTx(tx), pid, cites)
+			if err != nil {
 				return err
 			}
+			cites = rechecked
 		}
-		for i, ref := range cites {
-			if ref.Kind == "paper" && ref.Verified {
-				var pg struct{ Content string }
-				result := tx.Table("paper_pages pg").Joins("JOIN papers p ON p.id=pg.paper_id AND p.project_id=pg.project_id").Select("pg.content").Where("p.project_id=? AND p.id=? AND pg.page_no=? AND p.index_version=? AND p.parse_status='ready' AND p.is_sample=FALSE", pid, ref.Target, ref.Page, ref.indexVersion).Limit(1).Scan(&pg)
-				if result.Error != nil {
-					return result.Error
-				}
-				cites[i].Verified = result.RowsAffected == 1 && strings.Contains(pg.Content, ref.Excerpt)
-			}
+		values := map[string]any{
+			"status":         m.Status,
+			"content":        answerText,
+			"trace_json":     jsonText(finalTraces),
+			"citations_json": jsonText(cites),
+			"latency_ms":     m.LatencyMs,
+			"cost_complete":  m.CostComplete,
+			"cost_cny":       m.CostCny,
+			"tokens_in":      m.TokensIn,
+			"tokens_out":     m.TokensOut,
 		}
-		values := map[string]any{"status": m.Status, "content": content.String(), "trace_json": jsonText(traces), "citations_json": jsonText(cites), "latency_ms": m.LatencyMs, "cost_complete": m.CostComplete, "cost_cny": m.CostCny, "tokens_in": m.TokensIn, "tokens_out": m.TokensOut}
 		r := tx.Table("qa_messages").Where("project_id=? AND id=? AND status='running'", pid, m.ID).Updates(values)
 		if r.Error != nil {
 			return r.Error

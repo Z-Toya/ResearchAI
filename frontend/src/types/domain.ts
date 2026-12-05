@@ -749,6 +749,8 @@ export interface StageReport {
   citations: CitationRef[];
 }
 
+export type RecommendationContentKind = 'paper' | 'cross_domain_paper' | 'tutorial';
+
 export interface RecommendationItem {
   id: string;
   project_id: string;
@@ -756,6 +758,12 @@ export interface RecommendationItem {
   title: string;
   source_venue: string;
   pub_date: string;
+  source_url?: string;
+  summary?: string;
+  domain_label?: string;
+  is_cross_domain?: boolean;
+  tags?: string[];
+  content_kind?: RecommendationContentKind;
   reason: string;
   target_task: string;
   adopt_target: 'literature' | 'compare' | 'schedule';
@@ -991,6 +999,8 @@ export interface RouterSimulateResponse {
   is_mock: boolean;
   description: string;
   steps: RouterSimulateStep[];
+  output_preview?: string;
+  latency_ms?: number;
 }
 
 export interface RouterTierMetric {
