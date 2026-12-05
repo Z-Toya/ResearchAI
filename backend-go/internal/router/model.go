@@ -15,73 +15,98 @@ import (
 	"time"
 )
 
+const defaultQASystemPrompt = "仅使用本次授权资料作答。引用保留提供的锚点。没有资料时说明依据不足。"
+
 var ErrTemporary = errors.New("temporary model failure")
+
+// Completer extends service.ModelRouter with non-streaming structured completion for Member 2/4/5 workflows.
+type Completer interface {
+	Complete(ctx context.Context, tier, side, systemPrompt, userPrompt string) (string, *service.Usage, error)
+}
 
 type Channel struct {
 	Config config.Config
 	HTTP   *http.Client
 }
 
-func Classify(query string) string {
-	q := strings.ToLower(query)
-	for _, entry := range []struct {
-		Tier  string
-		Words []string
-	}{{"code", []string{"代码", "脚本", "python", "debug"}}, {"reasoning", []string{"归因", "推理", "为什么", "实验设计", "原因"}}, {"long_context", []string{"对比", "比较", "综述", "全文", "多篇"}}} {
-		for _, w := range entry.Words {
-			if strings.Contains(q, w) {
-				return entry.Tier
-			}
+func (ch Channel) httpClient() *http.Client {
+	if ch.HTTP != nil {
+		return ch.HTTP
+	}
+	return http.DefaultClient
+}
+
+func (ch Channel) endpoint(tier, side string) (config.Endpoint, int) {
+	pair := ch.Config.Router.Tiers[tier]
+	if side == "backup" {
+		sec := ch.Config.Router.Backup
+		if sec <= 0 {
+			sec = 30
 		}
+		return pair.Backup, sec
 	}
-	if len([]rune(q)) > 500 {
-		return "long_context"
+	sec := ch.Config.Router.Primary
+	if sec <= 0 {
+		sec = 25
 	}
-	return "light"
+	return pair.Primary, sec
 }
 
 // Stream owns a first-token deadline and a separate deadline between body fragments.
 func (ch Channel) Stream(ctx context.Context, tier, side, prompt string, delta func(string) error) (*service.Usage, error) {
+	return ch.StreamWithSystem(ctx, tier, side, defaultQASystemPrompt, prompt, delta)
+}
+
+// StreamWithSystem streams completion deltas using a caller-specified system prompt.
+func (ch Channel) StreamWithSystem(ctx context.Context, tier, side, systemPrompt, prompt string, delta func(string) error) (*service.Usage, error) {
 	if ch.Config.Router.Mode == "mock" {
-		msg := "【模拟回答】"
-		if err := delta(msg); err != nil {
-			return nil, err
-		}
-		line, _, _ := strings.Cut(prompt, "\n")
-		if err := delta("课题内可核对的依据：" + line); err != nil {
-			return nil, err
-		}
-		return nil, nil
+		return mockStream(prompt, delta)
 	}
-	pair := ch.Config.Router.Tiers[tier]
-	e := pair.Primary
-	seconds := ch.Config.Router.Primary
-	if side == "backup" {
-		e = pair.Backup
-		seconds = ch.Config.Router.Backup
+	e, seconds := ch.endpoint(tier, side)
+	idleSeconds := ch.Config.Router.Idle
+	if idleSeconds <= 0 {
+		idleSeconds = 30
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	timer := time.AfterFunc(time.Duration(seconds)*time.Second, cancel)
 	defer timer.Stop()
-	body, _ := json.Marshal(map[string]any{"model": e.Model, "stream": true, "stream_options": map[string]bool{"include_usage": true}, "messages": []map[string]string{{"role": "system", "content": "仅使用本次授权资料作答。引用保留提供的锚点。没有资料时说明依据不足。"}, {"role": "user", "content": prompt}}})
+
+	body, err := json.Marshal(map[string]any{
+		"model":          e.Model,
+		"stream":         true,
+		"stream_options": map[string]bool{"include_usage": true},
+		"messages": []map[string]string{
+			{"role": "system", "content": systemPrompt},
+			{"role": "user", "content": prompt},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(streamCtx, "POST", strings.TrimRight(e.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+e.Key)
-	res, err := ch.HTTP.Do(req)
+
+	res, err := ch.httpClient().Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("%w: transport", ErrTemporary)
 	}
 	defer res.Body.Close()
+
 	if res.StatusCode == 429 || res.StatusCode >= 500 {
 		return nil, fmt.Errorf("%w: HTTP %d", ErrTemporary, res.StatusCode)
 	}
 	if res.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("model HTTP %d", res.StatusCode)
 	}
+
 	scan := bufio.NewScanner(res.Body)
 	scan.Buffer(make([]byte, 4096), 2<<20)
 	var usage *service.Usage
@@ -99,12 +124,16 @@ func (ch Channel) Stream(ctx context.Context, tier, side, prompt string, delta f
 			return usage, nil
 		}
 		var chunk struct {
-			Choices []struct{ Delta struct{ Content string } }
-			Usage   *struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+			Usage *struct {
 				In  int `json:"prompt_tokens"`
 				Out int `json:"completion_tokens"`
-			}
-			Error json.RawMessage
+			} `json:"usage"`
+			Error json.RawMessage `json:"error"`
 		}
 		if json.Unmarshal([]byte(payload), &chunk) != nil || len(chunk.Error) > 0 {
 			return usage, ErrTemporary
@@ -114,11 +143,95 @@ func (ch Channel) Stream(ctx context.Context, tier, side, prompt string, delta f
 		}
 		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
 			emitted = true
-			timer.Reset(time.Duration(ch.Config.Router.Idle) * time.Second)
+			timer.Reset(time.Duration(idleSeconds) * time.Second)
 			if err := delta(chunk.Choices[0].Delta.Content); err != nil {
 				return usage, err
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return usage, ctx.Err()
+	}
 	return usage, fmt.Errorf("%w: %v", ErrTemporary, io.ErrUnexpectedEOF)
+}
+
+// Complete performs a non-streaming OpenAI-compatible chat completion for scoring, extraction, ranking, and simulation.
+func (ch Channel) Complete(ctx context.Context, tier, side, systemPrompt, userPrompt string) (string, *service.Usage, error) {
+	if ch.Config.Router.Mode == "mock" {
+		var out strings.Builder
+		usage, err := mockStream(userPrompt, func(s string) error {
+			out.WriteString(s)
+			return nil
+		})
+		return out.String(), usage, err
+	}
+	e, seconds := ch.endpoint(tier, side)
+	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
+	defer cancel()
+
+	body, err := json.Marshal(map[string]any{
+		"model":  e.Model,
+		"stream": false,
+		"messages": []map[string]string{
+			{"role": "system", "content": systemPrompt},
+			{"role": "user", "content": userPrompt},
+		},
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	req, err := http.NewRequestWithContext(reqCtx, "POST", strings.TrimRight(e.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return "", nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+e.Key)
+
+	res, err := ch.httpClient().Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", nil, ctx.Err()
+		}
+		return "", nil, fmt.Errorf("%w: transport", ErrTemporary)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode == 429 || res.StatusCode >= 500 {
+		return "", nil, fmt.Errorf("%w: HTTP %d", ErrTemporary, res.StatusCode)
+	}
+	if res.StatusCode/100 != 2 {
+		return "", nil, fmt.Errorf("model HTTP %d", res.StatusCode)
+	}
+
+	var parsed struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage *struct {
+			In  int `json:"prompt_tokens"`
+			Out int `json:"completion_tokens"`
+		} `json:"usage"`
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&parsed); err != nil || len(parsed.Error) > 0 || len(parsed.Choices) == 0 {
+		return "", nil, fmt.Errorf("%w: invalid response", ErrTemporary)
+	}
+	var usage *service.Usage
+	if parsed.Usage != nil {
+		usage = &service.Usage{In: parsed.Usage.In, Out: parsed.Usage.Out}
+	}
+	return parsed.Choices[0].Message.Content, usage, nil
+}
+
+func mockStream(prompt string, delta func(string) error) (*service.Usage, error) {
+	if err := delta("【模拟回答】"); err != nil {
+		return nil, err
+	}
+	line, _, _ := strings.Cut(prompt, "\n")
+	if err := delta("课题内可核对的依据：" + line); err != nil {
+		return nil, err
+	}
+	return nil, nil
 }

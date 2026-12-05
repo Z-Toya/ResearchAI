@@ -295,6 +295,11 @@
     "access": "student"
   },
   {
+    "method": "DELETE",
+    "path": "/api/v1/projects/:id/recommendations/:rid",
+    "access": "student"
+  },
+  {
     "method": "POST",
     "path": "/api/v1/router/simulate",
     "access": "aggregate"

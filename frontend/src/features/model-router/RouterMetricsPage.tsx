@@ -9,6 +9,11 @@ import { getRouterMetrics } from '@/services/api/router';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 
+function formatCny(value: number): string {
+  if (!Number.isFinite(value)) return '¥0.0000';
+  return `¥${value.toFixed(4)}`;
+}
+
 export function RouterMetricsPage() {
   const navigate = useNavigate();
 
@@ -81,13 +86,13 @@ export function RouterMetricsPage() {
       <div className="mb-4 grid grid-cols-4 gap-3.5">
         <StatCard
           label="实测总费用（按供应商用量折算）"
-          value={`¥${metrics.measured_cost_cny.toFixed(2)}`}
+          value={formatCny(metrics.measured_cost_cny)}
           valueColor="var(--teal)"
           sub={`口径：实测 · 共 ${metrics.measured_calls} 次真实调用`}
         />
         <StatCard
           label="全推理无缓存基线（理论估算）"
-          value={`¥${metrics.theoretical_baseline_cost_cny.toFixed(2)}`}
+          value={formatCny(metrics.theoretical_baseline_cost_cny)}
           valueColor="var(--primary-navy)"
           sub={`口径：理论估算 · 预计节省 ${metrics.theoretical_saving_pct}%`}
         />
@@ -150,7 +155,7 @@ export function RouterMetricsPage() {
                     <td className="tabular-nums px-3 py-2.5">
                       <div>{t.measured_calls} 次</div>
                       <div className="text-[11.5px] text-[var(--teal)]">
-                        ¥{t.measured_cost_cny.toFixed(2)}
+                        {formatCny(t.measured_cost_cny)}
                       </div>
                     </td>
                     <td className="px-3 py-2.5 font-semibold text-[var(--green)]">{t.price_ratio}</td>
@@ -170,11 +175,17 @@ export function RouterMetricsPage() {
           </p>
           <div className="h-[220px]">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={comparisonChartData} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
+              <BarChart data={comparisonChartData} margin={{ top: 10, right: 12, left: 6, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                 <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#4b5c70' }} />
-                <YAxis tick={{ fontSize: 11, fill: '#7a8b9e' }} />
-                <Tooltip />
+                <YAxis
+                  width={62}
+                  tick={{ fontSize: 11, fill: '#7a8b9e' }}
+                  tickFormatter={(v: number) => `¥${Number(v).toFixed(4)}`}
+                />
+                <Tooltip
+                  formatter={(value) => [formatCny(Number(value ?? 0)), '费用']}
+                />
                 <Bar dataKey="费用元" fill="#0f766e" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
