@@ -1,9 +1,14 @@
 import { http } from 'msw';
 import { PROJECT_B_SEED } from '@/mocks/fixtures/projectB';
-import { DEMO_USERS, getMockDb, recomputeProjectStats } from '@/mocks/state';
+import {
+  DEMO_USERS,
+  getMockDb,
+  recomputeProjectStats,
+  recordMockTopicChange,
+} from '@/mocks/state';
 import { API_ERROR_CODES } from '@/types/api';
 import type { ProjectSummary } from '@/types/domain';
-import { fail, ok, resolveProjectOrError } from './common';
+import { fail, isMentorRequest, ok, resolveProjectOrError } from './common';
 
 export const authAndProjectHandlers = [
   http.post('/api/v1/auth/login', async ({ request }) => {
@@ -291,6 +296,15 @@ export const authAndProjectHandlers = [
     }
     recomputeProjectStats(clone);
     db.projects[id] = clone;
+    recordMockTopicChange(id, {
+      id: `tc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      project_id: id,
+      project_name: clone.overview.name,
+      action: 'project_created',
+      current_title: clone.overview.name,
+      detail: '学生新建课题空间，已自动同步至导师端',
+      changed_at: '刚刚',
+    });
     return ok(
       {
         id,
@@ -305,6 +319,42 @@ export const authAndProjectHandlers = [
       },
       201,
     );
+  }),
+
+  http.delete('/api/v1/projects/:id', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
+    const db = getMockDb();
+    const id = params.id as string;
+    const target = db.projects[id];
+    if (!target) {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '课题不存在或已删除');
+    }
+    const deletedName = target.overview.name;
+    delete db.projects[id];
+    delete db.topic_history[id];
+
+    const remainingIds = Object.keys(db.projects);
+    const nextProjectId = remainingIds[0] ?? '';
+    if (nextProjectId && db.projects[nextProjectId]) {
+      recordMockTopicChange(nextProjectId, {
+        id: `tc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        project_id: nextProjectId,
+        project_name: db.projects[nextProjectId]!.overview.name,
+        action: 'project_deleted',
+        previous_title: deletedName,
+        current_title: `已移除课题《${deletedName}》`,
+        detail: '学生删除了课题空间，导师端关联课题列表已同步减少',
+        changed_at: '刚刚',
+      });
+    }
+    return ok({
+      deleted_project_id: id,
+      deleted_project_name: deletedName,
+      remaining_project_ids: remainingIds,
+      next_project_id: nextProjectId,
+    });
   }),
 
   http.get('/api/v1/projects/:id/overview', ({ request, params }) => {

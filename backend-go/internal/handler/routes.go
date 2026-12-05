@@ -85,6 +85,7 @@ func (a *API) Routes() *gin.Engine {
 		"GET /projects":                                                 a.projects,
 		"POST /projects":                                                a.create,
 		"POST /projects/ideate":                                         a.ideateProjects,
+		"DELETE /projects/:id":                                          a.deleteProject,
 		"GET /projects/:id/overview":                                    a.overview,
 		"GET /projects/:id/planning/config":                             a.getPlanningConfig,
 		"PUT /projects/:id/planning/config":                             a.updatePlanningConfig,

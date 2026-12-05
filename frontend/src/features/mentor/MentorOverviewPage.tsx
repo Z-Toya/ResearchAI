@@ -71,6 +71,8 @@ export function MentorOverviewPage() {
   } = useQuery({
     queryKey: qk.mentorOverview(),
     queryFn: getMentorOverview,
+    refetchInterval: 10_000,
+    refetchOnWindowFocus: true,
   });
 
   if (isLoading) {

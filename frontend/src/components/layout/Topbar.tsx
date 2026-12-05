@@ -65,7 +65,8 @@ export function Topbar({
     queryKey: qk.mentorOverview(),
     queryFn: getMentorOverview,
     enabled: !isRealMode || me?.user.role === 'mentor',
-    refetchInterval: viewMode === 'mentor' ? 15_000 : false,
+    refetchInterval: viewMode === 'mentor' ? 10_000 : false,
+    refetchOnWindowFocus: true,
   });
 
   const canSwitchView = !isRealMode || me?.demo_quick_switch === true;

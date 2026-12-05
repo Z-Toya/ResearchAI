@@ -432,6 +432,10 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 				}
 			case "unselected":
 				noticeTitle = fmt.Sprintf("取消了原课题《%s》（待重新选题）", firstNonEmptyStr(tc.PreviousTitle, r.ProjectName))
+			case "project_created":
+				noticeTitle = fmt.Sprintf("新增了课题《%s》", firstNonEmptyStr(tc.CurrentTitle, r.ProjectName))
+			case "project_deleted":
+				noticeTitle = fmt.Sprintf("移除了课题《%s》", firstNonEmptyStr(tc.PreviousTitle, tc.CurrentTitle))
 			}
 			stuNotifications = append(stuNotifications, MentorSubmissionNotificationDTO{
 				ID:          fmt.Sprintf("topic:%s:%s", r.ProjectID, tc.ID),

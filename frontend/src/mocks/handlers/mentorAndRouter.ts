@@ -23,50 +23,62 @@ export const mentorAndRouterHandlers = [
       return true;
     });
 
-    const students: MentorStudentProgress[] = uniqueSeedStudents.map((stu) => {
-      const siblingIds =
-        stu.student_id === 'stu-lin'
-          ? Object.keys(db.projects).filter((pid) => pid === 'proj-a' || pid === 'proj-b' || pid.startsWith('proj-'))
-          : [stu.project_id];
-      const validProjIds = Array.from(
-        new Set([stu.project_id, ...siblingIds.filter((pid) => Boolean(db.projects[pid]))]),
-      );
+    const students: MentorStudentProgress[] = uniqueSeedStudents
+      .map((stu) => {
+        const siblingIds =
+          stu.student_id === 'stu-lin' ? Object.keys(db.projects) : [stu.project_id];
+        const validProjIds = Array.from(
+          new Set(
+            [stu.project_id, ...siblingIds].filter((pid) => Boolean(db.projects[pid])),
+          ),
+        );
 
-      let primaryProjId = stu.project_id;
-      for (const pid of validProjIds) {
-        if ((db.topic_history[pid]?.length ?? 0) > 0 && (db.topic_history[primaryProjId]?.length ?? 0) === 0) {
-          primaryProjId = pid;
+        if (stu.student_id === 'stu-lin' && validProjIds.length === 0) {
+          return null;
         }
-      }
 
-      const proj = db.projects[primaryProjId];
-      if (!proj) return stu;
+        let primaryProjId = validProjIds[0] ?? stu.project_id;
+        for (const pid of validProjIds) {
+          if (
+            (db.topic_history[pid]?.length ?? 0) > 0 &&
+            (db.topic_history[primaryProjId]?.length ?? 0) === 0
+          ) {
+            primaryProjId = pid;
+          }
+        }
 
-      const stuNotices: MentorSubmissionNotification[] = [];
-      const combinedHistory: TopicChangeItem[] = [];
-      const relatedProjects: MentorStudentProjectOption[] = [];
-      let deliverableCount = 0;
+        const proj = db.projects[primaryProjId];
+        if (!proj) return stu;
 
-      for (const pid of validProjIds) {
-        const sp = db.projects[pid];
-        if (!sp) continue;
-        const spSel = sp.candidates.find((c) => c.is_selected);
-        relatedProjects.push({
-          project_id: pid,
-          project_name: sp.overview.name,
-          selected_topic_title: spSel?.title || sp.overview.research_question || sp.overview.name,
-          completion_pct: sp.overview.completion_pct,
-          is_primary: pid === primaryProjId,
-        });
-        const pHist = db.topic_history[pid] ?? [];
-        combinedHistory.push(...pHist);
-        for (const tc of pHist.slice(0, 3)) {
-          const titleText =
-            tc.action === 'switched' || tc.action === 'manual_updated'
-              ? `修改/切换研究课题为《${tc.current_title}》`
-              : tc.action === 'unselected'
-                ? `取消了原课题《${tc.previous_title || sp.overview.name}》`
-                : `选定了研究课题《${tc.current_title}》`;
+        const stuNotices: MentorSubmissionNotification[] = [];
+        const combinedHistory: TopicChangeItem[] = [];
+        const relatedProjects: MentorStudentProjectOption[] = [];
+        let deliverableCount = 0;
+
+        for (const pid of validProjIds) {
+          const sp = db.projects[pid];
+          if (!sp) continue;
+          const spSel = sp.candidates.find((c) => c.is_selected);
+          relatedProjects.push({
+            project_id: pid,
+            project_name: sp.overview.name,
+            selected_topic_title: spSel?.title || sp.overview.research_question || sp.overview.name,
+            completion_pct: sp.overview.completion_pct,
+            is_primary: pid === primaryProjId,
+          });
+          const pHist = db.topic_history[pid] ?? [];
+          combinedHistory.push(...pHist);
+          for (const tc of pHist.slice(0, 3)) {
+            const titleText =
+              tc.action === 'switched' || tc.action === 'manual_updated'
+                ? `修改/切换研究课题为《${tc.current_title}》`
+                : tc.action === 'unselected'
+                  ? `取消了原课题《${tc.previous_title || sp.overview.name}》`
+                  : tc.action === 'project_created'
+                    ? `新增了课题《${tc.current_title || sp.overview.name}》`
+                    : tc.action === 'project_deleted'
+                      ? `移除了课题《${tc.previous_title || tc.current_title}》`
+                      : `选定了研究课题《${tc.current_title}》`;
           stuNotices.push({
             id: `topic:${pid}:${tc.id}`,
             project_id: pid,
@@ -165,18 +177,19 @@ export const mentorAndRouterHandlers = [
         latest_submission: stuNotices[0],
         topic_history: combinedHistory,
         related_projects: relatedProjects,
-        stages_summary: proj.stages.map((st) => ({
-          id: st.id,
-          task_code: st.task_code,
-          title: st.title,
-          week_range: st.week_range,
-          deliverable: st.deliverable,
-          status: st.status,
-          progress_note: st.progress_note,
-          deliverables: st.deliverables ?? [],
-        })),
-      };
-    });
+          stages_summary: proj.stages.map((st) => ({
+            id: st.id,
+            task_code: st.task_code,
+            title: st.title,
+            week_range: st.week_range,
+            deliverable: st.deliverable,
+            status: st.status,
+            progress_note: st.progress_note,
+            deliverables: st.deliverables ?? [],
+          })),
+        };
+      })
+      .filter((s): s is MentorStudentProgress => s !== null);
     const unreadNotificationCount = allNotifications.filter((n) => n.unreviewed).length;
     return ok({
       ...db.mentor_overview,

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -69,6 +71,12 @@ func buildTestPDFBytes(pages []string, compressed bool) []byte {
 
 func TestPaperUploadLifecycleAndPlanningIntegration(t *testing.T) {
 	api, call, student, mentor := setupPlanningAPI(t)
+	uploadDir := filepath.Join(t.TempDir(), "uploads")
+	if err := os.Symlink(t.TempDir(), uploadDir); err != nil {
+		t.Fatal(err)
+	}
+	api.Cfg.Server.Upload = uploadDir
+	api.PaperSvc.UploadDir = uploadDir
 	api.PaperSvc.Papers = nil
 	srv := api.Routes()
 
@@ -292,5 +300,145 @@ func TestPaperUploadLifecycleAndPlanningIntegration(t *testing.T) {
 	_, emptyData := decodeEnvelope[service.UploadPaperResult](t, emptyUp)
 	if emptyData.Paper.ParseStatus != "failed" || emptyData.Paper.LastError == "" {
 		t.Fatalf("expected failed parse status on empty pdf, got %+v", emptyData)
+	}
+}
+
+func TestLegacyWindowsPDFOriginalPathAndProjectDeleteDiskCleanup(t *testing.T) {
+	api, call, student, _ := setupPlanningAPI(t)
+	uploadDir := t.TempDir()
+	api.Cfg.Server.Upload = uploadDir
+	api.PaperSvc.UploadDir = uploadDir
+	api.Schedule.UploadDir = uploadDir
+	srv := api.Routes()
+
+	uploadFile := func(urlPath, token, projScope, fieldName, filename string, extraFields map[string]string, data []byte) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		for k, v := range extraFields {
+			_ = w.WriteField(k, v)
+		}
+		part, err := w.CreateFormFile(fieldName, filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		_ = w.Close()
+		req := httptest.NewRequest("POST", "/api/v1"+urlPath, &buf)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer "+token)
+		if projScope != "" {
+			req.Header.Set("X-Project-ID", projScope)
+		}
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// Create a dedicated project and upload both a PDF and a stage deliverable file, plus a sibling sentinel in proj-a.
+	createRes := call("POST", "/projects", `{"name":"磁盘清理回归测试课题","field":"NLP"}`, student, "")
+	if createRes.Code != 201 {
+		t.Fatalf("POST /projects failed: %d %s", createRes.Code, createRes.Body)
+	}
+	_, proj := decodeEnvelope[struct {
+		ID string `json:"id"`
+	}](t, createRes)
+
+	// Confirm stages so the project has a stage to attach a deliverable to.
+	genRes := call("POST", "/projects/"+proj.ID+"/planning/stages/generate", `{}`, student, proj.ID)
+	if genRes.Code != 200 {
+		t.Fatalf("generate stages failed: %d %s", genRes.Code, genRes.Body)
+	}
+	_, drafts := decodeEnvelope[[]service.PlanningStageDraftDTO](t, genRes)
+	confRes := call("POST", "/projects/"+proj.ID+"/planning/stages/confirm", jsonText(map[string]any{
+		"base_version": drafts[0].BaseVersion,
+		"stages":       drafts,
+	}), student, proj.ID)
+	if confRes.Code != 200 {
+		t.Fatalf("confirm stages failed: %d %s", confRes.Code, confRes.Body)
+	}
+	_, sched := decodeEnvelope[service.ScheduleResponseDTO](t, call("GET", "/projects/"+proj.ID+"/schedule", "", student, proj.ID))
+	if len(sched.Stages) == 0 {
+		t.Fatalf("expected stages on new project")
+	}
+
+	pdfBytes := buildTestPDFBytes([]string{"Windows legacy path verification content on RTX 4090."}, false)
+	upPDF := uploadFile("/projects/"+proj.ID+"/papers?sync=true", student, proj.ID, "file", "legacy_win.pdf", map[string]string{
+		"title": "Legacy Windows Path Paper",
+	}, pdfBytes)
+	if upPDF.Code != 202 {
+		t.Fatalf("upload PDF failed: %d %s", upPDF.Code, upPDF.Body)
+	}
+	_, paperRes := decodeEnvelope[service.UploadPaperResult](t, upPDF)
+
+	// 1. Overwrite file_path with Windows backslash historical format -> GET /file must still return 200 OK.
+	winPath := proj.ID + `\` + paperRes.PaperID + ".pdf"
+	if err := api.DB.Table("papers").Where("project_id = ? AND id = ?", proj.ID, paperRes.PaperID).Update("file_path", winPath).Error; err != nil {
+		t.Fatal(err)
+	}
+	fileRes := call("GET", "/projects/"+proj.ID+"/papers/"+paperRes.PaperID+"/file", "", student, proj.ID)
+	if fileRes.Code != 200 || !bytes.Equal(fileRes.Body.Bytes(), pdfBytes) {
+		t.Fatalf("expected 200 with exact PDF bytes for Windows legacy path %q, got %d (%d bytes)", winPath, fileRes.Code, fileRes.Body.Len())
+	}
+
+	// Also verify .\proj\paper.pdf variant works, while traversal/wrong-project paths still return 404.
+	dotWinPath := `.\` + winPath
+	if err := api.DB.Table("papers").Where("project_id = ? AND id = ?", proj.ID, paperRes.PaperID).Update("file_path", dotWinPath).Error; err != nil {
+		t.Fatal(err)
+	}
+	if r := call("GET", "/projects/"+proj.ID+"/papers/"+paperRes.PaperID+"/file", "", student, proj.ID); r.Code != 200 {
+		t.Fatalf("expected 200 for .\\ Windows legacy path %q, got %d", dotWinPath, r.Code)
+	}
+	for _, badPath := range []string{`..\proj-a\` + paperRes.PaperID + ".pdf", `C:\` + winPath, `proj-a\` + paperRes.PaperID + ".pdf"} {
+		if err := api.DB.Table("papers").Where("project_id = ? AND id = ?", proj.ID, paperRes.PaperID).Update("file_path", badPath).Error; err != nil {
+			t.Fatal(err)
+		}
+		if r := call("GET", "/projects/"+proj.ID+"/papers/"+paperRes.PaperID+"/file", "", student, proj.ID); r.Code != 404 {
+			t.Fatalf("expected 404 for unsafe legacy path %q, got %d", badPath, r.Code)
+		}
+	}
+
+	// 2. Upload a stage deliverable file on the project and place a sibling sentinel file under proj-a.
+	upDeliv := uploadFile(
+		"/projects/"+proj.ID+"/stages/"+sched.Stages[0].ID+"/deliverables",
+		student, proj.ID, "file", "stage_result.md",
+		map[string]string{"note": "阶段成果测试文件"},
+		[]byte("# Stage Result\nRecall@10 = 86.1%"),
+	)
+	if upDeliv.Code != 201 {
+		t.Fatalf("upload stage deliverable failed: %d %s", upDeliv.Code, upDeliv.Body)
+	}
+
+	pdfDir := filepath.Join(uploadDir, proj.ID)
+	delivDir := filepath.Join(uploadDir, "deliverables", proj.ID)
+	if _, err := os.Stat(filepath.Join(pdfDir, paperRes.PaperID+".pdf")); err != nil {
+		t.Fatalf("expected PDF on disk before project deletion: %v", err)
+	}
+	if entries, err := os.ReadDir(delivDir); err != nil || len(entries) == 0 {
+		t.Fatalf("expected deliverable files on disk before project deletion: entries=%v err=%v", entries, err)
+	}
+
+	siblingSentinel := filepath.Join(uploadDir, "proj-a", "keep.pdf")
+	if err := os.MkdirAll(filepath.Dir(siblingSentinel), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(siblingSentinel, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete the project -> BOTH PDF dir and deliverables dir must be removed from disk, while proj-a stays untouched!
+	delRes := call("DELETE", "/projects/"+proj.ID, "", student, proj.ID)
+	if delRes.Code != 200 {
+		t.Fatalf("DELETE /projects/%s failed: %d %s", proj.ID, delRes.Code, delRes.Body)
+	}
+	if _, err := os.Stat(pdfDir); !os.IsNotExist(err) {
+		t.Fatalf("expected PDF upload dir %s removed after project delete, stat err=%v", pdfDir, err)
+	}
+	if _, err := os.Stat(delivDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stage deliverables dir %s removed after project delete, stat err=%v", delivDir, err)
+	}
+	if _, err := os.Stat(siblingSentinel); err != nil {
+		t.Fatalf("expected sibling project file %s untouched, err=%v", siblingSentinel, err)
 	}
 }

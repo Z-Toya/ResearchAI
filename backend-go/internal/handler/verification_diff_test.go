@@ -753,4 +753,46 @@ func TestMentorSingleStudentBindingTopicHistoryAndSequentialSchedule(t *testing.
 			t.Fatalf("expected no 开题节点 label in generated week_range, got %q", d.WeekRange)
 		}
 	}
+
+	// 4. DELETE /projects/:id enforces isolation (40301), role (40302), 404, and immediately removes the project from mentor overview + records project_deleted.
+	if r := call("DELETE", "/projects/"+createdProj.ID, "", student, "proj-a"); r.Code != 403 {
+		t.Fatalf("expected 40301 on mismatched X-Project-ID, got %d %s", r.Code, r.Body)
+	}
+	if r := call("DELETE", "/projects/"+createdProj.ID, "", mentor, createdProj.ID); r.Code != 403 {
+		t.Fatalf("expected 40302 when mentor attempts delete, got %d %s", r.Code, r.Body)
+	}
+	delRes := call("DELETE", "/projects/"+createdProj.ID, "", student, createdProj.ID)
+	if delRes.Code != 200 {
+		t.Fatalf("DELETE /projects/%s failed: %d %s", createdProj.ID, delRes.Code, delRes.Body)
+	}
+	if r := call("DELETE", "/projects/"+createdProj.ID, "", student, createdProj.ID); r.Code != 404 && r.Code != 403 {
+		t.Fatalf("expected 404/403 on deleting already removed project, got %d %s", r.Code, r.Body)
+	}
+
+	_, ovAfterDel := decodeEnvelope[service.MentorOverviewDTO](t, call("GET", "/mentor/overview", "", mentor, ""))
+	var linAfterDel *service.MentorStudentProgressDTO
+	for i := range ovAfterDel.Students {
+		if ovAfterDel.Students[i].StudentID == "stu-lin" {
+			linAfterDel = &ovAfterDel.Students[i]
+			break
+		}
+	}
+	if linAfterDel == nil {
+		t.Fatalf("expected 林同学 to remain via remaining projects: %+v", ovAfterDel.Students)
+	}
+	for _, rp := range linAfterDel.RelatedProjects {
+		if rp.ProjectID == createdProj.ID {
+			t.Fatalf("expected deleted project %s removed from mentor related_projects: %+v", createdProj.ID, linAfterDel.RelatedProjects)
+		}
+	}
+	hasDeletedNotice := false
+	for _, n := range ovAfterDel.Notifications {
+		if n.Kind == "topic" && strings.Contains(n.Title, "移除了课题") {
+			hasDeletedNotice = true
+			break
+		}
+	}
+	if !hasDeletedNotice {
+		t.Fatalf("expected project_deleted notification in mentor overview: %+v", ovAfterDel.Notifications)
+	}
 }

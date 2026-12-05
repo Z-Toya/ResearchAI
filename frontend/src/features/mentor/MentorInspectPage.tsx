@@ -30,6 +30,7 @@ import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { useMentorNoticeStore } from '@/stores/useMentorNoticeStore';
 import { useUiStore } from '@/stores/useUiStore';
+import { ApiError } from '@/types/api';
 import type { MentorMode, TaskStatus } from '@/types/domain';
 
 type InspectTab = 'progress' | 'experiments' | 'reports' | 'private';
@@ -107,6 +108,8 @@ export function MentorInspectPage() {
   const { data: mentorOverview } = useQuery({
     queryKey: qk.mentorOverview(),
     queryFn: getMentorOverview,
+    refetchInterval: 10_000,
+    refetchOnWindowFocus: true,
   });
 
   const {
@@ -117,7 +120,37 @@ export function MentorInspectPage() {
   } = useQuery({
     queryKey: qk.mentorInspect(projectId),
     queryFn: () => getMentorInspect(projectId),
+    refetchInterval: 10_000,
+    refetchOnWindowFocus: true,
+    retry: (count, err) => {
+      if (err instanceof ApiError && (err.http_status === 404 || err.http_status === 403)) {
+        return false;
+      }
+      return count < 1;
+    },
   });
+
+  useEffect(() => {
+    if (
+      error instanceof ApiError &&
+      (error.http_status === 404 || error.http_status === 403) &&
+      mentorOverview
+    ) {
+      const stillExists = mentorOverview.students.some(
+        (s) =>
+          s.project_id === projectId ||
+          s.related_projects?.some((rp) => rp.project_id === projectId),
+      );
+      if (stillExists) return;
+      const fallbackProj = mentorOverview.students[0]?.project_id;
+      pushToast('该课题已被学生移除，已自动同步至最新课题列表', 'default');
+      if (fallbackProj && fallbackProj !== projectId) {
+        navigate(`/mentor/projects/${fallbackProj}/experiments?tab=progress`, { replace: true });
+      } else {
+        navigate('/mentor/overview', { replace: true });
+      }
+    }
+  }, [error, mentorOverview, projectId, navigate, pushToast]);
 
   useEffect(() => {
     if (mentorOverview?.notifications) {
@@ -418,7 +451,11 @@ export function MentorInspectPage() {
                               ? '课题修改'
                               : tc.action === 'unselected'
                                 ? '取消选题'
-                                : '选定课题'}
+                                : tc.action === 'project_created'
+                                  ? '新增课题'
+                                  : tc.action === 'project_deleted'
+                                    ? '移除课题'
+                                    : '选定课题'}
                         </span>
                         <strong className="text-[var(--navy-dark)]">{tc.current_title}</strong>
                         {tc.previous_title && tc.previous_title !== tc.current_title && (

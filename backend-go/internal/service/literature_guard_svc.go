@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
 	"researchai/internal/config"
 	"researchai/internal/model"
 )
@@ -378,6 +379,28 @@ func mergeTopicHistoryIntoReportJSON(existingRaw string, report LiteratureGuardR
 		return nil
 	}
 	return raw
+}
+
+// RecordProjectLifecycleTopicChange appends a project_created or project_deleted event into
+// planning_configs.literature_guard_json so the mentor view immediately reflects project additions/removals.
+func RecordProjectLifecycleTopicChange(tx *gorm.DB, targetProjectID string, item TopicChangeItemDTO) error {
+	if strings.TrimSpace(targetProjectID) == "" {
+		return nil
+	}
+	var cfg model.PlanningConfig
+	if err := tx.Where("project_id = ?", targetProjectID).Take(&cfg).Error; err != nil {
+		return nil
+	}
+	if strings.TrimSpace(item.ID) == "" {
+		item.ID = "tc-" + model.ID()[:8]
+	}
+	if strings.TrimSpace(item.ChangedAt) == "" {
+		item.ChangedAt = model.Now()
+	}
+	nextGuard := appendTopicChangeToGuardJSON(cfg.LiteratureGuardJSON, item)
+	return tx.Model(&model.PlanningConfig{}).
+		Where("project_id = ?", targetProjectID).
+		Update("literature_guard_json", nextGuard).Error
 }
 
 func parseStageDetailMeta(raw string) StageDetailMeta {

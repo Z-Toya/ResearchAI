@@ -839,11 +839,24 @@ export interface ConfirmFeedbackPayload {
   custom_deliverable?: string;
 }
 
+export interface DeleteProjectResult {
+  deleted_project_id: string;
+  deleted_project_name: string;
+  remaining_project_ids: string[];
+  next_project_id: string;
+}
+
 export interface TopicChangeItem {
   id: string;
   project_id: string;
   project_name?: string;
-  action: 'selected' | 'switched' | 'unselected' | 'manual_updated';
+  action:
+    | 'selected'
+    | 'switched'
+    | 'unselected'
+    | 'manual_updated'
+    | 'project_created'
+    | 'project_deleted';
   previous_title?: string;
   current_title: string;
   detail?: string;

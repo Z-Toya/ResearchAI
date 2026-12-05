@@ -1,6 +1,7 @@
 import { apiFetch } from '@/services/http';
 import type {
   DeepSeekModelPreference,
+  DeleteProjectResult,
   IdeateProjectsResult,
   MentorMode,
   ProjectOverview,
@@ -47,6 +48,13 @@ export function createProject(payload: {
 
 export function getProjectOverview(projectId: string): Promise<ProjectOverview> {
   return apiFetch<ProjectOverview>(`/api/v1/projects/${projectId}/overview`, {
+    projectId,
+  });
+}
+
+export function deleteProject(projectId: string): Promise<DeleteProjectResult> {
+  return apiFetch<DeleteProjectResult>(`/api/v1/projects/${projectId}`, {
+    method: 'DELETE',
     projectId,
   });
 }

@@ -92,6 +92,8 @@ export function Sidebar({
     queryKey: qk.mentorOverview(),
     queryFn: getMentorOverview,
     enabled: viewMode === 'mentor',
+    refetchInterval: viewMode === 'mentor' ? 10_000 : false,
+    refetchOnWindowFocus: true,
   });
 
   const mentorPathMatch = /^\/mentor\/projects\/([^/]+)/.exec(location.pathname);

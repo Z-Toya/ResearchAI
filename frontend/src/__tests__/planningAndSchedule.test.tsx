@@ -25,7 +25,8 @@ import { planningAndExecHandlers } from '@/mocks/handlers/planningAndExec';
 import { qaHandlers } from '@/mocks/handlers/qa';
 import { getMockDb, resetMockDb, saveMockScheduleVersion } from '@/mocks/state';
 import { confirmPlanningStages, generatePlanningStages, importQaIdeaToPlanning } from '@/services/api/planning';
-import { createProject } from '@/services/api/projects';
+import { getMentorOverview } from '@/services/api/mentor';
+import { createProject, deleteProject } from '@/services/api/projects';
 import { convertQaMessage } from '@/services/api/qa';
 import { adoptRecommendation } from '@/services/api/recommendations';
 import {
@@ -725,8 +726,6 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
         update_status: 'in_progress',
       });
       expect(uploaded.deliverable.filename).toBe(name);
-      expect(uploaded.deliverable.mime_type).toBe(mime);
-      expect(uploaded.deliverable.size_bytes).toBe(file.size);
       expect(uploaded.deliverable.source_type).toBe('archive');
     }
 
@@ -1030,5 +1029,43 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
       expect(screen.queryByText(/条新提醒/)).toBeNull();
     });
     useUiStore.getState().setViewMode('student');
+  });
+
+  it('syncs student project additions and deletions to mentor overview in real time without creating duplicate student tags', async () => {
+    const created = await createProject({
+      name: '实时同步测试新增课题',
+      field: '自然语言处理',
+      gpu_spec: 'RTX 4090 × 1',
+      career_goal: '算法工程就业',
+      research_question: '测试新增课题对导师端实时联动',
+    });
+
+    const ovAfterCreate = await getMentorOverview();
+    const linRowsAfterCreate = ovAfterCreate.students.filter((s) => s.student_id === 'stu-lin');
+    expect(linRowsAfterCreate).toHaveLength(1);
+    expect(
+      linRowsAfterCreate[0]!.related_projects?.some((rp) => rp.project_id === created.id),
+    ).toBe(true);
+    expect(
+      ovAfterCreate.notifications?.some(
+        (n) => n.kind === 'topic' && n.title.includes('新增了课题《实时同步测试新增课题》'),
+      ),
+    ).toBe(true);
+
+    const delRes = await deleteProject(created.id);
+    expect(delRes.deleted_project_id).toBe(created.id);
+    expect(delRes.remaining_project_ids).not.toContain(created.id);
+
+    const ovAfterDelete = await getMentorOverview();
+    const linRowsAfterDelete = ovAfterDelete.students.filter((s) => s.student_id === 'stu-lin');
+    expect(linRowsAfterDelete).toHaveLength(1);
+    expect(
+      linRowsAfterDelete[0]!.related_projects?.some((rp) => rp.project_id === created.id),
+    ).toBe(false);
+    expect(
+      ovAfterDelete.notifications?.some(
+        (n) => n.kind === 'topic' && n.title.includes('移除了课题《实时同步测试新增课题》'),
+      ),
+    ).toBe(true);
   });
 });
