@@ -1,16 +1,20 @@
-import { http, HttpResponse } from 'msw';
+import { HttpResponse, http } from 'msw';
+import { parseCitationSegments } from '@/components/common/CitationText';
 import type { ProjectSeed } from '@/mocks/fixtures/projectA';
 import {
   getMockDb,
   recomputeProjectStats,
   recordMockTopicChange,
+  resolveMockStageDeliverables,
   saveMockScheduleVersion,
   saveMockSourceTask,
 } from '@/mocks/state';
+import { computeNextExperimentVersion } from '@/services/m4CrossModule';
 import { API_ERROR_CODES } from '@/types/api';
 import type {
   ArchiveMaterialItem,
   CandidateTopic,
+  CitationRef,
   EvidenceLinkItem,
   ExperimentItem,
   FixedTopicAnalysis,
@@ -24,6 +28,7 @@ import type {
   QaPlanningIdeaPayload,
   QaPlanningIdeaResult,
   StageDeliverable,
+  StageFileItem,
   StageReport,
 } from '@/types/domain';
 import { fail, isMentorRequest, ok, resolveProjectOrError } from './common';
@@ -160,6 +165,179 @@ function computeMockMissingFields(cfg: PlanningConfig): MissingInfoItem[] {
     });
   }
   return missing;
+}
+
+function hydrateMockReport(project: ProjectSeed, report: StageReport): StageReport {
+  const texts = [report.background_md, report.results_md, report.next_plan_md];
+  const citations: CitationRef[] = [];
+  const seen = new Set<string>();
+  const paperIds = new Set<string>(report.bound_paper_ids ?? []);
+  const expVersions = new Set<string>(report.bound_exp_versions ?? []);
+
+  for (const text of texts) {
+    for (const seg of parseCitationSegments(text)) {
+      if (seg.type !== 'citation') continue;
+      const { anchor } = seg;
+      const key = `${anchor.kind}:${anchor.target_id}:${anchor.locator ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      if (anchor.kind === 'paper') {
+        const pageNo = Number(anchor.locator ?? '0');
+        const paper = project.papers.find((p) => p.id === anchor.target_id);
+        const removed = !paper || paper.parse_status === 'deleted' || paper.parse_status === 'deleting';
+        const validPage =
+          Boolean(paper) &&
+          !removed &&
+          paper!.parse_status === 'ready' &&
+          pageNo > 0 &&
+          pageNo <= (paper!.page_count ?? 99);
+        if (validPage && paper) {
+          paperIds.add(paper.id);
+        }
+        citations.push({
+          kind: 'paper',
+          target_id: anchor.target_id,
+          label: anchor.label,
+          page_no: pageNo > 0 ? pageNo : undefined,
+          excerpt: removed
+            ? '来源已移除'
+            : (project.paper_pages[anchor.target_id]?.find((pg) => pg.page_no === pageNo)?.content.slice(0, 72) ??
+              paper?.focus ??
+              ''),
+          verified: validPage,
+          source_removed: removed || undefined,
+        });
+      } else if (anchor.kind === 'experiment') {
+        const exp = project.experiments.find(
+          (e) =>
+            (e.id === anchor.target_id || e.exp_code === anchor.target_id) &&
+            (!anchor.locator || e.version_tag === anchor.locator),
+        );
+        if (exp) {
+          expVersions.add(`${exp.exp_code} ${exp.version_tag}`);
+        }
+        citations.push({
+          kind: 'experiment',
+          target_id: exp?.id ?? anchor.target_id,
+          label: anchor.label,
+          version_tag: exp?.version_tag ?? anchor.locator,
+          excerpt: exp?.summary ?? '',
+          verified: Boolean(exp),
+        });
+      } else {
+        const note = project.notes.find((n) => n.id === anchor.target_id);
+        citations.push({
+          kind: 'note',
+          target_id: anchor.target_id,
+          label: anchor.label,
+          excerpt: note?.observation.slice(0, 72) ?? '',
+          verified: Boolean(note),
+        });
+      }
+    }
+  }
+
+  const boundPaperIds = Array.from(paperIds);
+  const boundPaperLabels = boundPaperIds.map((pid) => {
+    const p = project.papers.find((item) => item.id === pid);
+    if (!p || p.parse_status === 'deleted' || p.parse_status === 'deleting') {
+      return `${p?.code ?? pid}（来源已移除）`;
+    }
+    return p.code;
+  });
+
+  const boundExpVersions = Array.from(expVersions);
+  const unsynced = project.experiments
+    .filter((e) => {
+      const tag = `${e.exp_code} ${e.version_tag}`;
+      return (boundExpVersions.length === 0 || boundExpVersions.includes(tag)) && !e.synced_to_mentor;
+    })
+    .map((e) => `${e.exp_code} ${e.version_tag}`);
+
+  return {
+    ...report,
+    bound_paper_ids: boundPaperIds,
+    bound_paper_labels: boundPaperLabels,
+    bound_exp_versions: boundExpVersions,
+    pending_exp_note:
+      unsynced.length > 0
+        ? `关联实验 ${unsynced.join('、')} 尚未同步至导师端（提交报告不会自动同步实验记录）`
+        : report.pending_exp_note,
+    citations,
+  };
+}
+
+function normalizeUniqueStrings(list: string[] | undefined): string[] {
+  if (!list) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of list) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function matchesMockExpectedDraft(
+  current: StageReport,
+  expected: {
+    expected_stage_id?: string;
+    expected_title?: string;
+    expected_background_md?: string;
+    expected_results_md?: string;
+    expected_next_plan_md?: string;
+    expected_bound_paper_ids?: string[];
+    expected_bound_exp_versions?: string[];
+  },
+): boolean {
+  if (expected.expected_stage_id !== undefined && expected.expected_stage_id !== (current.stage_id ?? '')) {
+    return false;
+  }
+  if (expected.expected_title !== undefined && expected.expected_title !== current.title) {
+    return false;
+  }
+  if (
+    expected.expected_background_md !== undefined &&
+    expected.expected_background_md !== current.background_md
+  ) {
+    return false;
+  }
+  if (
+    expected.expected_results_md !== undefined &&
+    expected.expected_results_md !== current.results_md
+  ) {
+    return false;
+  }
+  if (
+    expected.expected_next_plan_md !== undefined &&
+    expected.expected_next_plan_md !== current.next_plan_md
+  ) {
+    return false;
+  }
+  if (expected.expected_bound_paper_ids !== undefined) {
+    const actualPapers = normalizeUniqueStrings(current.bound_paper_ids);
+    const wantPapers = normalizeUniqueStrings(expected.expected_bound_paper_ids);
+    if (
+      actualPapers.length !== wantPapers.length ||
+      actualPapers.some((v, idx) => v !== wantPapers[idx])
+    ) {
+      return false;
+    }
+  }
+  if (expected.expected_bound_exp_versions !== undefined) {
+    const actualExps = normalizeUniqueStrings(current.bound_exp_versions);
+    const wantExps = normalizeUniqueStrings(expected.expected_bound_exp_versions);
+    if (
+      actualExps.length !== wantExps.length ||
+      actualExps.some((v, idx) => v !== wantExps[idx])
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function computeCompositeScore(
@@ -581,7 +759,6 @@ export function importMockQaIdeaToPlanning(
     },
   };
 }
-
 export const planningAndExecHandlers = [
   http.get('/api/v1/projects/:id/planning/config', ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
@@ -1699,8 +1876,16 @@ export const planningAndExecHandlers = [
   http.get('/api/v1/projects/:id/schedule', ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
-    const stages = resolved.project.stages.map((st, idx) => ({
+    const project = resolved.project;
+    const mentorScope = isMentorRequest(request);
+    const stages = project.stages.map((st, idx) => ({
       ...st,
+      deliverables: resolveMockStageDeliverables(
+        project.overview.id,
+        st,
+        project.experiments,
+        mentorScope,
+      ),
       planning_basis:
         st.planning_basis || `紧扣科研规划主线推进第 ${idx + 1} 阶段核心任务`,
       quick_validation:
@@ -1719,8 +1904,8 @@ export const planningAndExecHandlers = [
         `围绕「${st.title}」严格控制对比变量，输出可复现指标记录与阶段成果文件。`,
     }));
     return ok({
-      project_id: resolved.project.overview.id,
-      current_version: resolved.project.schedule_version,
+      project_id: project.overview.id,
+      current_version: project.schedule_version,
       stages,
     });
   }),
@@ -1862,13 +2047,13 @@ export const planningAndExecHandlers = [
 
     const nextStages = project.stages.map((st) => ({ ...st }));
     let syncedCount = 0;
-    const syncedCodes = new Set<string>();
+    const syncedExpIds = new Set<string>();
 
     for (const exp of latestMockArchives(project.experiments)) {
       const determinedStatus = mockArchiveStatus(exp);
       const filename = `${exp.exp_code}_${exp.version_tag}_实验档案结果.md`;
       if (findMockImportedArchiveStage(nextStages, exp, filename)) {
-        syncedCodes.add(exp.exp_code);
+        syncedExpIds.add(exp.id);
         continue;
       }
 
@@ -1913,12 +2098,12 @@ export const planningAndExecHandlers = [
       target.progress_note = deliverable.note || target.progress_note;
       getMockDb().deliverable_blobs[delivId] = { content: md, mime_type: 'text/markdown', filename };
       syncedCount++;
-      syncedCodes.add(exp.exp_code);
+      syncedExpIds.add(exp.id);
     }
 
-    if (body.auto_sync_mentor !== false) {
+    if (body.auto_sync_mentor === true) {
       for (const exp of project.experiments) {
-        if (syncedCodes.has(exp.exp_code) && !exp.synced_to_mentor) {
+        if (syncedExpIds.has(exp.id) && !exp.synced_to_mentor) {
           exp.synced_to_mentor = true;
           exp.synced_at = '刚刚';
         }
@@ -2077,17 +2262,92 @@ export const planningAndExecHandlers = [
     });
   }),
 
-  http.get('/api/v1/projects/:id/experiments', ({ request, params }) => {
+  // 阶段文件归档：按「课题:阶段」在内存中保存，与真实接口的行为保持一致
+  http.get('/api/v1/projects/:id/schedule/stages/:sid/files', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    if (!resolved.project.stages.some((s) => s.id === params.sid)) {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '找不到已授权的资源');
+    }
+    return ok(getMockDb().stage_files[`${params.id}:${params.sid}`] ?? []);
+  }),
+
+  http.post('/api/v1/projects/:id/schedule/stages/:sid/files', async ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
     if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
+    const stage = resolved.project.stages.find((s) => s.id === params.sid);
+    if (!stage) {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '找不到已授权的资源');
+    }
+    const form = await request.formData();
+    const file = form.get('file');
+    if (!(file instanceof File)) {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '请选择不超过 32MB 的成果文件');
+    }
+    const content = await file.text().catch(() => '');
+    const record: StageFileItem = {
+      id: `sf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      project_id: resolved.project.overview.id,
+      stage_id: stage.id,
+      file_name: file.name,
+      size_bytes: file.size || content.length,
+      mime_type: file.type || 'application/octet-stream',
+      note: String(form.get('note') ?? ''),
+      uploaded_by: 'student_lin',
+      created_at: new Date().toISOString(),
+    };
+    const db = getMockDb();
+    const key = `${params.id}:${params.sid}`;
+    db.stage_files[key] = [...(db.stage_files[key] ?? []), record];
+    db.deliverable_blobs[record.id] = {
+      content,
+      mime_type: record.mime_type,
+      filename: record.file_name,
+    };
+    return HttpResponse.json(
+      { code: 0, message: 'ok', trace_id: 'mock', data: record },
+      { status: 201 },
+    );
+  }),
+
+  http.get('/api/v1/projects/:id/schedule/stages/:sid/files/:fid', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const blob = getMockDb().deliverable_blobs[params.fid as string];
+    if (!blob) {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '找不到已授权的资源');
+    }
+    return new HttpResponse(blob.content, {
+      status: 200,
+      headers: { 'Content-Type': blob.mime_type },
+    });
+  }),
+
+  http.delete('/api/v1/projects/:id/schedule/stages/:sid/files/:fid', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
+    const db = getMockDb();
+    const key = `${params.id}:${params.sid}`;
+    const list = db.stage_files[key] ?? [];
+    if (!list.some((f) => f.id === params.fid)) {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '找不到已授权的资源');
+    }
+    db.stage_files[key] = list.filter((f) => f.id !== params.fid);
+    delete db.deliverable_blobs[params.fid as string];
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  http.get('/api/v1/projects/:id/experiments', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
     return ok(resolved.project.experiments);
   }),
 
   http.post('/api/v1/projects/:id/experiments', async ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
-    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
     const project = resolved.project;
     const body = (await request.json()) as {
       exp_code: string;
@@ -2099,26 +2359,23 @@ export const planningAndExecHandlers = [
       metrics: ExperimentItem['metrics'];
     };
 
-    const code = body.exp_code?.trim().toUpperCase();
-    if (!code || !body.title?.trim()) return fail(400, API_ERROR_CODES.BAD_REQUEST, '实验编号和标题不能为空');
-    const version = latestMockArchives(project.experiments).find((e) => e.exp_code.toUpperCase() === code)?.version_tag;
-    const parts = /^v(\d+)\.(\d+)$/.exec(version || '');
-    const versionTag = parts ? `v${parts[1]}.${Number(parts[2]) + 1}` : 'v1.0';
-    const id = `exp-${code.toLowerCase()}-${versionTag}-${Date.now().toString(36)}`;
+    const existingVersions = project.experiments.filter((e) => e.exp_code === body.exp_code);
+    const versionTag = computeNextExperimentVersion(existingVersions.map((e) => e.version_tag));
+    const id = `exp-${body.exp_code.toLowerCase()}-${versionTag.replace('.', '')}-${Date.now().toString(36)}`;
 
     const exp: ExperimentItem = {
       id,
       project_id: project.overview.id,
-      exp_code: code,
+      exp_code: body.exp_code,
       version_tag: versionTag,
-      title: body.title.trim(),
+      title: body.title,
       env_params: body.env_params,
       dataset_version: body.dataset_version,
-      dataset_verified: true,
+      dataset_verified: Boolean(body.dataset_version?.trim()),
       summary: body.summary,
       design_alert: body.design_alert,
       synced_to_mentor: false,
-      created_at: '刚刚',
+      created_at: `版本 ${versionTag}`,
       metrics: (body.metrics || []).map((m, idx) => ({
         ...m,
         id: `m-${id}-${idx}`,
@@ -2132,7 +2389,6 @@ export const planningAndExecHandlers = [
   http.get('/api/v1/projects/:id/experiments/:eid', ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
-    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
     const exp = resolved.project.experiments.find((e) => e.id === params.eid);
     if (!exp) return fail(404, API_ERROR_CODES.NOT_FOUND, '实验版本不存在');
     return ok(exp);
@@ -2141,129 +2397,180 @@ export const planningAndExecHandlers = [
   http.post('/api/v1/projects/:id/experiments/:eid/sync', ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
-    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
     const exp = resolved.project.experiments.find((e) => e.id === params.eid);
     if (!exp) return fail(404, API_ERROR_CODES.NOT_FOUND, '实验版本不存在');
-    exp.synced_to_mentor = true;
-    exp.synced_at ||= '刚刚';
+    if (!exp.synced_to_mentor) {
+      exp.synced_to_mentor = true;
+      exp.synced_at = '刚刚';
+    }
     return ok(exp);
   }),
 
   http.get('/api/v1/projects/:id/reports', ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
-    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
-    return ok(resolved.project.reports);
+    return ok(resolved.project.reports.map((r) => hydrateMockReport(resolved.project, r)));
   }),
 
   http.post('/api/v1/projects/:id/reports', async ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
-    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
-    const body = (await request.json()) as Partial<StageReport>;
-    if (!body.title?.trim()) return fail(400, API_ERROR_CODES.BAD_REQUEST, '报告标题不能为空');
-    const report: StageReport = {
+    const project = resolved.project;
+    const body = (await request.json()) as {
+      title?: string;
+      background_md?: string;
+      results_md?: string;
+      next_plan_md?: string;
+      bound_paper_ids?: string[];
+      bound_exp_versions?: string[];
+    };
+    const title = (body.title ?? '').trim();
+    if (!title) {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '报告标题不能为空');
+    }
+    const baseReport: StageReport = {
       id: `rep-${Date.now().toString(36)}`,
-      project_id: resolved.project.overview.id,
-      title: body.title.trim(),
+      project_id: project.overview.id,
+      title,
       background_md: body.background_md ?? '',
       results_md: body.results_md ?? '',
       next_plan_md: body.next_plan_md ?? '',
-      bound_paper_ids: [], bound_paper_labels: [], bound_exp_versions: [],
-      review_status: 'draft', citations: [],
+      bound_paper_ids: body.bound_paper_ids ?? [],
+      bound_paper_labels: [],
+      bound_exp_versions: body.bound_exp_versions ?? [],
+      review_status: 'draft',
+      citations: [],
     };
-    resolved.project.reports.unshift(report);
-    return ok(report, 201);
+    const hydrated = hydrateMockReport(project, baseReport);
+    project.reports.unshift(hydrated);
+    return ok(hydrated, 201);
   }),
 
   http.post('/api/v1/projects/:id/reports/generate', async ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
-    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
     const project = resolved.project;
     const body = (await request.json().catch(() => ({}))) as {
       paper_ids?: string[];
       experiment_ids?: string[];
     };
+
     const readyPapers = project.papers.filter((p) => p.parse_status === 'ready');
-    const papers = body.paper_ids?.length ? readyPapers.filter((p) => body.paper_ids?.includes(p.id)) : readyPapers.slice(0, 3);
-    const experiments = body.experiment_ids?.length
-      ? project.experiments.filter((e) => body.experiment_ids?.includes(e.id))
-      : latestMockArchives(project.experiments);
-    if (body.paper_ids?.length && papers.length !== new Set(body.paper_ids).size) {
-      return fail(400, API_ERROR_CODES.BAD_REQUEST, '报告所选文献不存在或尚未就绪');
-    }
-    if (body.experiment_ids?.length && experiments.length !== new Set(body.experiment_ids).size) {
-      return fail(400, API_ERROR_CODES.BAD_REQUEST, '报告所选实验版本不存在');
-    }
-    const citations: StageReport['citations'] = [];
-    const evidence = papers.map((p) => {
-      const page = project.paper_pages[p.id]?.find((item) => item.content.trim());
-      if (!page) return `- ${p.title}：待核对原文。`;
-      const label = `${p.code} p.${page.page_no}`;
-      citations.push({ kind: 'paper', target_id: p.id, page_no: page.page_no, label, excerpt: page.content.slice(0, 96), verified: true });
-      return `- [[paper:${p.id}:${page.page_no}|${label}]] ${page.content.slice(0, 150)}`;
+    const selectedPapers =
+      body.paper_ids && body.paper_ids.length > 0
+        ? readyPapers.filter((p) => body.paper_ids!.includes(p.id))
+        : readyPapers.slice(0, 3);
+
+    const selectedExps =
+      body.experiment_ids && body.experiment_ids.length > 0
+        ? project.experiments.filter((e) => body.experiment_ids!.includes(e.id))
+        : project.experiments;
+
+    const paperAnchorParts = selectedPapers.map((p) => {
+      const firstPage = project.paper_pages[p.id]?.[0]?.page_no ?? 1;
+      return `${p.code} 关注「${p.focus}」 [[paper:${p.id}:${firstPage}|${p.code} p.${firstPage}]]`;
     });
-    const results = experiments.map((e) => {
-      const label = `实验 ${e.exp_code} ${e.version_tag}`;
-      citations.push({ kind: 'experiment', target_id: e.id, version_tag: e.version_tag, label, excerpt: e.summary, verified: true });
-      return `- [[exp:${e.id}:${e.version_tag}|${label}]] ${e.summary}`;
-    });
-    const report: StageReport = {
+
+    const expRefs = selectedExps.map((e) => `${e.exp_code} ${e.version_tag}`);
+    const expAnchorParts = selectedExps.map(
+      (e) =>
+        `完成 ${e.title}（${e.dataset_version || '标准评测集'}），${e.summary || '已记录对照指标'} [[exp:${e.id}:${e.version_tag}|实验 ${e.exp_code} ${e.version_tag}]]。`,
+    );
+
+    const baseReport: StageReport = {
       id: `rep-${Date.now().toString(36)}`,
       project_id: project.overview.id,
-      title: `${project.overview.name} · 阶段报告`,
-      background_md: `${project.overview.research_question}\n\n${evidence.join('\n') || '待补充文献证据。'}`,
-      results_md: results.join('\n') || '待补充实验结果。',
-      next_plan_md: project.stages.filter((s) => s.status !== 'done').map((s) => `- ${s.title}（${s.week_range}）`).join('\n'),
-      bound_paper_ids: papers.map((p) => p.id),
-      bound_paper_labels: papers.map((p) => p.code),
-      bound_exp_versions: experiments.map((e) => `${e.exp_code} ${e.version_tag}`),
-      model_used: 'local-template',
+      title: `${project.overview.name}阶段研究报告草稿`,
+      background_md: `围绕课题核心研究问题「${project.overview.research_question}」开展文献调研与基线对比。${
+        paperAnchorParts.length > 0 ? ` ${paperAnchorParts.join('；')}。` : ''
+      }`,
+      results_md:
+        expAnchorParts.length > 0
+          ? expAnchorParts.join(' ')
+          : '当前所选范围暂无已归档实验版本，待完成基线复现后补充定量对比指标。',
+      next_plan_md: '下一阶段将补齐单变量消融实验与统计显著性检验，并更新阶段文档。',
+      bound_paper_ids: selectedPapers.map((p) => p.id),
+      bound_paper_labels: selectedPapers.map((p) => p.code),
+      bound_exp_versions: expRefs,
       review_status: 'draft',
-      citations,
+      citations: [],
     };
-    project.reports.unshift(report);
-    return ok(report, 201);
+    const hydrated = hydrateMockReport(project, baseReport);
+    project.reports.unshift(hydrated);
+    return ok(hydrated, 201);
   }),
 
   http.put('/api/v1/projects/:id/reports/:rid', async ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
-    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
-    const rep = resolved.project.reports.find((r) => r.id === params.rid);
-    if (!rep) return fail(404, API_ERROR_CODES.NOT_FOUND, '报告不存在');
-    if (rep.review_status !== 'draft') {
+    const idx = resolved.project.reports.findIndex((r) => r.id === params.rid);
+    if (idx === -1) return fail(404, API_ERROR_CODES.NOT_FOUND, '报告不存在');
+    const current = hydrateMockReport(resolved.project, resolved.project.reports[idx]!);
+    if (current.review_status !== 'draft') {
       return fail(409, API_ERROR_CODES.CONFLICT, '已提交的报告处于冻结只读状态');
     }
-    const body = (await request.json()) as Partial<StageReport>;
-    if (body.title !== undefined) {
-      if (!body.title.trim()) return fail(400, API_ERROR_CODES.BAD_REQUEST, '报告标题不能为空');
-      rep.title = body.title.trim();
+    const body = (await request.json()) as Partial<StageReport> & {
+      expected_stage_id?: string;
+      expected_title?: string;
+      expected_background_md?: string;
+      expected_results_md?: string;
+      expected_next_plan_md?: string;
+      expected_bound_paper_ids?: string[];
+      expected_bound_exp_versions?: string[];
+    };
+    if (!matchesMockExpectedDraft(current, body)) {
+      return fail(
+        409,
+        API_ERROR_CODES.CONFLICT,
+        '报告草稿已被其他窗口更新，请刷新核对最新内容后再保存',
+      );
     }
-    for (const field of ['background_md', 'results_md', 'next_plan_md'] as const) {
-      if (body[field] !== undefined) rep[field] = body[field];
-    }
-    return ok(rep);
+    const nextDraft: StageReport = {
+      ...current,
+      ...(body.stage_id !== undefined ? { stage_id: body.stage_id } : {}),
+      ...(body.title !== undefined ? { title: body.title.trim() } : {}),
+      ...(body.background_md !== undefined ? { background_md: body.background_md } : {}),
+      ...(body.results_md !== undefined ? { results_md: body.results_md } : {}),
+      ...(body.next_plan_md !== undefined ? { next_plan_md: body.next_plan_md } : {}),
+      ...(body.bound_paper_ids !== undefined ? { bound_paper_ids: body.bound_paper_ids } : {}),
+      ...(body.bound_exp_versions !== undefined
+        ? { bound_exp_versions: body.bound_exp_versions }
+        : {}),
+    };
+    const updated = hydrateMockReport(resolved.project, nextDraft);
+    resolved.project.reports[idx] = updated;
+    return ok(updated);
   }),
 
-  http.post('/api/v1/projects/:id/reports/:rid/submit', ({ request, params }) => {
+  http.post('/api/v1/projects/:id/reports/:rid/submit', async ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
-    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
-    const rep = resolved.project.reports.find((r) => r.id === params.rid);
-    if (!rep) return fail(404, API_ERROR_CODES.NOT_FOUND, '报告不存在');
-    if (rep.review_status === 'draft') {
-      rep.review_status = 'submitted';
-      rep.submitted_at = '刚刚';
-      for (const exp of resolved.project.experiments) {
-        if (!exp.synced_to_mentor && rep.bound_exp_versions.includes(`${exp.exp_code} ${exp.version_tag}`)) {
-          exp.synced_to_mentor = true;
-          exp.synced_at = '刚刚';
-        }
-      }
+    const idx = resolved.project.reports.findIndex((r) => r.id === params.rid);
+    if (idx === -1) return fail(404, API_ERROR_CODES.NOT_FOUND, '报告不存在');
+    const current = hydrateMockReport(resolved.project, resolved.project.reports[idx]!);
+    const body = (await request.json().catch(() => ({}))) as {
+      expected_stage_id?: string;
+      expected_title?: string;
+      expected_background_md?: string;
+      expected_results_md?: string;
+      expected_next_plan_md?: string;
+      expected_bound_paper_ids?: string[];
+      expected_bound_exp_versions?: string[];
+    };
+    if (!matchesMockExpectedDraft(current, body)) {
+      return fail(
+        409,
+        API_ERROR_CODES.CONFLICT,
+        '报告草稿已被其他窗口更新，请刷新核对最新内容后再提交',
+      );
     }
-    return ok(rep);
+    const nextReport: StageReport =
+      current.review_status === 'draft'
+        ? { ...current, review_status: 'submitted', submitted_at: '刚刚' }
+        : current;
+    const hydrated = hydrateMockReport(resolved.project, nextReport);
+    resolved.project.reports[idx] = hydrated;
+    return ok(hydrated);
   }),
 
   http.get('/api/v1/projects/:id/recommendations', ({ request, params }) => {

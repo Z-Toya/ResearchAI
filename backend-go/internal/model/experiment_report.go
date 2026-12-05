@@ -34,6 +34,7 @@ func (ExperimentMetric) TableName() string { return "experiment_metrics" }
 type StageReport struct {
 	ID                   string  `gorm:"column:id;primaryKey" json:"id"`
 	ProjectID            string  `gorm:"column:project_id" json:"project_id"`
+	StageID              string  `gorm:"column:stage_id" json:"stage_id"` // 所属排期阶段，空字符串表示未绑定
 	Title                string  `gorm:"column:title" json:"title"`
 	BackgroundMd         string  `gorm:"column:background_md" json:"background_md"`
 	ResultsMd            string  `gorm:"column:results_md" json:"results_md"`

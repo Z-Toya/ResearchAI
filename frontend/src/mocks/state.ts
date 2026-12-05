@@ -1,7 +1,10 @@
 import type {
+  ExperimentItem,
   MentorOverviewResponse,
   PlanStageItem,
   RouterMetricsResponse,
+  StageDeliverable,
+  StageFileItem,
   TopicChangeItem,
   UserProfile,
 } from '@/types/domain';
@@ -17,6 +20,7 @@ export interface MockDbState {
   router_metrics: RouterMetricsResponse;
   in_flight_qa_keys: Set<string>;
   deliverable_blobs: Record<string, { content: string; mime_type: string; filename: string }>;
+  stage_files: Record<string, StageFileItem[]>;
   topic_history: Record<string, TopicChangeItem[]>;
 }
 
@@ -58,8 +62,47 @@ function createInitialState(): MockDbState {
     router_metrics: deepClone(ROUTER_METRICS_SEED),
     in_flight_qa_keys: new Set<string>(),
     deliverable_blobs: {},
+    stage_files: {},
     topic_history: {},
   };
+}
+
+export function resolveMockStageDeliverables(
+  projectId: string,
+  stage: PlanStageItem,
+  experiments: ExperimentItem[],
+  onlySyncedExps: boolean,
+): StageDeliverable[] {
+  const db = getMockDb();
+  const stageFiles = db.stage_files[`${projectId}:${stage.id}`] ?? [];
+  const merged: StageDeliverable[] = [...(stage.deliverables ?? [])];
+  const seen = new Set(merged.map((d) => d.id));
+  for (const sf of stageFiles) {
+    if (seen.has(sf.id)) continue;
+    seen.add(sf.id);
+    merged.push({
+      id: sf.id,
+      stage_id: sf.stage_id,
+      filename: sf.file_name,
+      mime_type: sf.mime_type || 'application/octet-stream',
+      size_bytes: sf.size_bytes,
+      note: sf.note || undefined,
+      source_type: 'upload',
+      uploaded_at: sf.created_at || '刚刚',
+      file_url: `/api/v1/projects/${projectId}/schedule/stages/${sf.stage_id}/files/${sf.id}`,
+    });
+  }
+  if (!onlySyncedExps) return merged;
+  const syncedExpIds = new Set(
+    experiments.filter((exp) => exp.synced_to_mentor).map((exp) => exp.id),
+  );
+  return merged.filter((d) => {
+    const expId = (d.source_exp_id ?? '').trim();
+    if (d.source_type === 'archive' || expId !== '') {
+      return expId !== '' && syncedExpIds.has(expId);
+    }
+    return true;
+  });
 }
 
 export function recordMockTopicChange(projectId: string, item: TopicChangeItem): void {

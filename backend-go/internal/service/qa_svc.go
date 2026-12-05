@@ -262,7 +262,8 @@ func (s QAConvertService) ConvertMessage(ctx context.Context, projectID, message
 	if target == "note" {
 		notes := s.Notes
 		if notes == nil {
-			notes = DefaultNoteService{DB: s.DB}
+			// 成员 4 的完整实现已合入：未注入时回退到它，而不是只实现旧接口的占位实现。
+			notes = NewNoteService(s.DB, NewEvidenceService(s.DB))
 		}
 		id, err := notes.CreateFromQA(ctx, projectID, messageID)
 		if err != nil {

@@ -183,8 +183,55 @@ func TestArchiveMaterialSyncEditableScheduleAndMentorVisibility(t *testing.T) {
 		}
 	}
 
-	// 5. Mentor sees BOTH the experimental result files on the schedule stages AND the synced experiment metrics,
-	//    and can download the student's edited result file!
+	// Upload a #9 stage_files attachment on E03 and verify it bridges into MentorInspect while unsynced E03 archive stays hidden.
+	var sfBuf bytes.Buffer
+	sfW := multipart.NewWriter(&sfBuf)
+	sfPart, _ := sfW.CreateFormFile("file", "E03_stage_archive_chart.pdf")
+	_, _ = sfPart.Write([]byte("%PDF-1.4\nmock stage archive pdf\n"))
+	_ = sfW.WriteField("note", "阶段归档页直接上传的补充 PDF")
+	_ = sfW.Close()
+	sfReq := httptest.NewRequest("POST", "/api/v1/projects/proj-a/schedule/stages/"+e03Stage.ID+"/files", &sfBuf)
+	sfReq.Header.Set("Content-Type", sfW.FormDataContentType())
+	sfReq.Header.Set("Authorization", "Bearer "+stu)
+	sfReq.Header.Set("X-Project-ID", "proj-a")
+	sfRR := httptest.NewRecorder()
+	srv.ServeHTTP(sfRR, sfReq)
+	if sfRR.Code != 201 {
+		t.Fatalf("POST stage_files failed: %d %s", sfRR.Code, sfRR.Body.String())
+	}
+
+	// 5. Entering schedule does NOT share unsynced E03 or its archive deliverable summary/file with mentor yet!
+	dlBeforeSyncReq := httptest.NewRequest("GET", autoDeliv.FileURL, nil)
+	dlBeforeSyncReq.Header.Set("Authorization", "Bearer "+mentor)
+	dlBeforeSyncReq.Header.Set("X-Project-ID", "proj-a")
+	dlBeforeSyncRR := httptest.NewRecorder()
+	srv.ServeHTTP(dlBeforeSyncRR, dlBeforeSyncReq)
+	if dlBeforeSyncRR.Code != 404 {
+		t.Fatalf("mentor must NOT download unsynced archive deliverable (%d): %q", dlBeforeSyncRR.Code, dlBeforeSyncRR.Body.String())
+	}
+	_, mInspBefore := decodeEnvelope[service.MentorInspectDTO](t, call("GET", "/projects/proj-a/mentor/experiments", "", mentor, "proj-a"))
+	sawStageFile := false
+	for _, st := range mInspBefore.Stages {
+		if st.TaskCode == "E03" {
+			for _, d := range st.Deliverables {
+				if d.SourceType == "archive" {
+					t.Fatalf("unsynced archive deliverable leaked to mentor inspect: %+v", d)
+				}
+				if d.Filename == "E03_stage_archive_chart.pdf" {
+					sawStageFile = true
+				}
+			}
+		}
+	}
+	if !sawStageFile {
+		t.Fatalf("expected #9 stage_files upload to appear in mentor stage deliverables")
+	}
+
+	// Once student shares E03 v1.0 via #9's POST /experiments/:eid/sync, mentor can inspect & download it!
+	if rShare := call("POST", "/projects/proj-a/experiments/"+autoDeliv.SourceExpID+"/sync", "{}", stu, "proj-a"); rShare.Code != 200 {
+		t.Fatalf("POST experiments/:eid/sync failed: %d %s", rShare.Code, rShare.Body)
+	}
+
 	dlReq := httptest.NewRequest("GET", autoDeliv.FileURL, nil)
 	dlReq.Header.Set("Authorization", "Bearer "+mentor)
 	dlReq.Header.Set("X-Project-ID", "proj-a")
@@ -246,6 +293,7 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 		}
 	}
 
+	// Default sync-archives ({}) enters schedule WITHOUT sharing with mentor ("入排期不等于分享").
 	res := call("POST", "/projects/"+project+"/schedule/sync-archives", "{}", student, project)
 	if res.Code != 200 {
 		t.Fatalf("sync-archives failed: %d %s", res.Code, res.Body)
@@ -258,11 +306,38 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 	if err := api.DB.Where("id = ?", latestExp.ID).Take(&gotLatest).Error; err != nil {
 		t.Fatal(err)
 	}
+	if gotOld.SyncedToMentor || gotLatest.SyncedToMentor {
+		t.Fatalf("default sync-archives must NOT share unsynced experiments with mentor: old=%v latest=%v", gotOld.SyncedToMentor, gotLatest.SyncedToMentor)
+	}
+	_, mOvBefore := decodeEnvelope[service.MentorOverviewDTO](t, call("GET", "/mentor/overview", "", mentor, ""))
+	for _, n := range mOvBefore.Notifications {
+		if strings.Contains(n.Title, "E55") || strings.Contains(n.Detail, "E55") {
+			t.Fatalf("unsynced E55 archive summary leaked into mentor overview notifications: %+v", n)
+		}
+	}
+	_, mSchedBefore := decodeEnvelope[service.ScheduleResponseDTO](t, call("GET", "/projects/"+project+"/schedule", "", mentor, project))
+	for _, st := range mSchedBefore.Stages {
+		if st.TaskCode == "E55" && (len(st.Deliverables) > 0 || strings.Contains(st.ProgressNote, "正式实验")) {
+			t.Fatalf("unsynced E55 deliverable/note leaked on mentor GET /schedule: %+v", st)
+		}
+	}
+
+	// Explicit auto_sync_mentor=true shares ONLY the current version (v1.1), keeping v1.0 private.
+	resExplicit := call("POST", "/projects/"+project+"/schedule/sync-archives", `{"auto_sync_mentor":true}`, student, project)
+	if resExplicit.Code != 200 {
+		t.Fatalf("explicit sync-archives failed: %d %s", resExplicit.Code, resExplicit.Body)
+	}
+	if err := api.DB.Where("id = ?", oldExp.ID).Take(&gotOld).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := api.DB.Where("id = ?", latestExp.ID).Take(&gotLatest).Error; err != nil {
+		t.Fatal(err)
+	}
 	if gotOld.SyncedToMentor {
 		t.Fatalf("older experiment version %s should NOT be auto-synced to mentor", gotOld.VersionTag)
 	}
 	if !gotLatest.SyncedToMentor {
-		t.Fatalf("latest experiment version %s should be auto-synced to mentor", gotLatest.VersionTag)
+		t.Fatalf("latest experiment version %s should be synced when auto_sync_mentor=true", gotLatest.VersionTag)
 	}
 
 	_, shared := decodeEnvelope[[]service.ExperimentDTO](t, call("GET", "/projects/"+project+"/mentor/experiments?raw=1", "", mentor, project))

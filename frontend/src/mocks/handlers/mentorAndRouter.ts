@@ -1,6 +1,11 @@
 import { http } from 'msw';
 import { ROUTER_SIMULATION_PRESETS } from '@/mocks/fixtures/router';
-import { getMockDb, recomputeProjectStats, saveMockScheduleVersion } from '@/mocks/state';
+import {
+  getMockDb,
+  recomputeProjectStats,
+  resolveMockStageDeliverables,
+  saveMockScheduleVersion,
+} from '@/mocks/state';
 import { API_ERROR_CODES } from '@/types/api';
 import type {
   MentorFeedback,
@@ -94,8 +99,14 @@ export const mentorAndRouterHandlers = [
           });
         }
         for (const st of sp.stages) {
-          deliverableCount += st.deliverables?.length ?? 0;
-          for (const d of st.deliverables ?? []) {
+          const visibleDelivs = resolveMockStageDeliverables(
+            pid,
+            st,
+            sp.experiments,
+            true,
+          );
+          deliverableCount += visibleDelivs.length;
+          for (const d of visibleDelivs) {
             stuNotices.push({
               id: `deliv:${pid}:${st.id}:${d.id}`,
               project_id: pid,
@@ -185,7 +196,12 @@ export const mentorAndRouterHandlers = [
             deliverable: st.deliverable,
             status: st.status,
             progress_note: st.progress_note,
-            deliverables: st.deliverables ?? [],
+            deliverables: resolveMockStageDeliverables(
+              primaryProjId,
+              st,
+              proj.experiments,
+              true,
+            ),
           })),
         };
       })
@@ -263,7 +279,15 @@ export const mentorAndRouterHandlers = [
       related_projects: relatedProjects,
       completion_pct: project.overview.completion_pct,
       current_version: project.schedule_version,
-      stages: project.stages,
+      stages: project.stages.map((st) => ({
+        ...st,
+        deliverables: resolveMockStageDeliverables(
+          project.overview.id,
+          st,
+          project.experiments,
+          true,
+        ),
+      })),
       schedule_versions: project.plan_versions,
       paper_count: project.papers.filter((p) => p.parse_status !== 'deleted').length,
       proposal_deadline: project.planning_config.proposal_deadline,

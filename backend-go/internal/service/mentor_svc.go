@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"researchai/internal/config"
 	"researchai/internal/model"
 )
 
@@ -82,63 +83,6 @@ type MentorOverviewDTO struct {
 	UnreadNotificationCount int                               `json:"unread_notification_count"`
 	Notifications           []MentorSubmissionNotificationDTO `json:"notifications,omitempty"`
 	Students                []MentorStudentProgressDTO        `json:"students"`
-}
-
-type ExperimentMetricDTO struct {
-	ID         string  `json:"id"`
-	GroupName  string  `json:"group_name"`
-	RecallAt10 float64 `json:"recall_at_10"`
-	RankAcc    float64 `json:"rank_acc"`
-	LatencyMS  float64 `json:"latency_ms"`
-	RemarkTag  string  `json:"remark_tag"`
-	IsOurs     bool    `json:"is_ours"`
-}
-
-type ExperimentDTO struct {
-	ID              string                `json:"id"`
-	ProjectID       string                `json:"project_id"`
-	ExpCode         string                `json:"exp_code"`
-	VersionTag      string                `json:"version_tag"`
-	Title           string                `json:"title"`
-	EnvParams       string                `json:"env_params"`
-	DatasetVersion  string                `json:"dataset_version"`
-	DatasetVerified bool                  `json:"dataset_verified"`
-	Summary         string                `json:"summary"`
-	DesignAlert     string                `json:"design_alert,omitempty"`
-	SyncedToMentor  bool                  `json:"synced_to_mentor"`
-	SyncedAt        string                `json:"synced_at,omitempty"`
-	CreatedAt       string                `json:"created_at"`
-	Metrics         []ExperimentMetricDTO `json:"metrics"`
-}
-
-type CitationDTO struct {
-	Kind          string `json:"kind"`
-	TargetID      string `json:"target_id"`
-	Label         string `json:"label"`
-	PageNo        *int   `json:"page_no,omitempty"`
-	VersionTag    string `json:"version_tag,omitempty"`
-	Excerpt       string `json:"excerpt"`
-	Verified      bool   `json:"verified"`
-	SourceRemoved bool   `json:"source_removed,omitempty"`
-}
-
-type StageReportDTO struct {
-	ID               string        `json:"id"`
-	ProjectID        string        `json:"project_id"`
-	Title            string        `json:"title"`
-	BackgroundMd     string        `json:"background_md"`
-	ResultsMd        string        `json:"results_md"`
-	NextPlanMd       string        `json:"next_plan_md"`
-	BoundPaperIDs    []string      `json:"bound_paper_ids"`
-	BoundPaperLabels []string      `json:"bound_paper_labels"`
-	BoundExpVersions []string      `json:"bound_exp_versions"`
-	PendingExpNote   string        `json:"pending_exp_note,omitempty"`
-	ModelUsed        string        `json:"model_used,omitempty"`
-	AISource         string        `json:"ai_source,omitempty"`
-	DeliverableCount int           `json:"deliverable_count,omitempty"`
-	ReviewStatus     string        `json:"review_status"`
-	SubmittedAt      string        `json:"submitted_at,omitempty"`
-	Citations        []CitationDTO `json:"citations"`
 }
 
 type MentorInspectDTO struct {
@@ -230,76 +174,24 @@ func floatDeref(p *float64) float64 {
 	return *p
 }
 
+// loadSyncedExperiments reads only experiments the student shared, through #9's experiment service.
 func (m *MentorManager) loadSyncedExperiments(ctx context.Context, projectID string) ([]ExperimentDTO, error) {
-	var rows []model.Experiment
-	if err := m.DB.WithContext(ctx).
-		Where("project_id = ? AND synced_to_mentor = ?", projectID, true).
-		Order("exp_code, version_tag").
-		Find(&rows).Error; err != nil {
+	out, err := NewExperimentService(m.DB).ListSyncedExperiments(ctx, projectID)
+	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 {
-		return []ExperimentDTO{}, nil
-	}
-	ids := make([]string, 0, len(rows))
-	for _, r := range rows {
-		ids = append(ids, r.ID)
-	}
-	var metricRows []model.ExperimentMetric
-	if err := m.DB.WithContext(ctx).
-		Where("project_id = ? AND experiment_id IN ?", projectID, ids).
-		Order("id").
-		Find(&metricRows).Error; err != nil {
-		return nil, err
-	}
-	byExp := make(map[string][]ExperimentMetricDTO, len(rows))
-	for _, mr := range metricRows {
-		byExp[mr.ExperimentID] = append(byExp[mr.ExperimentID], ExperimentMetricDTO{
-			ID:         mr.ID,
-			GroupName:  mr.GroupName,
-			RecallAt10: floatDeref(mr.RecallAt10),
-			RankAcc:    floatDeref(mr.RankAcc),
-			LatencyMS:  floatDeref(mr.LatencyMS),
-			RemarkTag:  mr.RemarkTag,
-			IsOurs:     mr.IsOurs,
-		})
-	}
-	out := make([]ExperimentDTO, 0, len(rows))
-	for _, r := range rows {
-		metrics := byExp[r.ID]
-		if metrics == nil {
-			metrics = []ExperimentMetricDTO{}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].ExpCode != out[j].ExpCode {
+			return out[i].ExpCode < out[j].ExpCode
 		}
-		syncedAt := strVal(r.SyncedAt)
-		out = append(out, ExperimentDTO{
-			ID:              r.ID,
-			ProjectID:       r.ProjectID,
-			ExpCode:         r.ExpCode,
-			VersionTag:      r.VersionTag,
-			Title:           r.Title,
-			EnvParams:       r.EnvParams,
-			DatasetVersion:  r.DatasetVersion,
-			DatasetVerified: r.DatasetVerified,
-			Summary:         r.Summary,
-			DesignAlert:     r.DesignAlert,
-			SyncedToMentor:  r.SyncedToMentor,
-			SyncedAt:        syncedAt,
-			CreatedAt:       syncedAt,
-			Metrics:         metrics,
-		})
-	}
+		return out[i].VersionTag < out[j].VersionTag
+	})
 	return out, nil
 }
 
+// loadSubmittedReports reads frozen reports only, through #9's report service.
 func (m *MentorManager) loadSubmittedReports(ctx context.Context, projectID string) ([]StageReportDTO, error) {
-	var rows []model.StageReport
-	if err := m.DB.WithContext(ctx).
-		Where("project_id = ? AND review_status <> ?", projectID, "draft").
-		Order("submitted_at DESC, id DESC").
-		Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	return hydrateStageReports(ctx, m.DB, projectID, rows)
+	return NewReportService(m.DB, config.Config{}, nil, nil, nil, nil).ListSubmittedReports(ctx, projectID)
 }
 
 func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (MentorOverviewDTO, error) {
@@ -372,16 +264,29 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 			}
 		}
 
+		syncedExps, _ := m.loadSyncedExperiments(ctx, r.ProjectID)
+		submittedReps, _ := m.loadSubmittedReports(ctx, r.ProjectID)
+		syncedExpSet := make(map[string]bool, len(syncedExps))
+		for _, exp := range syncedExps {
+			syncedExpSet[exp.ID] = true
+		}
+
 		var stages []model.PlanStage
 		_ = m.DB.WithContext(ctx).Scopes(model.ScopeByProject(r.ProjectID)).Find(&stages).Error
 		sortPlanStages(stages)
+		stageFilesByStage := loadProjectStageFiles(m.DB.WithContext(ctx), r.ProjectID)
 		stageSummaries := make([]MentorStageSummaryDTO, 0, len(stages))
 		activeStageNote := ""
 		hasRefining := false
 		deliverableCount := 0
 		for _, st := range stages {
-			delivs := parseStageDeliverables(r.ProjectID, st.ID, st.DeliverablesJSON)
+			merged := mergeStageDeliverables(parseStageDeliverables(r.ProjectID, st.ID, st.DeliverablesJSON), stageFilesByStage[st.ID])
+			delivs, hidUnsynced := filterDeliverablesForScope(merged, true, syncedExpSet)
 			deliverableCount += len(delivs)
+			stageNote := st.ProgressNote
+			if hidUnsynced && len(delivs) == 0 {
+				stageNote = defaultProgressNote(st.Status)
+			}
 			stageSummaries = append(stageSummaries, MentorStageSummaryDTO{
 				ID:           st.ID,
 				TaskCode:     st.TaskCode,
@@ -389,19 +294,16 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 				WeekRange:    st.WeekRange,
 				Deliverable:  st.Deliverable,
 				Status:       st.Status,
-				ProgressNote: st.ProgressNote,
+				ProgressNote: stageNote,
 				Deliverables: delivs,
 			})
 			if st.Status == "in_progress" && activeStageNote == "" {
-				activeStageNote = fmt.Sprintf("%s：%s", st.TaskCode, st.ProgressNote)
+				activeStageNote = fmt.Sprintf("%s：%s", st.TaskCode, stageNote)
 			}
 			if st.Status == "refining" {
 				hasRefining = true
 			}
 		}
-
-		syncedExps, _ := m.loadSyncedExperiments(ctx, r.ProjectID)
-		submittedReps, _ := m.loadSubmittedReports(ctx, r.ProjectID)
 
 		var unreadCount int64
 		_ = m.DB.WithContext(ctx).Table("mentor_feedbacks").
@@ -452,7 +354,8 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 			})
 		}
 		for _, st := range stages {
-			delivs := parseStageDeliverables(r.ProjectID, st.ID, st.DeliverablesJSON)
+			merged := mergeStageDeliverables(parseStageDeliverables(r.ProjectID, st.ID, st.DeliverablesJSON), stageFilesByStage[st.ID])
+			delivs, _ := filterDeliverablesForScope(merged, true, syncedExpSet)
 			for _, d := range delivs {
 				unreviewed := latestFb.CreatedAt == "" || (d.UploadedAt != "" && d.UploadedAt > latestFb.CreatedAt)
 				stuNotifications = append(stuNotifications, MentorSubmissionNotificationDTO{
@@ -471,7 +374,7 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 			}
 		}
 		for _, exp := range syncedExps {
-			unreviewed := latestFb.CreatedAt == "" || (exp.SyncedAt != "" && exp.SyncedAt > latestFb.CreatedAt)
+			unreviewed := latestFb.CreatedAt == "" || (strVal(exp.SyncedAt) != "" && strVal(exp.SyncedAt) > latestFb.CreatedAt)
 			stuNotifications = append(stuNotifications, MentorSubmissionNotificationDTO{
 				ID:          fmt.Sprintf("exp:%s:%s:%s", r.ProjectID, exp.ID, exp.VersionTag),
 				ProjectID:   r.ProjectID,
@@ -482,12 +385,12 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 				Title:       fmt.Sprintf("同步了实验档案 %s (%s)「%s」", exp.ExpCode, exp.VersionTag, exp.Title),
 				Detail:      strings.TrimSpace(exp.Summary),
 				TargetPath:  fmt.Sprintf("/mentor/projects/%s/experiments/%s", r.ProjectID, exp.ID),
-				CreatedAt:   exp.SyncedAt,
+				CreatedAt:   strVal(exp.SyncedAt),
 				Unreviewed:  unreviewed,
 			})
 		}
 		for _, rep := range submittedReps {
-			unreviewed := rep.ReviewStatus == "submitted" || latestFb.CreatedAt == "" || (rep.SubmittedAt != "" && rep.SubmittedAt > latestFb.CreatedAt)
+			unreviewed := rep.ReviewStatus == "submitted" || latestFb.CreatedAt == "" || (strVal(rep.SubmittedAt) != "" && strVal(rep.SubmittedAt) > latestFb.CreatedAt)
 			stuNotifications = append(stuNotifications, MentorSubmissionNotificationDTO{
 				ID:          fmt.Sprintf("rep:%s:%s", r.ProjectID, rep.ID),
 				ProjectID:   r.ProjectID,
@@ -498,7 +401,7 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 				Title:       fmt.Sprintf("提交了阶段报告《%s》", rep.Title),
 				Detail:      strings.TrimSpace(rep.ResultsMd),
 				TargetPath:  fmt.Sprintf("/mentor/projects/%s/experiments?tab=reports&report=%s", r.ProjectID, rep.ID),
-				CreatedAt:   rep.SubmittedAt,
+				CreatedAt:   strVal(rep.SubmittedAt),
 				Unreviewed:  unreviewed,
 			})
 		}
@@ -581,8 +484,8 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 		}
 
 		latestUpdate := "阶段排期已更新"
-		if len(syncedExps) > 0 && syncedExps[len(syncedExps)-1].SyncedAt != "" {
-			latestUpdate = "实验同步：" + syncedExps[len(syncedExps)-1].SyncedAt
+		if len(syncedExps) > 0 && strVal(syncedExps[len(syncedExps)-1].SyncedAt) != "" {
+			latestUpdate = "实验同步：" + strVal(syncedExps[len(syncedExps)-1].SyncedAt)
 		} else if len(stages) > 0 {
 			latestUpdate = fmt.Sprintf("共 %d 项阶段任务（当前 %s）", len(stages), stages[0].PlanVersion)
 		} else {
@@ -811,8 +714,8 @@ func (m *MentorManager) GetProjectInspect(ctx context.Context, projectID string)
 	}
 
 	lastSynced := "暂无同步实验"
-	if len(exps) > 0 && exps[len(exps)-1].SyncedAt != "" {
-		lastSynced = exps[len(exps)-1].SyncedAt
+	if len(exps) > 0 && strVal(exps[len(exps)-1].SyncedAt) != "" {
+		lastSynced = strVal(exps[len(exps)-1].SyncedAt)
 	}
 
 	daysRemaining := 90

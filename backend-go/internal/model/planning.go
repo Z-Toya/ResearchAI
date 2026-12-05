@@ -69,3 +69,19 @@ type PlanVersion struct {
 }
 
 func (PlanVersion) TableName() string { return "plan_versions" }
+
+// StageFile is one result file a student archived under a schedule stage.
+type StageFile struct {
+	ID         string `gorm:"column:id;primaryKey" json:"id"`
+	ProjectID  string `gorm:"column:project_id" json:"project_id"`
+	StageID    string `gorm:"column:stage_id" json:"stage_id"`
+	FileName   string `gorm:"column:file_name" json:"file_name"`
+	StoredPath string `gorm:"column:stored_path" json:"-"`
+	SizeBytes  int64  `gorm:"column:size_bytes" json:"size_bytes"`
+	MimeType   string `gorm:"column:mime_type" json:"mime_type"`
+	Note       string `gorm:"column:note" json:"note"`
+	UploadedBy string `gorm:"column:uploaded_by" json:"uploaded_by"`
+	CreatedAt  string `gorm:"column:created_at" json:"created_at"`
+}
+
+func (StageFile) TableName() string { return "stage_files" }

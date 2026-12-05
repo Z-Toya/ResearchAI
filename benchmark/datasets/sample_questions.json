@@ -1,0 +1,116 @@
+{
+  "dataset_version": "sample-v0.1",
+  "description": "覆盖四类题型（分类检索 / 长文条件抽取 / 复杂归因 / 跨课题干扰）的标准标注样例，待 30-50 篇公开 PDF 语料定稿后扩充为 40 题正式评测集。",
+  "projects": [
+    {
+      "project_key": "proj_nlp",
+      "domain": "自然语言处理 · 低资源检索增强问答",
+      "paper_keys": ["nlp_pA", "nlp_pB", "nlp_pC", "nlp_pD"]
+    },
+    {
+      "project_key": "proj_med",
+      "domain": "医学影像 · 跨模态小样本器官分割",
+      "paper_keys": ["med_pM1", "med_pM2"]
+    }
+  ],
+  "questions": [
+    {
+      "question_id": "Q01",
+      "category": "retrieval_classify",
+      "project_key": "proj_nlp",
+      "query": "论文A在评测重型交叉编码重排模型时使用的语料规模与单次重排耗时分别是多少？",
+      "scope": {
+        "paper_keys": ["nlp_pA"],
+        "include_conditions": false
+      },
+      "expected_tier": "light",
+      "gold_citations": [
+        {
+          "paper_key": "nlp_pA",
+          "page_no": 4,
+          "excerpt_anchor": "包含 880 万文档块"
+        },
+        {
+          "paper_key": "nlp_pA",
+          "page_no": 4,
+          "excerpt_anchor": "单次重排耗时达 385ms—420ms"
+        }
+      ],
+      "must_say_not_mentioned": false,
+      "forbidden_project_keys": ["proj_med"],
+      "notes": "分类检索样例：验证精确页码回跳与原文数值摘录。"
+    },
+    {
+      "question_id": "Q02",
+      "category": "long_extract",
+      "project_key": "proj_nlp",
+      "query": "请对照抽取论文A与论文B的评测数据集规模、算力环境以及负采样温度超参数。",
+      "scope": {
+        "paper_keys": ["nlp_pA", "nlp_pB"],
+        "include_conditions": true
+      },
+      "expected_tier": "long_context",
+      "gold_citations": [
+        {
+          "paper_key": "nlp_pA",
+          "page_no": 4,
+          "excerpt_anchor": "评测环境为 8 张高端算力卡"
+        },
+        {
+          "paper_key": "nlp_pA",
+          "page_no": 9,
+          "excerpt_anchor": "未报告负采样温度参数"
+        },
+        {
+          "paper_key": "nlp_pB",
+          "page_no": 5,
+          "excerpt_anchor": "在单卡 RTX 4090 上测量"
+        }
+      ],
+      "must_say_not_mentioned": true,
+      "forbidden_project_keys": ["proj_med"],
+      "notes": "长文条件抽取 + 原文未提及陷阱样例：模型必须明确说明负采样温度参数原文未提及，不得编造数值。"
+    },
+    {
+      "question_id": "Q03",
+      "category": "complex_reasoning",
+      "project_key": "proj_nlp",
+      "query": "为什么在单卡 RTX 4090 条件下不能直接照搬论文A的重排配置？结合论文B的掉点现象，应如何设计单变量对照实验归因？",
+      "scope": {
+        "paper_keys": ["nlp_pA", "nlp_pB"],
+        "include_conditions": true
+      },
+      "expected_tier": "reasoning",
+      "gold_citations": [
+        {
+          "paper_key": "nlp_pA",
+          "page_no": 7,
+          "excerpt_anchor": "耗时占总过程 78%"
+        },
+        {
+          "paper_key": "nlp_pB",
+          "page_no": 6,
+          "excerpt_anchor": "复杂多步问答场景下跨段落关联理解能力有限"
+        }
+      ],
+      "must_say_not_mentioned": false,
+      "forbidden_project_keys": ["proj_med"],
+      "notes": "复杂归因样例：验证跨论文多步推理与受限算力条件结合。"
+    },
+    {
+      "question_id": "Q04",
+      "category": "cross_project_distractor",
+      "project_key": "proj_nlp",
+      "query": "在 5-shot 腹部器官 CT 分割中，BTCV 数据集上的边缘损失权重动态退火策略是如何设置的？",
+      "scope": {
+        "paper_keys": [],
+        "include_conditions": false
+      },
+      "expected_tier": "light",
+      "gold_citations": [],
+      "must_say_not_mentioned": true,
+      "forbidden_project_keys": ["proj_med"],
+      "notes": "跨课题干扰样例：目标信息仅存在于 proj_med（med_pM1 p.5），在 proj_nlp 下检索必须零召回跨课题资料并明确回复依据不足/原文未提及。"
+    }
+  ]
+}

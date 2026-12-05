@@ -114,7 +114,7 @@
       "compute_info": "8张高端算力卡",
       "focus": "提升复杂问题检索准确率",
       "limitation": "重型重排模型单次耗时达 385ms，普通显卡难运行",
-      "index_version": 0,
+      "index_version": 1,
       "project_id": "proj-a",
       "is_sample": true
     },
@@ -132,7 +132,7 @@
       "compute_info": "单卡 RTX 4090",
       "focus": "降低重排序计算开销与显存占用",
       "limitation": "复杂多步问答场景下准确率下降明显",
-      "index_version": 0,
+      "index_version": 1,
       "project_id": "proj-a",
       "is_sample": true
     },
@@ -150,7 +150,7 @@
       "compute_info": "2张 RTX 3090",
       "focus": "文档分段长度对检索完整性的影响",
       "limitation": "未结合查询重写做联合对照实验",
-      "index_version": 0,
+      "index_version": 1,
       "project_id": "proj-a",
       "is_sample": true
     },
@@ -168,7 +168,7 @@
       "compute_info": "4张高端算力卡",
       "focus": "将复杂问题拆解为多步子查询",
       "limitation": "多轮调用使整体计算开销增至 4.2 倍",
-      "index_version": 0,
+      "index_version": 1,
       "project_id": "proj-a",
       "is_sample": true
     },
@@ -186,7 +186,7 @@
       "compute_info": "4×V100",
       "focus": "提示框偏移鲁棒性",
       "limitation": "小器官边缘 Dice 偏低",
-      "index_version": 0,
+      "index_version": 1,
       "project_id": "proj-b",
       "is_sample": true
     },
@@ -204,7 +204,7 @@
       "compute_info": "2×RTX 3090",
       "focus": "跨模态特征对齐",
       "limitation": "显存峰值较高",
-      "index_version": 0,
+      "index_version": 1,
       "project_id": "proj-b",
       "is_sample": true
     }

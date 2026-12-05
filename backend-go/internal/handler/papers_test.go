@@ -216,7 +216,7 @@ func TestPaperUploadLifecycleAndPlanningIntegration(t *testing.T) {
 	if cmpRes.Code != 200 {
 		t.Fatalf("compare failed: %d %s", cmpRes.Code, cmpRes.Body)
 	}
-	_, cmpData := decodeEnvelope[service.PaperComparison](t, cmpRes)
+	_, cmpData := decodeEnvelope[service.PaperCompareResponse](t, cmpRes)
 	if len(cmpData.Rows) == 0 || !cmpData.Rows[0].Cells[0].Verified {
 		t.Fatalf("expected verified comparison cell against extracted PDF pages, got %+v", cmpData)
 	}
@@ -410,10 +410,25 @@ func TestLegacyWindowsPDFOriginalPathAndProjectDeleteDiskCleanup(t *testing.T) {
 		t.Fatalf("upload stage deliverable failed: %d %s", upDeliv.Code, upDeliv.Body)
 	}
 
+	// Also upload a #9 stage_files attachment (which holds a REFERENCES projects(id) foreign key).
+	upStageFile := uploadFile(
+		"/projects/"+proj.ID+"/schedule/stages/"+sched.Stages[0].ID+"/files",
+		student, proj.ID, "file", "stage_attachment.csv",
+		map[string]string{"note": "阶段外键附件测试"},
+		[]byte("group,recall\nours,86.1\n"),
+	)
+	if upStageFile.Code != 201 {
+		t.Fatalf("upload stage_file failed: %d %s", upStageFile.Code, upStageFile.Body)
+	}
+
 	pdfDir := filepath.Join(uploadDir, proj.ID)
+	stageFilesDir := filepath.Join(uploadDir, proj.ID, "stage-files", sched.Stages[0].ID)
 	delivDir := filepath.Join(uploadDir, "deliverables", proj.ID)
 	if _, err := os.Stat(filepath.Join(pdfDir, paperRes.PaperID+".pdf")); err != nil {
 		t.Fatalf("expected PDF on disk before project deletion: %v", err)
+	}
+	if entries, err := os.ReadDir(stageFilesDir); err != nil || len(entries) == 0 {
+		t.Fatalf("expected stage_files attachment on disk before project deletion: entries=%v err=%v", entries, err)
 	}
 	if entries, err := os.ReadDir(delivDir); err != nil || len(entries) == 0 {
 		t.Fatalf("expected deliverable files on disk before project deletion: entries=%v err=%v", entries, err)
@@ -427,10 +442,14 @@ func TestLegacyWindowsPDFOriginalPathAndProjectDeleteDiskCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Delete the project -> BOTH PDF dir and deliverables dir must be removed from disk, while proj-a stays untouched!
+	// Delete the project -> stage_files FK must not block deletion, and BOTH PDF/stage-files dir and deliverables dir must be removed from disk!
 	delRes := call("DELETE", "/projects/"+proj.ID, "", student, proj.ID)
 	if delRes.Code != 200 {
 		t.Fatalf("DELETE /projects/%s failed: %d %s", proj.ID, delRes.Code, delRes.Body)
+	}
+	var leftoverStageFiles int64
+	if err := api.DB.Table("stage_files").Where("project_id = ?", proj.ID).Count(&leftoverStageFiles).Error; err != nil || leftoverStageFiles != 0 {
+		t.Fatalf("expected 0 stage_files rows after project delete, got count=%d err=%v", leftoverStageFiles, err)
 	}
 	if _, err := os.Stat(pdfDir); !os.IsNotExist(err) {
 		t.Fatalf("expected PDF upload dir %s removed after project delete, stat err=%v", pdfDir, err)

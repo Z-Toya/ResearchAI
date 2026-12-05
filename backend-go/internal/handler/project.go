@@ -157,6 +157,7 @@ func (a *API) deleteProject(c *gin.Context) {
 			"experiment_metrics",
 			"experiments",
 			"stage_reports",
+			"stage_files",
 			"recommendations",
 			"mentor_feedbacks",
 			"notes",

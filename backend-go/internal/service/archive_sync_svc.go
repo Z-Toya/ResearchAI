@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -168,153 +167,9 @@ func loadProjectExperiments(ctx context.Context, db *gorm.DB, projectID string, 
 			Summary:         r.Summary,
 			DesignAlert:     r.DesignAlert,
 			SyncedToMentor:  r.SyncedToMentor,
-			SyncedAt:        syncedAt,
+			SyncedAt:        r.SyncedAt,
 			CreatedAt:       createdAt,
 			Metrics:         metrics,
-		})
-	}
-	return out, nil
-}
-
-func hydrateStageReports(ctx context.Context, db *gorm.DB, projectID string, rows []model.StageReport) ([]StageReportDTO, error) {
-	if len(rows) == 0 {
-		return []StageReportDTO{}, nil
-	}
-	var papers []model.Paper
-	if err := db.WithContext(ctx).Scopes(model.ScopeByProject(projectID)).Find(&papers).Error; err != nil {
-		return nil, err
-	}
-	paperByID := make(map[string]model.Paper, len(papers))
-	for _, p := range papers {
-		paperByID[p.ID] = p
-	}
-
-	var exps []model.Experiment
-	if err := db.WithContext(ctx).Scopes(model.ScopeByProject(projectID)).Find(&exps).Error; err != nil {
-		return nil, err
-	}
-	expByID := make(map[string]model.Experiment, len(exps))
-	for _, e := range exps {
-		expByID[e.ID] = e
-	}
-
-	var stages []model.PlanStage
-	if err := db.WithContext(ctx).Scopes(model.ScopeByProject(projectID)).Find(&stages).Error; err != nil {
-		return nil, err
-	}
-	totalDeliverables := 0
-	for _, st := range stages {
-		totalDeliverables += len(parseStoredDeliverables(st.DeliverablesJSON))
-	}
-
-	out := make([]StageReportDTO, 0, len(rows))
-	for _, r := range rows {
-		paperIDs := []string{}
-		_ = json.Unmarshal([]byte(r.BoundPaperIDsJSON), &paperIDs)
-		expVers := []string{}
-		_ = json.Unmarshal([]byte(r.BoundExpVersionsJSON), &expVers)
-		if expVers == nil {
-			expVers = []string{}
-		}
-
-		paperLabels := make([]string, 0, len(paperIDs))
-		boundPapers := uniqueReportIDs(paperIDs)
-		boundExperiments := uniqueReportIDs(expVers)
-		for _, pid := range paperIDs {
-			if p, ok := paperByID[pid]; ok && p.ParseStatus != "deleted" {
-				paperLabels = append(paperLabels, fmt.Sprintf("%s · %s", p.Code, truncateRunes(p.Title, 20)))
-			} else {
-				paperLabels = append(paperLabels, pid)
-			}
-		}
-
-		combinedText := r.BackgroundMd + "\n" + r.ResultsMd + "\n" + r.NextPlanMd
-		matches := reportCitationRe.FindAllStringSubmatch(combinedText, -1)
-		seenCite := map[string]bool{}
-		citations := make([]CitationDTO, 0, len(matches))
-		for _, m := range matches {
-			if len(m) < 4 {
-				continue
-			}
-			rawKind, targetRaw, label := m[1], m[2], m[3]
-			key := rawKind + ":" + targetRaw
-			if seenCite[key] {
-				continue
-			}
-			seenCite[key] = true
-
-			switch rawKind {
-			case "paper":
-				parts := strings.Split(targetRaw, ":")
-				pid := parts[0]
-				pageNo := 0
-				if len(parts) >= 2 {
-					if pn, err := strconv.Atoi(parts[1]); err == nil && pn > 0 {
-						pageNo = pn
-					}
-				}
-				p, exists := paperByID[pid]
-				removed := !exists || p.ParseStatus == "deleted" || p.ParseStatus == "deleting"
-				excerpt, verified := "原文页待核实", false
-				if exists && p.ParseStatus == "ready" && boundPapers[pid] && pageNo > 0 {
-					var pg model.PaperPage
-					err := db.WithContext(ctx).Where("project_id = ? AND paper_id = ? AND page_no = ?", projectID, pid, pageNo).Take(&pg).Error
-					if err == nil && strings.TrimSpace(pg.Content) != "" {
-						excerpt = truncateRunes(pg.Content, 96)
-						verified = true
-					} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-						return nil, err
-					}
-				}
-				pnCopy := pageNo
-				citations = append(citations, CitationDTO{
-					Kind:          "paper",
-					TargetID:      pid,
-					Label:         label,
-					PageNo:        &pnCopy,
-					Excerpt:       excerpt,
-					Verified:      verified,
-					SourceRemoved: removed,
-				})
-			case "exp":
-				parts := strings.Split(targetRaw, ":")
-				eid := parts[0]
-				verTag := ""
-				if len(parts) >= 2 {
-					verTag = parts[1]
-				}
-				e, exists := expByID[eid]
-				verified := exists && verTag == e.VersionTag && boundExperiments[reportExperimentLabel(e.ExpCode, e.VersionTag)]
-				excerpt := "实验版本待核实"
-				if verified {
-					excerpt = fmt.Sprintf("%s %s（%s）：%s", e.ExpCode, e.VersionTag, e.DatasetVersion, e.Summary)
-				}
-				citations = append(citations, CitationDTO{
-					Kind:       "experiment",
-					TargetID:   eid,
-					Label:      label,
-					VersionTag: verTag,
-					Excerpt:    excerpt,
-					Verified:   verified,
-				})
-			}
-		}
-
-		out = append(out, StageReportDTO{
-			ID:               r.ID,
-			ProjectID:        r.ProjectID,
-			Title:            r.Title,
-			BackgroundMd:     r.BackgroundMd,
-			ResultsMd:        r.ResultsMd,
-			NextPlanMd:       r.NextPlanMd,
-			BoundPaperIDs:    paperIDs,
-			BoundPaperLabels: paperLabels,
-			BoundExpVersions: expVers,
-			ModelUsed:        r.ModelUsed,
-			DeliverableCount: totalDeliverables,
-			ReviewStatus:     r.ReviewStatus,
-			SubmittedAt:      strVal(r.SubmittedAt),
-			Citations:        citations,
 		})
 	}
 	return out, nil
@@ -552,8 +407,8 @@ func selectLatestExperimentsByCode(all []ExperimentDTO) []ExperimentDTO {
 			byCode[code] = exp
 			continue
 		}
-		pMaj, pMin, pOk := parseVersionTag(prev.VersionTag)
-		cMaj, cMin, cOk := parseVersionTag(exp.VersionTag)
+		pMaj, pMin, pOk := parseScheduleVersionTag(prev.VersionTag)
+		cMaj, cMin, cOk := parseScheduleVersionTag(exp.VersionTag)
 		if (cOk && pOk && (cMaj > pMaj || (cMaj == pMaj && cMin >= pMin))) || (!pOk && exp.VersionTag >= prev.VersionTag) {
 			byCode[code] = exp
 		}
@@ -566,13 +421,17 @@ func selectLatestExperimentsByCode(all []ExperimentDTO) []ExperimentDTO {
 }
 
 func (s *ScheduleManager) InspectArchiveMaterials(ctx context.Context, projectID string) (ArchiveMaterialsSummaryDTO, error) {
+	return s.InspectArchiveMaterialsWithScope(ctx, projectID, false)
+}
+
+func (s *ScheduleManager) InspectArchiveMaterialsWithScope(ctx context.Context, projectID string, onlySyncedExps bool) (ArchiveMaterialsSummaryDTO, error) {
 	state, err := readScheduleState(s.DB.WithContext(ctx), projectID)
 	if err != nil {
 		return ArchiveMaterialsSummaryDTO{}, err
 	}
 	sortPlanStages(state.stages)
 
-	allExps, err := loadProjectExperiments(ctx, s.DB, projectID, false)
+	allExps, err := loadProjectExperiments(ctx, s.DB, projectID, onlySyncedExps)
 	if err != nil {
 		return ArchiveMaterialsSummaryDTO{}, err
 	}
@@ -616,7 +475,7 @@ func (s *ScheduleManager) InspectArchiveMaterials(ctx context.Context, projectID
 			Summary:           exp.Summary,
 			DesignAlert:       exp.DesignAlert,
 			SyncedToMentor:    exp.SyncedToMentor,
-			SyncedAt:          exp.SyncedAt,
+			SyncedAt:          strVal(exp.SyncedAt),
 			Metrics:           exp.Metrics,
 			MatchedStageID:    matchedStageID,
 			MatchedTaskCode:   matchedTaskCode,
@@ -636,12 +495,19 @@ func (s *ScheduleManager) InspectArchiveMaterials(ctx context.Context, projectID
 		"ppt(.ppt/.pptx)",
 		"markdown/text/code(.md/.txt/.json/.py/.zip)",
 	}
+	syncedExpSet := make(map[string]bool, len(allExps))
+	for _, exp := range allExps {
+		if exp.SyncedToMentor {
+			syncedExpSet[exp.ID] = true
+		}
+	}
 	stageSlots := make([]ArchiveScheduleSlotDTO, 0, len(state.stages))
 	for _, st := range state.stages {
 		cleanTitle := strings.TrimSpace(strings.TrimPrefix(st.Title, st.TaskCode))
 		if cleanTitle == "" {
 			cleanTitle = st.Title
 		}
+		delivs, _ := filterDeliverablesForScope(parseStageDeliverables(projectID, st.ID, st.DeliverablesJSON), onlySyncedExps, syncedExpSet)
 		stageSlots = append(stageSlots, ArchiveScheduleSlotDTO{
 			SectionID:           "archive-sec-" + st.ID,
 			SectionTitle:        fmt.Sprintf("%s · %s（%s）", st.TaskCode, cleanTitle, st.WeekRange),
@@ -654,7 +520,7 @@ func (s *ScheduleManager) InspectArchiveMaterials(ctx context.Context, projectID
 			Status:              st.Status,
 			UploadEndpoint:      fmt.Sprintf("/api/v1/projects/%s/stages/%s/deliverables", projectID, st.ID),
 			AcceptedFormats:     acceptedFormats,
-			Deliverables:        parseStageDeliverables(projectID, st.ID, st.DeliverablesJSON),
+			Deliverables:        delivs,
 		})
 	}
 
@@ -767,7 +633,8 @@ func importArchiveMaterials(tx *gorm.DB, projectID string, materials []ExternalA
 }
 
 func (s *ScheduleManager) SyncArchiveMaterials(ctx context.Context, projectID string, input SyncArchivesInput) (SyncArchivesResultDTO, error) {
-	autoSyncMentor := boolDefault(input.AutoSyncMentor, true)
+	// Entering schedule does not imply sharing with mentor unless explicitly requested.
+	autoSyncMentor := boolDefault(input.AutoSyncMentor, false)
 	createMissing := boolDefault(input.CreateMissingStages, true)
 
 	var schedResp ScheduleResponseDTO

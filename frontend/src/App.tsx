@@ -7,6 +7,7 @@ import { LoginPage } from '@/features/auth/LoginPage';
 import { ExperimentArchivesPage } from '@/features/experiments/ExperimentArchivesPage';
 import { ExperimentSchedulePage } from '@/features/experiments/ExperimentSchedulePage';
 import { ExperimentsLayout } from '@/features/experiments/ExperimentsLayout';
+import { StageFileArchivesPage } from '@/features/experiments/StageFileArchivesPage';
 import { StageReportPage } from '@/features/experiments/StageReportPage';
 import { LiteratureLayout } from '@/features/literature/LiteratureLayout';
 import { LiteratureListPage } from '@/features/literature/LiteratureListPage';
@@ -92,7 +93,7 @@ export function App() {
 
                 <Route path="experiments" element={<ExperimentsLayout />}>
                   <Route index element={<Navigate to="archives" replace />} />
-                  <Route path="archives" element={<ExperimentArchivesPage />} />
+                  <Route path="archives" element={<StageFileArchivesPage />} />
                   <Route path="archives/:experimentId" element={<ExperimentArchivesPage />} />
                   <Route path="schedule" element={<ExperimentSchedulePage />} />
                   <Route path="report" element={<StageReportPage />} />

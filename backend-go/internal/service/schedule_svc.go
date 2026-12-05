@@ -19,19 +19,9 @@ import (
 	"researchai/internal/model"
 )
 
-// Error represents a domain error carrying its HTTP status and business code.
-type Error struct {
-	HTTPStatus int
-	Code       int
-	Message    string
+func PlanningNotReady(msg string) error {
+	return &AppError{Status: 400, Code: 40010, Message: msg}
 }
-
-func (e *Error) Error() string { return e.Message }
-
-func BadRequest(msg string) error       { return &Error{HTTPStatus: 400, Code: 40001, Message: msg} }
-func PlanningNotReady(msg string) error { return &Error{HTTPStatus: 400, Code: 40010, Message: msg} }
-func NotFound(msg string) error         { return &Error{HTTPStatus: 404, Code: 40401, Message: msg} }
-func Conflict(msg string) error         { return &Error{HTTPStatus: 409, Code: 40901, Message: msg} }
 
 type StageDeliverableDTO struct {
 	ID          string `json:"id"`
@@ -294,26 +284,10 @@ func SlotsToWeekRange(startSlot, spanSlots int) string {
 	return fmt.Sprintf("第%d—%d周", startWeek, endWeek)
 }
 
-func parseVersionTag(tag string) (int, int, bool) {
-	m := versionRe.FindStringSubmatch(strings.TrimSpace(tag))
-	if len(m) < 2 {
-		return 0, 0, false
-	}
-	major, err := strconv.Atoi(m[1])
-	if err != nil {
-		return 0, 0, false
-	}
-	minor := 0
-	if len(m) >= 3 && m[2] != "" {
-		minor, _ = strconv.Atoi(m[2])
-	}
-	return major, minor, true
-}
-
 func sortPlanVersionsDesc(versions []model.PlanVersion) {
 	sort.SliceStable(versions, func(i, j int) bool {
-		mi, ni, oki := parseVersionTag(versions[i].VersionTag)
-		mj, nj, okj := parseVersionTag(versions[j].VersionTag)
+		mi, ni, oki := parseScheduleVersionTag(versions[i].VersionTag)
+		mj, nj, okj := parseScheduleVersionTag(versions[j].VersionTag)
 		if oki && okj {
 			if mi != mj {
 				return mi > mj
@@ -342,7 +316,7 @@ func latestVersionTag(versions []model.PlanVersion, stages []model.PlanStage) st
 		if st.PlanVersion == "" {
 			continue
 		}
-		if maj, min, ok := parseVersionTag(st.PlanVersion); ok {
+		if maj, min, ok := parseScheduleVersionTag(st.PlanVersion); ok {
 			if maj > bestMajor || (maj == bestMajor && min > bestMinor) {
 				bestMajor, bestMinor, bestTag = maj, min, st.PlanVersion
 			}
@@ -359,12 +333,12 @@ func latestVersionTag(versions []model.PlanVersion, stages []model.PlanStage) st
 func nextVersionTag(versions []model.PlanVersion, stages []model.PlanStage) string {
 	maxMajor := 0
 	for _, v := range versions {
-		if maj, _, ok := parseVersionTag(v.VersionTag); ok && maj > maxMajor {
+		if maj, _, ok := parseScheduleVersionTag(v.VersionTag); ok && maj > maxMajor {
 			maxMajor = maj
 		}
 	}
 	for _, st := range stages {
-		if maj, _, ok := parseVersionTag(st.PlanVersion); ok && maj > maxMajor {
+		if maj, _, ok := parseScheduleVersionTag(st.PlanVersion); ok && maj > maxMajor {
 			maxMajor = maj
 		}
 	}
@@ -940,12 +914,25 @@ func (s *ScheduleManager) hydrateScheduleVerification(ctx context.Context, proje
 		Scan(&feedbacks).Error
 
 	expByID := make(map[string]ExperimentDTO, len(exps))
+	syncedExpIDs := make(map[string]bool, len(exps))
 	for _, e := range exps {
 		expByID[e.ID] = e
+		if e.SyncedToMentor {
+			syncedExpIDs[e.ID] = true
+		}
 	}
+	stageFilesByStage := loadProjectStageFiles(s.DB.WithContext(ctx), projectID)
 
 	for i := range resp.Stages {
 		st := &resp.Stages[i]
+		st.Deliverables = mergeStageDeliverables(st.Deliverables, stageFilesByStage[st.ID])
+		if onlySyncedExps {
+			filtered, hidUnsynced := filterDeliverablesForScope(st.Deliverables, true, syncedExpIDs)
+			st.Deliverables = filtered
+			if hidUnsynced && len(st.Deliverables) == 0 {
+				st.ProgressNote = defaultProgressNote(st.Status)
+			}
+		}
 		upperCode := strings.ToUpper(strings.TrimSpace(st.TaskCode))
 
 		submittedNames := make([]string, 0, len(st.Deliverables))
@@ -1569,7 +1556,81 @@ func (s *ScheduleManager) DeleteDeliverable(ctx context.Context, projectID, stag
 	return toPlanStageDTO(updatedStage), nil
 }
 
+func loadProjectStageFiles(db *gorm.DB, projectID string) map[string][]StageDeliverableDTO {
+	out := make(map[string][]StageDeliverableDTO)
+	if db == nil || strings.TrimSpace(projectID) == "" {
+		return out
+	}
+	var rows []model.StageFile
+	if err := db.Where("project_id = ?", projectID).Order("created_at ASC, id ASC").Find(&rows).Error; err != nil {
+		return out
+	}
+	for _, sf := range rows {
+		out[sf.StageID] = append(out[sf.StageID], StageDeliverableDTO{
+			ID:         sf.ID,
+			StageID:    sf.StageID,
+			Filename:   sf.FileName,
+			MimeType:   sf.MimeType,
+			SizeBytes:  sf.SizeBytes,
+			Note:       sf.Note,
+			SourceType: "upload",
+			UploadedAt: sf.CreatedAt,
+			FileURL:    fmt.Sprintf("/api/v1/projects/%s/schedule/stages/%s/files/%s", sf.ProjectID, sf.StageID, sf.ID),
+		})
+	}
+	return out
+}
+
+func mergeStageDeliverables(base, extra []StageDeliverableDTO) []StageDeliverableDTO {
+	if len(extra) == 0 {
+		if base == nil {
+			return []StageDeliverableDTO{}
+		}
+		return base
+	}
+	seen := make(map[string]bool, len(base)+len(extra))
+	out := make([]StageDeliverableDTO, 0, len(base)+len(extra))
+	for _, d := range base {
+		seen[d.ID] = true
+		out = append(out, d)
+	}
+	for _, d := range extra {
+		if seen[d.ID] {
+			continue
+		}
+		seen[d.ID] = true
+		out = append(out, d)
+	}
+	return out
+}
+
+func filterDeliverablesForScope(delivs []StageDeliverableDTO, onlySyncedExps bool, syncedExpIDs map[string]bool) ([]StageDeliverableDTO, bool) {
+	if !onlySyncedExps {
+		if delivs == nil {
+			return []StageDeliverableDTO{}, false
+		}
+		return delivs, false
+	}
+	kept := make([]StageDeliverableDTO, 0, len(delivs))
+	hidUnsynced := false
+	for _, d := range delivs {
+		expID := strings.TrimSpace(d.SourceExpID)
+		if d.SourceType == "archive" || expID != "" {
+			if expID == "" || !syncedExpIDs[expID] {
+				hidUnsynced = true
+				continue
+			}
+		}
+		kept = append(kept, d)
+	}
+	return kept, hidUnsynced
+}
+
 func (s *ScheduleManager) OpenDeliverable(ctx context.Context, projectID, stageID, deliverableID string) (string, string, string, error) {
+	return s.OpenDeliverableWithScope(ctx, projectID, stageID, deliverableID, false)
+}
+
+func (s *ScheduleManager) OpenDeliverableWithScope(ctx context.Context, projectID, stageID, deliverableID string, onlySyncedExps bool) (string, string, string, error) {
 	stage, err := resolveStageByIDOrCode(s.DB.WithContext(ctx), projectID, stageID)
 	if err != nil {
 		return "", "", "", err
@@ -1578,6 +1639,20 @@ func (s *ScheduleManager) OpenDeliverable(ctx context.Context, projectID, stageI
 	for _, item := range list {
 		if item.ID != deliverableID {
 			continue
+		}
+		if onlySyncedExps {
+			expID := strings.TrimSpace(item.SourceExpID)
+			if item.SourceType == "archive" || expID != "" {
+				if expID == "" {
+					return "", "", "", NotFound("阶段成果文件不存在")
+				}
+				var syncedCount int64
+				if err := s.DB.WithContext(ctx).Model(&model.Experiment{}).
+					Where("project_id = ? AND id = ? AND synced_to_mentor = ?", projectID, expID, true).
+					Count(&syncedCount).Error; err != nil || syncedCount == 0 {
+					return "", "", "", NotFound("阶段成果文件不存在")
+				}
+			}
 		}
 		if item.StorageName == "" || filepath.Base(item.StorageName) != item.StorageName {
 			return "", "", "", NotFound("阶段成果文件路径无效")
@@ -1593,5 +1668,36 @@ func (s *ScheduleManager) OpenDeliverable(ctx context.Context, projectID, stageI
 		}
 		return diskPath, item.Filename, mime, nil
 	}
+	var sf model.StageFile
+	if err := s.DB.WithContext(ctx).Where("project_id = ? AND stage_id = ? AND id = ?", projectID, stage.ID, deliverableID).Take(&sf).Error; err == nil {
+		expectedStored := fmt.Sprintf("%s/stage-files/%s/%s-%s", projectID, stage.ID, sf.ID, sf.FileName)
+		if strings.ReplaceAll(sf.StoredPath, "\\", "/") == expectedStored {
+			if rel, lerr := filepath.Localize(expectedStored); lerr == nil {
+				diskPath := filepath.Join(s.uploadRoot(), rel)
+				if info, serr := os.Stat(diskPath); serr == nil && info.Mode().IsRegular() {
+					mime := sf.MimeType
+					if strings.TrimSpace(mime) == "" {
+						mime = "application/octet-stream"
+					}
+					return diskPath, sf.FileName, mime, nil
+				}
+			}
+		}
+	}
 	return "", "", "", NotFound("阶段成果文件不存在")
+}
+func parseScheduleVersionTag(tag string) (int, int, bool) {
+	m := versionRe.FindStringSubmatch(strings.TrimSpace(tag))
+	if len(m) < 2 {
+		return 0, 0, false
+	}
+	major, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, 0, false
+	}
+	minor := 0
+	if len(m) >= 3 && m[2] != "" {
+		minor, _ = strconv.Atoi(m[2])
+	}
+	return major, minor, true
 }

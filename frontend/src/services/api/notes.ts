@@ -36,7 +36,12 @@ export function getNoteDetail(projectId: string, noteId: string): Promise<NoteIt
 export function updateNote(
   projectId: string,
   noteId: string,
-  payload: Partial<Pick<NoteItem, 'title' | 'task_ref' | 'goal' | 'setup' | 'observation' | 'next_step'>>,
+  payload: Partial<
+    Pick<
+      NoteItem,
+      'note_type' | 'title' | 'task_ref' | 'paper_refs' | 'goal' | 'setup' | 'observation' | 'next_step'
+    >
+  >,
 ): Promise<NoteItem> {
   return apiFetch<NoteItem>(`/api/v1/projects/${projectId}/notes/${noteId}`, {
     method: 'PUT',

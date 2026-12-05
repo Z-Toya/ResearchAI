@@ -100,12 +100,3 @@ func (a *API) deletePaper(c *gin.Context) {
 	}
 	response.Send(c, 202, 0, "ok", gin.H{"status": "deleting"})
 }
-
-func (a *API) paperKeypoints(c *gin.Context) {
-	out, err := a.paperSvc().Keypoints(c.Request.Context(), c.Param("id"), c.Param("pid"))
-	if err != nil {
-		writeServiceError(c, err)
-		return
-	}
-	response.OK(c, out)
-}

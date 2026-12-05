@@ -40,6 +40,8 @@ export function UploadPaperDialog({
       const action = classifyApiError(err, { scene: 'upload' });
       if (action.kind === 'duplicate_paper') {
         setDuplicatePaperId(action.existingPaperId ?? 'pA');
+      } else if (action.kind === 'not_implemented') {
+        pushToast('PDF 导入功能开发中，暂时无法上传文件', 'warning');
       } else {
         pushToast(action.kind === 'error_state' ? action.message : '上传失败', 'error');
       }

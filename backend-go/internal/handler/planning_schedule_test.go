@@ -184,19 +184,6 @@ func setupPlanningAPI(t *testing.T) (*API, func(method, path, body, token, scope
 	return api, call, token("student_lin"), token("mentor_zhu")
 }
 
-func decodeEnvelope[T any](t *testing.T, rr *httptest.ResponseRecorder) (int, T) {
-	t.Helper()
-	var env struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-		Data    T      `json:"data"`
-	}
-	if err := json.Unmarshal(rr.Body.Bytes(), &env); err != nil {
-		t.Fatalf("invalid json response (%d): %s", rr.Code, rr.Body.String())
-	}
-	return env.Code, env.Data
-}
-
 func TestPlanningA04Routes(t *testing.T) {
 	_, call, stu, mentor := setupPlanningAPI(t)
 

@@ -11,9 +11,8 @@ import (
 )
 
 func writeServiceError(c *gin.Context, err error) {
-	var se *service.Error
-	if errors.As(err, &se) {
-		response.Fail(c, se.HTTPStatus, se.Code, se.Message)
+	if se, ok := service.AsAppError(err); ok {
+		response.Fail(c, se.Status, se.Code, se.Message)
 		return
 	}
 	dbError(c)

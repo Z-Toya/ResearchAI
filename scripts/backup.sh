@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 备份：把业务库、PDF 原件、检索索引和 .env 快照打成一个带校验和的时间戳归档。
+# 备份：把业务库、PDF 原件、私有模型配置、检索索引和 .env 快照打成一个带校验和的时间戳归档。
 #
 # 用法：
 #   scripts/backup.sh                 # 备份到 <仓库>/backups/
@@ -8,7 +8,8 @@
 #   BACKUP_DIR=/mnt/nas/ra scripts/backup.sh
 #
 # 环境变量（优先级：环境变量 > .env > 默认值）：
-#   DATA_ROOT   持久化根目录，含 db/ uploads/ indexes/
+#   DATA_ROOT        持久化根目录，含 db/ uploads/ config/ indexes/
+#   API_NODES_CONFIG 私有模型节点配置文件路径（容器路径 /run/researchai/config/* 或宿主机绝对路径）
 #   SQLITE_PATH 业务库绝对路径，缺省为 DATA_ROOT/db/$DB_NAME
 #   DB_NAME     业务库文件名，缺省 research_ai.db
 #   DB_DRIVER   仅支持 sqlite；配成 postgres 会明确报错退出（避免误以为已备份）
@@ -67,20 +68,22 @@ DB_NAME=$(env_of DB_NAME research_ai.db)
 SQLITE_PATH=$(env_of SQLITE_PATH)
 DB_DRIVER=$(env_of DB_DRIVER sqlite)
 BACKUP_DIR=$(env_of BACKUP_DIR "$ROOT/backups")
+API_NODES_CONFIG=$(env_of API_NODES_CONFIG)
 
 # 只支持 SQLite：配了 PostgreSQL 却还留着一份旧 SQLite 文件时，脚本会"成功"备份到旧数据，
 # 让人误以为业务库已备份。宁可报错退出。
 if [ "$DB_DRIVER" != "sqlite" ]; then
-	die "本版备份脚本只支持 SQLite（当前 DB_DRIVER=$DB_DRIVER）。PostgreSQL 请改用 pg_dump，或先确认业务库位置。" 2
+	die "本版备份脚本只支持 SQLite（当前 DB_DRIVER=${DB_DRIVER}）。PostgreSQL 请改用 pg_dump，或先确认业务库位置。" 2
 fi
 
 [ -n "$DATA_ROOT" ] || die "DATA_ROOT 未设置：先执行 make init-local，或在环境变量里指定"
 [ -d "$DATA_ROOT" ] || die "DATA_ROOT 不存在：$DATA_ROOT"
 [ -n "$SQLITE_PATH" ] || SQLITE_PATH="$DATA_ROOT/db/$DB_NAME"
 [ -f "$SQLITE_PATH" ] || die "业务库不存在：$SQLITE_PATH"
-command -v "$PYTHON" >/dev/null 2>&1 || die "找不到 $PYTHON，请设置 PYTHON=python3"
+command -v "$PYTHON" >/dev/null 2>&1 || die "找不到 ${PYTHON}，请设置 PYTHON=python3"
 
 UPLOADS="$DATA_ROOT/uploads"
+CONFIG_DIR="$DATA_ROOT/config"
 INDEXES="$DATA_ROOT/indexes"
 # 独立文件名：同一秒内的两次备份不会撞名（时间戳 + 进程号 + 随机数）。
 SUFFIX="$(date +%Y%m%d-%H%M%S)-$$-$(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -d ' ' || echo "$RANDOM")"
@@ -94,7 +97,7 @@ info "归档输出    $ARCHIVE"
 [ "$SKIP_INDEXES" = "1" ] && warn "按参数跳过索引目录（恢复后需要重建索引）"
 
 if [ "$DRY_RUN" = "1" ]; then
-	info "dry-run：不做任何写入。实际执行会依次：热备 SQLite -> 打包 uploads/indexes/.env -> 生成校验和 -> 原子改名 -> 清理旧归档"
+	info "dry-run：不做任何写入。实际执行会依次：热备 SQLite -> 打包 uploads/config/indexes/.env -> 生成校验和 -> 原子改名 -> 清理旧归档"
 	exit 0
 fi
 
@@ -151,7 +154,39 @@ else
 	warn "没有 indexes 目录，跳过"
 fi
 
-# 3. 配置快照：恢复时至少知道当时用的路径与账号体系；归档权限收紧到 0600。
+# 3. 私有模型配置与环境快照：覆盖 DATA_ROOT/config 及外部 API_NODES_CONFIG；归档权限收紧到 0600。
+API_NODES_INCLUDED=no
+if [ -d "$CONFIG_DIR" ]; then
+	info "打包 config（API_NODES_CONFIG 等私有模型配置）…"
+	tar -czf "$STAGE/config.tar.gz" -C "$DATA_ROOT" config
+	ok "config 已打包（归档内含模型密钥，注意保管）"
+else
+	warn "没有 config 目录，跳过"
+fi
+
+if [ -n "$API_NODES_CONFIG" ]; then
+	case "$API_NODES_CONFIG" in
+	/run/researchai/config/*)
+		REL_NODES="${API_NODES_CONFIG#/run/researchai/config/}"
+		if [ -f "$CONFIG_DIR/$REL_NODES" ]; then
+			API_NODES_INCLUDED=yes
+		else
+			warn "容器路径 API_NODES_CONFIG=$API_NODES_CONFIG 对应的宿主机文件不存在：$CONFIG_DIR/$REL_NODES"
+		fi
+		;;
+	*)
+		if [ -f "$API_NODES_CONFIG" ]; then
+			cp "$API_NODES_CONFIG" "$STAGE/api-nodes.snapshot"
+			chmod 600 "$STAGE/api-nodes.snapshot" 2>/dev/null || true
+			API_NODES_INCLUDED=yes
+			ok "API_NODES_CONFIG 私有文件已快照（归档内含模型密钥，注意保管）"
+		else
+			warn "API_NODES_CONFIG 指向的文件不存在，跳过：$API_NODES_CONFIG"
+		fi
+		;;
+	esac
+fi
+
 if [ -f "$ROOT/.env" ]; then
 	cp "$ROOT/.env" "$STAGE/env.snapshot"
 	ok ".env 已快照（归档内含密钥，注意保管）"
@@ -170,6 +205,11 @@ fi
 	printf 'db_driver=%s\n' "$DB_DRIVER"
 	printf 'db_bytes=%s\n' "$(wc -c <"$STAGE/db/$(basename "$SQLITE_PATH")")"
 	printf 'indexes_included=%s\n' "$([ -f "$STAGE/indexes.tar.gz" ] && echo yes || echo no)"
+	printf 'config_included=%s\n' "$([ -f "$STAGE/config.tar.gz" ] && echo yes || echo no)"
+	printf 'api_nodes_included=%s\n' "$API_NODES_INCLUDED"
+	if [ -n "$API_NODES_CONFIG" ]; then
+		printf 'api_nodes_config=%s\n' "$API_NODES_CONFIG"
+	fi
 } >"$STAGE/MANIFEST"
 
 ( cd "$STAGE" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS )
@@ -192,7 +232,7 @@ member '^\./MANIFEST$' || die "归档缺少 MANIFEST，拒绝发布" 2
 
 mv "$BACKUP_DIR/$PART_NAME" "$BACKUP_DIR/$ARCH_NAME"
 ( cd "$BACKUP_DIR" && chmod 600 "$ARCH_NAME" 2>/dev/null || true )
-ok "归档已生成：$ARCHIVE（$(du -h "$ARCHIVE" | cut -f1)）"
+ok "归档已生成：${ARCHIVE}（$(du -h "$ARCHIVE" | cut -f1)）"
 
 # 5. 保留策略：只留最近 KEEP 个，避免磁盘被备份吃满。
 if [ "$KEEP" -gt 0 ]; then
