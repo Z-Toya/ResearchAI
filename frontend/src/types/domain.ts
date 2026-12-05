@@ -769,6 +769,7 @@ export interface StageReport {
 export type RecommendationContentKind = 'paper' | 'cross_domain_paper' | 'tutorial';
 
 export interface RecommendationItem {
+	 favorited?: boolean;
   id: string;
   project_id: string;
   rec_type: RecommendationType;
@@ -802,6 +803,8 @@ export interface CitationRef {
 }
 
 export interface QaSession {
+	 archived?: boolean;
+	 deleted_at?: string;
   id: string;
   project_id: string;
   title: string;
@@ -809,6 +812,7 @@ export interface QaSession {
 }
 
 export interface QaMessage {
+	 error_message?: string;
   id: string;
   session_id: string;
   client_request_id?: string;
@@ -994,6 +998,23 @@ export interface RouterSimulateRequest {
   scenario: 'case-fast' | 'case-long' | 'case-reasoning' | 'case-code';
   dry_run: boolean;
   prompt?: string;
+  planning?: { context_tokens: number; output_tokens: number; context_window: number };
+}
+
+export interface RouterRouteAnalysis {
+  policy_version: string;
+  matched_by: string;
+  matched_hits: string[];
+  scores: Partial<Record<ModelTier, number>>;
+  ambiguous: boolean;
+  estimated_input_tokens: number;
+  planned_output_tokens: number;
+  input_budget_tokens: number;
+  over_budget: boolean;
+  context_action: string;
+  warnings: string[];
+  price_version: string;
+  cost_estimates: { tier: ModelTier; input_price_per_1m: number; output_price_per_1m: number; cost_cny: number }[];
 }
 
 export interface RouterSimulateStep {
@@ -1006,6 +1027,7 @@ export interface RouterSimulateStep {
 }
 
 export interface RouterSimulateResponse {
+  analysis?: RouterRouteAnalysis;
   scenario: string;
   title: string;
   level_label: string;

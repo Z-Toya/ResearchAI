@@ -152,9 +152,10 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
 
   test('A08: model router pipeline dry-run & 3-caliber metrics', async ({ page }) => {
     await page.goto('/router/pipeline');
-    await expect(page.getByText('深度推理模型（评估 / 归因）')).toBeVisible();
+    await page.getByRole('button', { name: '查看推荐通道' }).click();
+    await expect(page.getByRole('heading', { name: /推荐通道：/ })).toBeVisible();
     await page.getByRole('button', { name: '查看成本测算' }).click();
-    await expect(page.getByText('实测总费用（按供应商用量折算）')).toBeVisible();
+    await expect(page.getByText('实测用量折算', { exact: true })).toBeVisible();
     await expect(page.getByText('部分调用缺少用量，合计费用不完整')).toBeVisible();
   });
 

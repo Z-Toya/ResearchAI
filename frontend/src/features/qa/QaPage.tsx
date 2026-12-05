@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, CheckCircle2, Send, Sparkles, Square } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { Archive, ArrowRight, CheckCircle2, Send, Sparkles, Square } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag } from '@/components/common/StatusTag';
@@ -47,6 +47,7 @@ function suggestIdeaTitleFromTurn(question: string, answer: string, isFixedMode:
   }
   return base;
 }
+import { SessionRail } from './SessionRail';
 
 const PRESET_QUESTIONS = [
   '对比论文A和论文B的实验条件，整理公平对比所需的控制变量',
@@ -62,6 +63,7 @@ export function QaPage() {
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [queryInput, setQueryInput] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
   const [includeNotes, setIncludeNotes] = useState(true);
   const [includeExps, setIncludeExps] = useState(true);
   const [includeConditions, setIncludeConditions] = useState(true);
@@ -98,12 +100,16 @@ export function QaPage() {
     queryFn: () => listExperiments(projectId),
   });
 
-  const { data: sessions = [] } = useQuery({
+  const { data: sessions = [], isLoading: sessionsLoading, isError: sessionsFailed, refetch: refetchSessions } = useQuery({
     queryKey: qk.qaSessions(projectId),
     queryFn: () => listQaSessions(projectId),
   });
 
-  const activeSessionId = paramSessionId || sessions[0]?.id;
+  const { data: archivedSessions = [], isLoading: archivedLoading, isError: archivedFailed, refetch: refetchArchived } = useQuery({
+    queryKey: qk.qaArchivedSessions(projectId), queryFn: () => listQaSessions(projectId, true),
+  });
+  const activeSessionId = paramSessionId === 'new' ? undefined : paramSessionId || sessions[0]?.id;
+  const isArchived = archivedSessions.some((s) => s.id === activeSessionId);
 
   const {
     data: messages = [],
@@ -115,7 +121,18 @@ export function QaPage() {
     enabled: Boolean(activeSessionId),
   });
 
-  const { streamState, sendQuery, cancel, regenerate } = useQaStream(projectId, activeSessionId);
+  const { streamState, sendQuery, cancel, regenerate, reset } = useQaStream(projectId, activeSessionId);
+  const selectSession = (id?: string) => {
+    reset();
+    setQueryInput('');
+    navigate(`/student/${projectId}/qa/${id ?? 'new'}`);
+  };
+  useEffect(() => {
+    const id = streamState.done_meta?.session_id;
+    if (id && (!paramSessionId || paramSessionId === 'new') && streamState.status !== 'streaming') {
+      navigate(`/student/${projectId}/qa/${id}`, { replace: true });
+    }
+  }, [paramSessionId, navigate, projectId, streamState.done_meta?.session_id, streamState.status]);
 
   const isFixedMode = planningConfig?.mentor_mode === 'fixed';
 
@@ -231,7 +248,7 @@ export function QaPage() {
 
   const handleSend = (text?: string) => {
     const q = (text ?? queryInput).trim();
-    if (!q) return;
+    if (!q || streamState.status === 'streaming' || isArchived) return;
     if (!text) setQueryInput('');
     void sendQuery({
       query: q,
@@ -288,6 +305,10 @@ export function QaPage() {
           >
             模型路由详情
           </button>
+        <button type="button" aria-pressed={showArchived} onClick={() => setShowArchived((v) => !v)}
+          className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-2 text-[12px] hover:bg-[var(--surface-hover)]">
+          <Archive className="h-4 w-4" />{showArchived ? '返回最近会话' : '归档会话'}
+        </button>
         </div>
       </div>
 
@@ -319,6 +340,10 @@ export function QaPage() {
 
       <div className="grid grid-cols-[230px_minmax(0,1fr)_280px] items-start gap-4">
         <div className="rounded-[12px] border border-[var(--line)] bg-white px-4 py-3.5 shadow-[var(--shadow-sm)]">
+          <SessionRail projectId={projectId} sessions={showArchived ? archivedSessions : sessions} activeId={activeSessionId}
+            archived={showArchived} disabled={isStreaming} loading={showArchived ? archivedLoading : sessionsLoading}
+            failed={showArchived ? archivedFailed : sessionsFailed} onSelect={selectSession}
+            onRetry={() => void (showArchived ? refetchArchived() : refetchSessions())} />
           <div className="mb-2.5 text-[13.5px] font-bold text-[var(--navy-dark)]">课题引用范围</div>
           <div className="space-y-2 text-[12px]">
             <label className="flex items-center gap-2">
@@ -375,7 +400,7 @@ export function QaPage() {
 
         <div className="flex min-h-[520px] flex-col rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
           <div className="flex-1">
-            {messages.map((m) => (
+            {messages.map((m, index) => (
               <AnswerBubble
                 key={m.id}
                 projectId={projectId}
@@ -396,6 +421,12 @@ export function QaPage() {
                 onConvertPlanning={
                   m.role === 'assistant' ? () => openPlanningIdeaDialog(m) : undefined
                 }
+                error_message={m.error_message}
+                onRegenerate={m.role === 'assistant' && m.status === 'failed' && !isStreaming && !isArchived
+                  ? () => {
+                    const question = messages.slice(0, index).reverse().find((item) => item.role === 'user');
+                    if (question) handleSend(question.content);
+                  } : undefined}
                 onConvertNote={
                   m.role === 'assistant'
                     ? () => convertMut.mutate({ messageId: m.id, target: 'note' })
@@ -422,13 +453,7 @@ export function QaPage() {
                   projectId={projectId}
                   role="assistant"
                   content={streamState.content}
-                  status={
-                    streamState.status === 'streaming'
-                      ? 'running'
-                      : streamState.status === 'completed'
-                        ? 'completed'
-                        : 'failed'
-                  }
+                  status={streamState.status === 'streaming' ? 'running' : streamState.status === 'completed' ? 'completed' : streamState.status === 'cancelled' ? 'cancelled' : 'failed'}
                   trace={streamState.trace}
                   citations={streamState.citations}
                   model_tier={streamState.done_meta?.model_tier}
@@ -461,7 +486,7 @@ export function QaPage() {
             )}
           </div>
 
-          <div className="mt-2 border-t border-[var(--line)] pt-3">
+          {isArchived ? <p className="mt-3 border-t pt-3 text-xs text-[var(--muted)]">此会话已归档。请在左侧恢复后继续讨论。</p> : <div className="mt-2 border-t border-[var(--line)] pt-3">
             <div className="mb-2.5 flex flex-wrap gap-2">
               {PRESET_QUESTIONS.map((q) => (
                 <button
@@ -509,7 +534,7 @@ export function QaPage() {
                 </button>
               )}
             </div>
-          </div>
+          </div>}
         </div>
 
         <div className="rounded-[12px] border border-[var(--line)] bg-white px-4 py-3.5 shadow-[var(--shadow-sm)]">

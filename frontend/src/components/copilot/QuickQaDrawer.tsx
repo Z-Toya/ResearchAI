@@ -70,7 +70,7 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
 
   const handleSend = () => {
     const q = input.trim();
-    if (!q) return;
+    if (!q || streamState.status === 'streaming') return;
     setInput('');
     const scope: QaScopeInput = {};
     if (context?.paper_id) {
@@ -124,11 +124,12 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
             onConvertPlanning={
               m.role === 'assistant' ? () => importIdeaMut.mutate(m.id) : undefined
             }
+            error_message={m.error_message}
             compact
           />
         ))}
 
-        {streamState.status !== 'idle' && (
+        {streamState.status !== 'idle' && !messages?.some((m) => m.id === streamState.done_meta?.message_id) && (
           <>
             <AnswerBubble
               projectId={projectId}

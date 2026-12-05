@@ -152,6 +152,7 @@ export async function streamQaSse(
   let receivedDone = false;
 
   const dispatch = (frame: ParsedSseFrame) => {
+    if (receivedDone || signal?.aborted) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(frame.data);
@@ -207,6 +208,7 @@ export async function streamQaSse(
     if (signal?.aborted) {
       return;
     }
+    if (receivedDone) return;
     const reason = err instanceof Error ? err.message : '流式连接中断';
     handlers.onInterrupted?.(reason, 50301);
   } finally {
