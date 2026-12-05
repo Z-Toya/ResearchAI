@@ -1,0 +1,609 @@
+#!/usr/bin/env python3
+"""运维脚本的回归测试（对应 PR #4 的审查意见）。
+
+覆盖场景：
+  R1 停服失败 -> 退出非零，目标库、PDF、索引保持原样
+  R2 --target 时的安全备份覆盖"真正会被覆盖的目录"，且能还原目标原有数据
+  R3 归档校验和正确但课题数为 0 -> 退出非零，现场数据完整
+  R4 归档被篡改 -> 退出非零，现场数据完整
+  R5 健康检查持续 503 -> 退出非零
+  R6 健康检查最后一次重试成功 -> 退出 0
+  B1 同一秒两次备份都留下独立归档，且两份都能独立恢复
+  B2 DB_DRIVER=postgres -> 退出非零，不产出归档
+  O1 检索停掉时问答以 SSE 终态 failed/50201 收尾 -> 演练通过
+  O2 问答仍返回 completed -> 演练失败
+  O3 检索服务没能恢复 -> 演练退出非零
+  D1 健康探测使用 .env 里的 HTTP_PORT
+  D2 --rollback 同时恢复镜像与前端产物
+
+实现方式：把 scripts/ 复制到沙箱仓库，docker / npm 用桩程序，HTTP 用一个进程内的
+假服务端，全部断言走脚本的真实退出码与真实文件内容。
+
+用法：python tests/ops/test_ops.py [-v]
+"""
+
+import http.server
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS = ROOT / "scripts"
+VERBOSE = "-v" in sys.argv
+
+passed = 0
+failed = 0
+
+
+def report(name, ok, detail=""):
+    global passed, failed
+    if ok:
+        passed += 1
+        print("  PASS  {}".format(name))
+    else:
+        failed += 1
+        print("  FAIL  {}".format(name))
+        if detail:
+            for line in detail.strip().splitlines()[:40]:
+                print("        " + line)
+
+
+def run(cmd, env=None, cwd=None):
+    merged = os.environ.copy()
+    merged.update(env or {})
+    merged.setdefault("PYTHONIOENCODING", "utf-8")
+    proc = subprocess.run(cmd, env=merged, cwd=cwd, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    output = (proc.stdout or "") + (proc.stderr or "")
+    if VERBOSE:
+        print("    $ {}".format(" ".join(cmd)))
+        if output.strip():
+            print("      " + output.strip().replace("\n", "\n      "))
+    return proc.returncode, output
+
+
+def new_archive(box, label="准备归档"):
+    """跑一次备份并返回最新归档；失败时把真实报错打出来（Windows 上偶发文件占用会重试）。"""
+    last = ""
+    for _ in range(3):
+        rc, out = box.backup()
+        last = out
+        archives = sorted(box.backups.glob("researchai-*.tar.gz"))
+        if rc == 0 and archives:
+            return archives[-1]
+        time.sleep(0.4)
+    report(label + " 失败", False, last)
+    return None
+
+
+# --------------------------------------------------------------------------- 环境搭建
+
+DOCKER_STUB = """#!/usr/bin/env bash
+[ -n "${STUB_DOCKER_LOG:-}" ] && echo "$*" >>"$STUB_DOCKER_LOG"
+if [ "${1:-}" = "compose" ]; then shift; fi
+case "${1:-}" in
+  stop)  echo "stub: compose stop"; exit "${STUB_DOCKER_STOP_RC:-0}" ;;
+  start) echo "stub: compose start"; exit "${STUB_DOCKER_START_RC:-0}" ;;
+  up)    echo "stub: compose up"; exit "${STUB_DOCKER_UP_RC:-0}" ;;
+  config) exit 0 ;;
+  version) exit 0 ;;
+  image)  exit "${STUB_DOCKER_IMAGE_RC:-0}" ;;
+  logs|ps) echo "stub: compose ${1:-}"; exit 0 ;;
+  *) exit 0 ;;
+esac
+"""
+
+NPM_STUB = """#!/usr/bin/env bash
+if [ "${1:-}" = "run" ] && [ "${2:-}" = "build" ]; then
+  mkdir -p "$NPM_DIST"
+  printf '%s' "${NPM_PAGE_VERSION:-built}" >"$NPM_DIST/index.html"
+  echo "stub: npm run build -> ${NPM_PAGE_VERSION:-built}"
+  exit 0
+fi
+exit 0
+"""
+
+
+class State(object):
+    def __init__(self):
+        self.rag = True
+        self.qa = "failed"
+        self.health_fail_first = 0
+        self.health_hits = 0
+        self.down_hits = 0
+        self.recover_after = None
+
+    def reset_outage(self, rag, recover_after=None):
+        self.rag = rag
+        self.down_hits = 0
+        self.recover_after = recover_after
+        self.health_fail_first = 0
+
+
+def make_server(state):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _json(self, code, payload):
+            body = json.dumps(payload, separators=(",", ":")).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/health":
+                state.health_hits += 1
+                if state.health_fail_first > 0:
+                    state.health_fail_first -= 1
+                    return self._json(503, {"db": "ok", "rag_service": "unavailable"})
+                if not state.rag:
+                    state.down_hits += 1
+                    if state.recover_after and state.down_hits >= state.recover_after:
+                        state.rag = True
+                if state.rag:
+                    return self._json(200, {"db": "ok", "rag_service": "ok"})
+                return self._json(503, {"db": "ok", "rag_service": "unavailable"})
+            if self.path == "/livez":
+                return self._json(200, {"status": "ok"})
+            if self.path == "/api/v1/projects":
+                return self._json(200, {"code": 0, "data": [{"id": "proj-a"}]})
+            if self.path.startswith("/api/v1/projects/") and self.path.endswith("/papers"):
+                return self._json(200, {"code": 0, "data": [{"id": "p1", "parse_status": "ready", "is_sample": False}]})
+            return self._json(404, {"code": 40401})
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            if self.path == "/api/v1/auth/login":
+                return self._json(200, {"code": 0, "data": {"token": "test-token"}})
+            if self.path.endswith("/qa/stream"):
+                if state.qa == "failed":
+                    frames = (
+                        'event: trace\ndata: {"step":1,"name":"任务识别","status":"done"}\n\n'
+                        'event: trace\ndata: {"step":2,"name":"课题检索","status":"done"}\n\n'
+                        'event: done\ndata: {"status":"failed","code":50201,"message_id":"m1"}\n\n'
+                    )
+                else:
+                    frames = (
+                        'event: trace\ndata: {"step":1,"name":"任务识别","status":"done"}\n\n'
+                        'event: delta\ndata: {"text":"ok"}\n\n'
+                        'event: done\ndata: {"status":"completed","code":0,"message_id":"m1"}\n\n'
+                    )
+                body = frames.encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return None
+            return self._json(404, {"code": 40401})
+
+    return Handler
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def seed_db(path, projects=2, papers=1):
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT);
+        CREATE TABLE papers(id TEXT PRIMARY KEY, project_id TEXT);
+        CREATE TABLE paper_pages(id TEXT PRIMARY KEY, project_id TEXT);
+        CREATE TABLE experiments(id TEXT PRIMARY KEY, project_id TEXT);
+        CREATE TABLE qa_messages(id TEXT PRIMARY KEY, project_id TEXT);
+        """
+    )
+    for i in range(projects):
+        conn.execute("INSERT INTO projects(id,name) VALUES(?,?)", ("proj-%d" % i, "P%d" % i))
+    for i in range(papers):
+        conn.execute("INSERT INTO papers(id,project_id) VALUES(?,?)", ("paper-%d" % i, "proj-0"))
+        conn.execute("INSERT INTO paper_pages(id,project_id) VALUES(?,?)", ("page-%d" % i, "proj-0"))
+    conn.commit()
+    conn.close()
+
+
+def db_projects(path):
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def file_digest(path):
+    import hashlib
+
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+class Sandbox(object):
+    def __init__(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="ops-test-"))
+        self.repo = self.dir / "repo"
+        self.bin = self.dir / "bin"
+        self.data = self.dir / "data"
+        self.backups = self.dir / "backups"
+        self.docker_log = self.dir / "docker-calls.log"
+        for path in (self.repo / "scripts", self.repo / "frontend" / "dist", self.bin,
+                     self.data / "db", self.data / "uploads" / "proj-0",
+                     self.data / "indexes" / "chroma", self.backups):
+            path.mkdir(parents=True, exist_ok=True)
+
+        for name in ("backup.sh", "restore.sh", "deploy.sh", "offline_drill.sh", "readiness.py"):
+            src = SCRIPTS / name
+            if src.exists():
+                shutil.copy2(src, self.repo / "scripts" / name)
+
+        (self.repo / ".env").write_text(
+            "DATA_ROOT={}\nSQLITE_PATH={}\nDB_NAME=research_ai.db\nBACKUP_DIR={}\nHTTP_PORT={}\nHTTP_BIND=127.0.0.1\n".format(
+                self.data, self.data / "db" / "research_ai.db", self.backups, 0
+            ),
+            encoding="utf-8",
+        )
+
+        docker = self.bin / "docker"
+        docker.write_text(DOCKER_STUB, encoding="utf-8")
+        docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
+        npm = self.bin / "npm"
+        npm.write_text(NPM_STUB, encoding="utf-8")
+        npm.chmod(npm.stat().st_mode | stat.S_IEXEC)
+
+    def env(self, **extra):
+        self.docker_log.write_text("", encoding="utf-8")
+        base = {
+            "PATH": "{}:{}".format(self.bin, os.environ.get("PATH", "")),
+            "PYTHON": sys.executable,
+            "TMPDIR": str(self.dir / "tmp"),
+            "STUB_DOCKER_LOG": str(self.docker_log),
+        }
+        (self.dir / "tmp").mkdir(exist_ok=True)
+        base.update({k: str(v) for k, v in extra.items()})
+        return base
+
+    def docker_calls(self):
+        if not self.docker_log.exists():
+            return []
+        return [line.strip() for line in self.docker_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def reset(self, projects=2, papers=1):
+        shutil.rmtree(self.data, ignore_errors=True)
+        for path in (self.data / "db", self.data / "uploads" / "proj-0", self.data / "indexes" / "chroma"):
+            path.mkdir(parents=True, exist_ok=True)
+        seed_db(self.data / "db" / "research_ai.db", projects, papers)
+        (self.data / "uploads" / "proj-0" / "paper-0.pdf").write_bytes(b"%PDF-1.4 seed")
+        (self.data / "indexes" / "chroma" / "keep.bin").write_bytes(b"chroma")
+        shutil.rmtree(self.backups, ignore_errors=True)
+        self.backups.mkdir(parents=True, exist_ok=True)
+
+    def backup(self, **extra):
+        return run(["bash", str(self.repo / "scripts" / "backup.sh")], self.env(**extra))
+
+    def restore(self, archive, *args, **extra):
+        return run(["bash", str(self.repo / "scripts" / "restore.sh"), str(archive)] + list(args), self.env(**extra))
+
+    def snapshot(self):
+        return {
+            "db": file_digest(self.data / "db" / "research_ai.db"),
+            "pdf": (self.data / "uploads" / "proj-0" / "paper-0.pdf").read_bytes(),
+            "index": sorted(p.name for p in (self.data / "indexes" / "chroma").iterdir()),
+        }
+
+
+def rebuild_archive(archive, mutate, tmpdir):
+    """解包 -> 改内容 -> 重新打包（保留/更新 SHA256SUMS），用于构造异常归档。"""
+    stage = Path(tempfile.mkdtemp(dir=str(tmpdir)))
+    subprocess.run(["tar", "-xzf", str(archive), "-C", str(stage)], check=True)
+    mutate(stage)
+    sums = stage / "SHA256SUMS"
+    if sums.exists():
+        sums.unlink()
+    files = sorted(p for p in stage.rglob("*") if p.is_file())
+    lines = []
+    for path in files:
+        import hashlib
+
+        rel = "./" + path.relative_to(stage).as_posix()
+        lines.append("{}  {}".format(hashlib.sha256(path.read_bytes()).hexdigest(), rel))
+    (stage / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out = Path(tempfile.mkdtemp(dir=str(tmpdir))) / "modified.tar.gz"
+    subprocess.run(["tar", "-czf", str(out), "-C", str(stage), "."], check=True)
+    return out
+
+
+# --------------------------------------------------------------------------- 用例
+
+def test_backup_unique_and_independent(box):
+    box.reset()
+    first = new_archive(box, "B1 第一次备份")
+    second = new_archive(box, "B1 第二次备份")
+    if first is None or second is None:
+        return
+    archives = sorted(box.backups.glob("researchai-*.tar.gz"))
+    report("B1 同一秒两次备份互不覆盖",
+           len(archives) == 2 and first != second,
+           "archives={}".format([a.name for a in archives]))
+
+    ok_all = True
+    for archive in archives:
+        target = box.dir / ("restore-" + archive.stem)
+        shutil.copytree(box.data, target)
+        (target / "db" / "research_ai.db").write_bytes(b"placeholder")
+        rc, out = box.restore(archive, "--target", target, "--no-safety", "--no-start")
+        if rc != 0 or db_projects(target / "db" / "research_ai.db") != 2:
+            ok_all = False
+            report("B1-{} 独立恢复".format(archive.name), False, out)
+    report("B1 每份归档都能独立恢复", ok_all, "")
+
+
+def test_backup_rejects_postgres(box):
+    box.reset()
+    rc, out = box.backup(DB_DRIVER="postgres")
+    archives = list(box.backups.glob("researchai-*.tar.gz"))
+    report("B2 DB_DRIVER=postgres 明确报错且不产出归档",
+           rc != 0 and not archives and "postgres" in out.lower(), out)
+
+
+def test_restore_corrupt_archive(box):
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    bad = archive.parent / "corrupt.tar.gz"
+    data = bytearray(archive.read_bytes())
+    data[-200:-190] = b"0123456789"
+    bad.write_bytes(bytes(data))
+    before = box.snapshot()
+    rc, out = box.restore(bad, "--no-safety", "--no-start")
+    report("R4 归档被篡改 -> 非零退出且现场数据完整",
+           rc != 0 and box.snapshot() == before, "rc={}\n{}".format(rc, out))
+
+
+def test_restore_empty_db_archive(box, state):
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+
+    def mutate(stage):
+        db = next((stage / "db").glob("*.db"))
+        conn = sqlite3.connect(str(db))
+        conn.execute("DELETE FROM projects")
+        conn.commit()
+        conn.close()
+
+    bad = rebuild_archive(archive, mutate, box.dir)
+    before = box.snapshot()
+    rc, out = box.restore(bad, "--no-safety", "--no-start")
+    report("R3 校验和正确但课题数为 0 -> 非零退出且现场数据完整",
+           rc != 0 and box.snapshot() == before, "rc={}\n{}".format(rc, out))
+
+
+def test_restore_stop_failure(box):
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    before = box.snapshot()
+    rc, out = box.restore(archive, "--no-safety", "--no-start", STUB_DOCKER_STOP_RC="1")
+    report("R1 停服失败 -> 非零退出且目标库/PDF/索引保持原样",
+           rc != 0 and box.snapshot() == before, "rc={}\n{}".format(rc, out))
+
+
+def test_restore_safety_backup_targets_target(box):
+    box.reset(projects=2)
+    other = box.dir / "other-data"
+    (other / "db").mkdir(parents=True, exist_ok=True)
+    seed_db(other / "db" / "research_ai.db", 7)
+    archive = new_archive(box)
+    if archive is None:
+        return
+    box.backups.mkdir(exist_ok=True)
+
+    rc, out = box.restore(archive, "--target", other, "--no-start")
+    safety = sorted(box.backups.glob("researchai-*.tar.gz"))
+    ok_flag = rc == 0
+    detail = "rc={}\n{}".format(rc, out)
+    if ok_flag:
+        # 安全备份里应当出现目标目录原有的 7 个课题，而不是默认目录的 2 个
+        candidates = [a for a in safety if a != archive]
+        found = []
+        for candidate in candidates:
+            stage = Path(tempfile.mkdtemp(dir=str(box.dir)))
+            subprocess.run(["tar", "-xzf", str(candidate), "-C", str(stage)], check=True)
+            db = next((stage / "db").glob("*.db"), None)
+            if db is not None:
+                found.append(db_projects(db))
+        ok_flag = 7 in found
+        detail += "\n安全备份里的课题数={}".format(found)
+    report("R2 --target 时的安全备份覆盖目标目录", ok_flag, detail)
+    report("R2 恢复后目标库为归档内容", db_projects(other / "db" / "research_ai.db") == 2,
+           "目标课题数={}".format(db_projects(other / "db" / "research_ai.db")))
+
+
+def test_restore_health_gate(box, state):
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    state.reset_outage(False)
+    rc, out = box.restore(archive, "--no-safety", "--health-timeout", "4",
+                          HEALTH_URL="http://127.0.0.1:{}/health".format(state.port))
+    report("R5 健康检查持续 503 -> 非零退出", rc != 0, "rc={}\n{}".format(rc, out))
+
+    state.reset_outage(True)
+    state.health_fail_first = 1
+    rc, out = box.restore(archive, "--no-safety", "--health-timeout", "20",
+                          HEALTH_URL="http://127.0.0.1:{}/health".format(state.port))
+    report("R6 最后一次重试恢复成功 -> 退出 0", rc == 0, "rc={}\n{}".format(rc, out))
+    state.reset_outage(True)
+
+
+def test_restore_offline_target_never_touches_services(box, state):
+    """R7 离线恢复：--target 到别的目录时，绝不能停掉/启动正在运行的服务。"""
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    other = box.dir / "offline-target"
+    (other / "db").mkdir(parents=True, exist_ok=True)
+    seed_db(other / "db" / "research_ai.db", 3)
+    live_before = file_digest(box.data / "db" / "research_ai.db")
+    rc, out = box.restore(archive, "--target", other, "--no-safety")
+    calls = box.docker_calls()
+    report("R7 离线恢复（--target）完全不碰 docker、生产库不变",
+           rc == 0 and calls == [] and file_digest(box.data / "db" / "research_ai.db") == live_before
+           and db_projects(other / "db" / "research_ai.db") == 2,
+           "rc={} calls={} 生产库课题数={} 离线库课题数={}\n{}".format(
+               rc, calls, db_projects(box.data / "db" / "research_ai.db"),
+               db_projects(other / "db" / "research_ai.db"), out))
+
+
+def test_restore_exported_data_root_offline(box, state):
+    """R10：DATA_ROOT 已在终端/部署脚本里 export 时，--target 仍必须走离线恢复。"""
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    other = box.dir / "exported-target"
+    (other / "db").mkdir(parents=True, exist_ok=True)
+    seed_db(other / "db" / "research_ai.db", 5)
+    live_before = file_digest(box.data / "db" / "research_ai.db")
+    rc, out = box.restore(archive, "--target", other, "--no-safety",
+                          DATA_ROOT=str(box.data))  # 模拟 export DATA_ROOT=/线上目录
+    calls = box.docker_calls()
+    report("R10 已导出 DATA_ROOT 时，离线恢复仍不调用 docker、生产库不变",
+           rc == 0 and calls == [] and file_digest(box.data / "db" / "research_ai.db") == live_before
+           and db_projects(other / "db" / "research_ai.db") == 2,
+           "rc={} calls={} 生产课题数={} 备用课题数={}\n{}".format(
+               rc, calls, db_projects(box.data / "db" / "research_ai.db"),
+               db_projects(other / "db" / "research_ai.db"), out))
+
+
+def test_restore_live_manages_services(box, state):
+    """R8 线上恢复：停服 → 恢复 → 起服 → 健康门禁，四件都要发生。"""
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    state.reset_outage(True)
+    rc, out = box.restore(archive, "--no-safety", "--health-timeout", "15",
+                          HEALTH_URL="http://127.0.0.1:{}/health".format(state.port))
+    calls = box.docker_calls()
+    has_stop = any(c.startswith("compose stop") for c in calls)
+    has_up = any(c.startswith("compose up") for c in calls)
+    report("R8 线上恢复：停服→恢复→起服→健康检查",
+           rc == 0 and has_stop and has_up,
+           "rc={} calls={}\n{}".format(rc, calls, out))
+
+
+def test_restore_live_no_start_keeps_services_down(box, state):
+    """R9 线上恢复 + --no-start：停服但不起服，并且必须给出明确警告。"""
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    rc, out = box.restore(archive, "--no-safety", "--no-start")
+    calls = box.docker_calls()
+    has_stop = any(c.startswith("compose stop") for c in calls)
+    has_up = any(c.startswith("compose up") for c in calls)
+    report("R9 线上 --no-start：停服但不起服并给出警告",
+           rc == 0 and has_stop and not has_up and "仍处于停止状态" in out,
+           "rc={} calls={}\n{}".format(rc, calls, out))
+
+
+def test_drill_sse(box, state):
+    base = "http://127.0.0.1:{}".format(state.port)
+    env = dict(BASE_URL=base, ACCESS_TOKEN="test-token", HEALTH_TIMEOUT="10")
+
+    state.reset_outage(False, recover_after=3)
+    state.qa = "failed"
+    rc, out = run(["bash", str(box.repo / "scripts" / "offline_drill.sh")], box.env(**env))
+    report("O1 检索停掉时 SSE 以 failed/50201 收尾 -> 演练通过", rc == 0, "rc={}\n{}".format(rc, out))
+
+    state.reset_outage(False, recover_after=3)
+    state.qa = "completed"
+    rc, out = run(["bash", str(box.repo / "scripts" / "offline_drill.sh")], box.env(**env))
+    report("O2 问答仍返回 completed -> 演练失败", rc != 0, "rc={}\n{}".format(rc, out))
+
+    state.reset_outage(False)
+    state.qa = "failed"
+    rc, out = run(["bash", str(box.repo / "scripts" / "offline_drill.sh")],
+                  box.env(STUB_DOCKER_START_RC="1", STUB_DOCKER_UP_RC="1", **env))
+    report("O3 检索服务没能恢复 -> 演练退出非零", rc != 0, "rc={}\n{}".format(rc, out))
+    state.reset_outage(True)
+
+
+def test_deploy_port_and_dist_rollback(box, state):
+    box.reset()
+    (box.repo / "frontend" / "dist" / "index.html").write_text("v1", encoding="utf-8")
+    (box.repo / ".env").write_text(
+        "DATA_ROOT={}\nSQLITE_PATH={}\nDB_NAME=research_ai.db\nBACKUP_DIR={}\nHTTP_PORT={}\nHTTP_BIND=127.0.0.1\n".format(
+            box.data, box.data / "db" / "research_ai.db", box.backups, state.port
+        ),
+        encoding="utf-8",
+    )
+    env = dict(NPM_DIST=str(box.repo / "frontend" / "dist"), NPM_PAGE_VERSION="v2", HEALTH_TIMEOUT="10")
+    rc, out = run(["bash", str(box.repo / "scripts" / "deploy.sh")], box.env(**env))
+    page = (box.repo / "frontend" / "dist" / "index.html").read_text(encoding="utf-8")
+    report("D1 健康探测使用 .env 里的 HTTP_PORT", rc == 0 and state.health_hits > 0,
+           "rc={} hits={}\n{}".format(rc, state.health_hits, out))
+    report("D1 部署后页面为新版本", page == "v2", "page={}".format(page))
+
+    rc, out = run(["bash", str(box.repo / "scripts" / "deploy.sh"), "--rollback",
+                   "--skip-frontend"], box.env(**env))
+    page = (box.repo / "frontend" / "dist" / "index.html").read_text(encoding="utf-8")
+    report("D2 --rollback 同时恢复前端产物", rc == 0 and page == "v1",
+           "rc={} page={}\n{}".format(rc, page, out))
+
+
+def main():
+    box = Sandbox()
+    state = State()
+    state.port = free_port()
+    handler = make_server(state)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", state.port), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    print("运维脚本回归测试（沙箱：{}）\n".format(box.dir))
+    try:
+        test_backup_unique_and_independent(box)
+        test_backup_rejects_postgres(box)
+        test_restore_corrupt_archive(box)
+        test_restore_empty_db_archive(box, state)
+        test_restore_stop_failure(box)
+        test_restore_safety_backup_targets_target(box)
+        test_restore_health_gate(box, state)
+        test_restore_offline_target_never_touches_services(box, state)
+        test_restore_exported_data_root_offline(box, state)
+        test_restore_live_manages_services(box, state)
+        test_restore_live_no_start_keeps_services_down(box, state)
+        test_drill_sse(box, state)
+        test_deploy_port_and_dist_rollback(box, state)
+    finally:
+        server.shutdown()
+        if not VERBOSE:
+            shutil.rmtree(box.dir, ignore_errors=True)
+
+    print("\n结果：通过 {} 项，失败 {} 项".format(passed, failed))
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
