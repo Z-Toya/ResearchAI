@@ -1,11 +1,12 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, Send, Square } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Sheet } from '@/components/ui/Sheet';
 import { useQaStream } from '@/hooks/useQaStream';
 import { getProjectOverview } from '@/services/api/projects';
-import { listQaMessages, listQaSessions } from '@/services/api/qa';
+import { convertQaMessage, listQaMessages, listQaSessions } from '@/services/api/qa';
+import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
 import type { QaScopeInput } from '@/types/api';
@@ -13,9 +14,11 @@ import { AnswerBubble } from './AnswerBubble';
 
 export function QuickQaDrawer({ projectId }: { projectId: string }) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const open = useUiStore((s) => s.quick_qa_open);
   const context = useUiStore((s) => s.quick_qa_context);
   const closeQuickQa = useUiStore((s) => s.closeQuickQa);
+  const pushToast = useUiStore((s) => s.pushToast);
   const [input, setInput] = useState('');
 
   const { data: overview } = useQuery({
@@ -40,6 +43,25 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
 
   const { streamState, sendQuery, cancel, regenerate } = useQaStream(projectId, activeSessionId);
 
+  const importIdeaMut = useMutation({
+    mutationFn: (messageId: string) => convertQaMessage(projectId, messageId, 'planning'),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['p', projectId, 'candidates'] });
+      void queryClient.invalidateQueries({ queryKey: qk.planningConfig(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      pushToast(`已输入科研规划：${res.title}`, 'success');
+    },
+    onError: (err) => {
+      const action = classifyApiError(err);
+      pushToast(
+        action.kind === 'error_state' || action.kind === 'toast' || action.kind === 'not_implemented'
+          ? action.message
+          : '输入科研规划失败',
+        'error',
+      );
+    },
+  });
+
   useEffect(() => {
     if (open && context?.preset_query) {
       setInput(context.preset_query);
@@ -62,7 +84,7 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
     }
     void sendQuery({
       query: q,
-      scope,
+      scope: { ...scope, include_conditions: true },
       model_tier_override: null,
     });
   };
@@ -98,6 +120,10 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
             latency_ms={m.latency_ms}
             is_mock={m.is_mock}
             created_at={m.created_at}
+            converting={importIdeaMut.isPending}
+            onConvertPlanning={
+              m.role === 'assistant' ? () => importIdeaMut.mutate(m.id) : undefined
+            }
             compact
           />
         ))}

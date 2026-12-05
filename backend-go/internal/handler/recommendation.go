@@ -51,7 +51,7 @@ func (a *API) recommendationService() service.RecommendationService {
 	}
 	return service.RecommendationService{
 		DB:            a.DB,
-		Schedule:      a.Schedule,
+		Schedule:      a.scheduleSvc(),
 		Papers:        a.Papers,
 		FixtureDir:    a.RecFixtureDir,
 		RankReasons:   ranker,

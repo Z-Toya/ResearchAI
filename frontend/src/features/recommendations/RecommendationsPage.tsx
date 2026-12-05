@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag, type TagTone } from '@/components/common/StatusTag';
@@ -61,8 +62,14 @@ function matchesChannel(item: RecommendationItem, channel: ChannelFilter): boole
 
 export function RecommendationsPage() {
   const projectId = useProjectId();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
+  const openPaper = (paperId: string, target: 'literature' | 'compare') => {
+    const id = encodeURIComponent(paperId);
+    const path = target === 'compare' ? `/compare?ids=${id}` : `?paper_id=${id}`;
+    navigate(`/student/${projectId}/literature${path}`);
+  };
 
   const [channel, setChannel] = useState<ChannelFilter>('all');
   const [searchText, setSearchText] = useState('');
@@ -98,17 +105,25 @@ export function RecommendationsPage() {
       setAdoptingId(id);
       return adoptRecommendation(projectId, id, target);
     },
-    onSuccess: (updated) => {
+    onSuccess: (updated, { target }) => {
       void queryClient.invalidateQueries({ queryKey: qk.recommendations(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.papers(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.schedule(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.scheduleVersions(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.planningStagesDraft(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
-      pushToast(`已采纳「${updated.title}」并加入当前课题`, 'success');
+      const destination = { schedule: '排期', literature: '文献库', compare: '对比表' }[target];
+      pushToast(`已将「${updated.title}」加入${destination}`, 'success');
+      if (target === 'compare' && updated.adopted_paper_id) {
+        openPaper(updated.adopted_paper_id, target);
+      }
     },
     onError: (err) => {
       const action = classifyApiError(err);
       pushToast(
-        action.kind === 'error_state' ? action.message : '该条目正在处理或采纳失败，请稍后重试',
+        action.kind === 'error_state' || action.kind === 'toast' || action.kind === 'not_implemented'
+          ? action.message
+          : '该条目正在处理或采纳失败，请稍后重试',
         'error',
       );
     },
@@ -323,6 +338,8 @@ export function RecommendationsPage() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {filteredRecs.map((r) => {
             const meta = resolveCardMeta(r);
+            const paperId = r.adopted_paper_id;
+            const paperTarget = r.adopt_target === 'compare' ? 'compare' : 'literature';
             const hasLink = isSafeExternalUrl(r.source_url);
             const summaryText = r.summary?.trim() ?? '';
             const isLongSummary = summaryText.length > 120;
@@ -449,15 +466,18 @@ export function RecommendationsPage() {
 
                     <button
                       type="button"
-                      disabled={r.adopted || isThisAdopting || isThisDeleting}
-                      onClick={() => adoptMut.mutate({ id: r.id, target: r.adopt_target })}
+                      disabled={(r.adopted && !paperId) || isThisAdopting || isThisDeleting}
+                      onClick={() => {
+                        if (paperId) openPaper(paperId, paperTarget);
+                        else adoptMut.mutate({ id: r.id, target: r.adopt_target });
+                      }}
                       className={`rounded-[6px] border px-3 py-1 text-[12px] font-medium ${
                         r.adopted
                           ? 'border-[var(--line-strong)] bg-white text-[var(--ink)]'
                           : 'border-[var(--primary-navy)] bg-[var(--primary-navy)] text-white hover:bg-[#163a69] disabled:opacity-60'
                       }`}
                     >
-                      {r.adopted ? '已加入课题' : isThisAdopting ? '正在加入…' : r.action_label}
+                      {paperId ? (paperTarget === 'compare' ? '查看对比表' : '在文献库查看') : r.adopted ? '已加入课题' : isThisAdopting ? '正在加入…' : r.action_label}
                     </button>
                   </div>
                 </div>

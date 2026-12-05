@@ -1,5 +1,7 @@
 .DS_Store
 .env
+api-nodes*.yaml
+api-nodes*.yml
 .runtime/
 **/__pycache__/
 **/.pytest_cache/

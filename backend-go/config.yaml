@@ -29,16 +29,3 @@ llm_router:
   request_timeout_seconds: 120    # 含检索、两次尝试和来源核验的整轮预算
   price_version: "demo-example"   # 实际调用记录所用费率版本
   cache_ttl_hours: 72
-  tiers:
-    light:
-      primary:  { provider: "openai_compat", base_url: "${LLM_LIGHT_URL}", api_key: "${LLM_LIGHT_KEY}", model: "qwen-turbo", input_price_per_1m: 0.3, output_price_per_1m: 0.6 }
-      backup:   { provider: "openai_compat", base_url: "${LLM_LIGHT_BAK_URL}", api_key: "${LLM_LIGHT_BAK_KEY}", model: "deepseek-chat", input_price_per_1m: 1.0, output_price_per_1m: 2.0 }
-    long_context:
-      primary:  { provider: "openai_compat", base_url: "${LLM_LONG_URL}", api_key: "${LLM_LONG_KEY}", model: "qwen-long", input_price_per_1m: 0.5, output_price_per_1m: 2.0 }
-      backup:   { provider: "openai_compat", base_url: "${LLM_LONG_BAK_URL}", api_key: "${LLM_LONG_BAK_KEY}", model: "deepseek-chat", input_price_per_1m: 1.0, output_price_per_1m: 2.0 }
-    reasoning:
-      primary:  { provider: "openai_compat", base_url: "${LLM_REASON_URL}", api_key: "${LLM_REASON_KEY}", model: "deepseek-reasoner", input_price_per_1m: 4.0, output_price_per_1m: 16.0 }
-      backup:   { provider: "openai_compat", base_url: "${LLM_REASON_BAK_URL}", api_key: "${LLM_REASON_BAK_KEY}", model: "qwen-max", input_price_per_1m: 4.0, output_price_per_1m: 12.0 }
-    code:
-      primary:  { provider: "openai_compat", base_url: "${LLM_CODE_URL}", api_key: "${LLM_CODE_KEY}", model: "qwen-coder-plus", input_price_per_1m: 1.5, output_price_per_1m: 4.5 }
-      backup:   { provider: "openai_compat", base_url: "${LLM_CODE_BAK_URL}", api_key: "${LLM_CODE_BAK_KEY}", model: "deepseek-chat", input_price_per_1m: 1.0, output_price_per_1m: 2.0 }

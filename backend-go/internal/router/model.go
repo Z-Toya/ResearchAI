@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-const defaultQASystemPrompt = "仅使用本次授权资料作答。引用保留提供的锚点。没有资料时说明依据不足。"
-
 var ErrTemporary = errors.New("temporary model failure")
 
 // Completer extends service.ModelRouter with non-streaming structured completion for Member 2/4/5 workflows.
@@ -52,20 +50,83 @@ func (ch Channel) endpoint(tier, side string) (config.Endpoint, int) {
 	return pair.Primary, sec
 }
 
+const defaultQASystemPrompt = "仅使用本次授权资料作答。引用保留提供的锚点。没有资料时说明依据不足。"
+
 // Stream owns a first-token deadline and a separate deadline between body fragments.
 func (ch Channel) Stream(ctx context.Context, tier, side, prompt string, delta func(string) error) (*service.Usage, error) {
 	return ch.StreamWithSystem(ctx, tier, side, defaultQASystemPrompt, prompt, delta)
 }
 
-// StreamWithSystem streams completion deltas using a caller-specified system prompt.
+// StreamWithSystem streams an OpenAI-compatible chat completion using a custom system prompt
+// and keeps the timer alive while reasoning models (such as deepseek-reasoner) emit reasoning_content.
 func (ch Channel) StreamWithSystem(ctx context.Context, tier, side, systemPrompt, prompt string, delta func(string) error) (*service.Usage, error) {
 	if ch.Config.Router.Mode == "mock" {
 		return mockStream(prompt, delta)
 	}
-	e, seconds := ch.endpoint(tier, side)
+	pair := ch.Config.Router.Tiers[tier]
+	ep := pair.Primary
+	if side == "backup" {
+		ep = pair.Backup
+	}
+	return ch.streamEndpoint(ctx, ep, side, systemPrompt, prompt, delta)
+}
+
+// StreamForModel returns the endpoint actually used so logs and cost reflect that attempt.
+func (ch Channel) StreamForModel(ctx context.Context, modelID, tier, side, systemPrompt, prompt string, delta func(string) error) (*service.Usage, config.Endpoint, bool, error) {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	endpoint, live := resolveLiveEndpoint(ch.Config, id, tier)
+	if !live {
+		_, known := lookupModelProfile(id)
+		_, registered := ch.Config.Router.Models[id]
+		if side == "primary" && ch.Config.Profile != "production" && (id == "" || known || registered) {
+			if id == "" && tier == "reasoning" {
+				id = "deepseek-reasoner"
+			}
+			usage, simulatedModel, err := StreamSimulatedChat(ctx, id, systemPrompt, prompt, delta)
+			return usage, config.Endpoint{Provider: "mock_llm", Model: simulatedModel}, true, err
+		}
+		return nil, config.Endpoint{}, false, errors.New("selected model unavailable")
+	}
+	if side == "backup" {
+		pair := ch.Config.Router.Tiers[tier]
+		backup := pair.Backup
+		if sameModelTarget(backup, endpoint) {
+			backup = pair.Primary
+		}
+		if !backup.Configured() || sameModelTarget(backup, endpoint) {
+			return nil, config.Endpoint{}, false, errors.New("backup model unavailable")
+		}
+		endpoint = backup
+	}
+	usage, err := ch.streamEndpoint(ctx, endpoint, side, systemPrompt, prompt, delta)
+	return usage, endpoint, false, err
+}
+
+func sameModelTarget(a, b config.Endpoint) bool {
+	return a.Model == b.Model && a.Key == b.Key && strings.TrimRight(a.BaseURL, "/") == strings.TrimRight(b.BaseURL, "/")
+}
+
+func (ch Channel) streamEndpoint(ctx context.Context, e config.Endpoint, side, systemPrompt, prompt string, delta func(string) error) (*service.Usage, error) {
+	if !e.Configured() {
+		return nil, errors.New("model endpoint unavailable")
+	}
+	seconds := ch.Config.Router.Primary
+	if side == "backup" {
+		seconds = ch.Config.Router.Backup
+	}
+	if seconds <= 0 {
+		seconds = 25
+	}
 	idleSeconds := ch.Config.Router.Idle
 	if idleSeconds <= 0 {
 		idleSeconds = 30
+	}
+	lowerModel := strings.ToLower(e.Model)
+	if (strings.Contains(lowerModel, "reasoner") || strings.Contains(lowerModel, "flash") || strings.Contains(lowerModel, "r1") || strings.Contains(lowerModel, "v4")) && seconds < 60 {
+		seconds = 60
+	}
+	if strings.TrimSpace(systemPrompt) == "" {
+		systemPrompt = defaultQASystemPrompt
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -126,7 +187,8 @@ func (ch Channel) StreamWithSystem(ctx context.Context, tier, side, systemPrompt
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content string `json:"content"`
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
 				} `json:"delta"`
 			} `json:"choices"`
 			Usage *struct {
@@ -135,17 +197,23 @@ func (ch Channel) StreamWithSystem(ctx context.Context, tier, side, systemPrompt
 			} `json:"usage"`
 			Error json.RawMessage `json:"error"`
 		}
-		if json.Unmarshal([]byte(payload), &chunk) != nil || len(chunk.Error) > 0 {
+		if json.Unmarshal([]byte(payload), &chunk) != nil || (len(chunk.Error) > 0 && string(chunk.Error) != "null") {
 			return usage, ErrTemporary
 		}
 		if chunk.Usage != nil {
 			usage = &service.Usage{In: chunk.Usage.In, Out: chunk.Usage.Out}
 		}
-		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
-			emitted = true
-			timer.Reset(time.Duration(idleSeconds) * time.Second)
-			if err := delta(chunk.Choices[0].Delta.Content); err != nil {
-				return usage, err
+		if len(chunk.Choices) > 0 {
+			d := chunk.Choices[0].Delta
+			if d.ReasoningContent != "" {
+				timer.Reset(time.Duration(idleSeconds) * time.Second)
+			}
+			if d.Content != "" {
+				emitted = true
+				timer.Reset(time.Duration(idleSeconds) * time.Second)
+				if err := delta(d.Content); err != nil {
+					return usage, err
+				}
 			}
 		}
 	}

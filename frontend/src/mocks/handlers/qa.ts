@@ -1,8 +1,9 @@
 import { http } from 'msw';
-import { getMockDb, recomputeProjectStats } from '@/mocks/state';
+import { getMockDb, recomputeProjectStats, saveMockSourceTask } from '@/mocks/state';
 import { API_ERROR_CODES, type QaStreamRequest } from '@/types/api';
-import type { CitationRef, QaMessage } from '@/types/domain';
-import { fail, ok, resolveProjectOrError } from './common';
+import type { CitationRef, QaMessage, QaPlanningIdeaPayload } from '@/types/domain';
+import { fail, isMentorRequest, ok, resolveProjectOrError } from './common';
+import { importMockQaIdeaToPlanning } from './planningAndExec';
 
 function buildSseFrame(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -25,71 +26,68 @@ export const qaHandlers = [
   http.post('/api/v1/projects/:id/qa/messages/:mid/convert', async ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
+    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
     const project = resolved.project;
     const mid = params.mid as string;
-    const body = (await request.json()) as { target: 'note' | 'task' };
+    const body = (await request.json()) as { target: 'note' | 'task' | 'planning' } & QaPlanningIdeaPayload;
+
+    if (body.target === 'planning') {
+      const imported = importMockQaIdeaToPlanning(project, { ...body, message_id: mid });
+      if ('error' in imported) return imported.error;
+      return ok(imported.data);
+    }
 
     let targetMsg: QaMessage | undefined;
     for (const msgs of Object.values(project.qa_messages)) {
       targetMsg = msgs.find((m) => m.id === mid);
       if (targetMsg) break;
     }
-    if (!targetMsg || targetMsg.status !== 'completed') {
+    if (!targetMsg) return fail(404, API_ERROR_CODES.NOT_FOUND, '问答消息不存在');
+    if (targetMsg.role !== 'assistant' || targetMsg.status !== 'completed') {
       return fail(400, API_ERROR_CODES.BAD_REQUEST, '仅已完成的回答可转存');
     }
+    const messages = project.qa_messages[targetMsg.session_id] ?? [];
+    const question = messages.slice(0, messages.findIndex((msg) => msg.id === mid)).reverse()
+      .find((msg) => msg.role === 'user' && (!targetMsg.client_request_id || msg.client_request_id === targetMsg.client_request_id))?.content ?? '';
+    const shortQuestion = question.trim().replace(/\s+/g, ' ').slice(0, 64);
 
-    const db = getMockDb();
-    const idempotencyKey = `qa:${project.overview.id}:${mid}:${body.target}`;
-    if (db.converted_sources.has(idempotencyKey)) {
-      return ok({ target: body.target, created_id: `existing-${mid}`, title: '已转存记录' });
+    if (body.target === 'task') {
+      const title = shortQuestion ? `验证科研问答结论：${shortQuestion}` : '验证科研问答结论';
+      const task = saveMockSourceTask(project, 'qa', mid, title, '记录验证过程、指标与结论', '由科研问答转为任务');
+      return ok({ target: 'task', created_id: task.id, title: task.title });
     }
-    db.converted_sources.add(idempotencyKey);
 
     if (body.target === 'note') {
-      const noteId = `n-qa-${Date.now().toString(36)}`;
+      const noteId = `n-qa-${mid}`;
+      const existing = project.notes.find((note) => note.id === noteId);
+      if (existing) return ok({ target: 'note', created_id: noteId, title: existing.title });
+      const title = shortQuestion ? `问答整理 · ${shortQuestion}` : '科研问答整理';
+      const refs = new Set<string>();
+      for (const citation of targetMsg.citations) {
+        if (citation.kind !== 'paper' || !citation.verified || !citation.page_no) continue;
+        const paper = project.papers.find((p) => p.id === citation.target_id && p.parse_status !== 'deleted' && p.parse_status !== 'deleting');
+        if (paper) refs.add(`${paper.code} p.${citation.page_no}`);
+      }
       project.notes.unshift({
         id: noteId,
         project_id: project.overview.id,
         note_type: 'experiment',
-        title: `问答整理 · ${project.overview.code} 归因与方案`,
-        task_ref: project.overview.recent_tasks[1]?.task_code || 'E03',
-        paper_refs: targetMsg.citations.map((c) => c.label),
-        goal: '基于科研问答分析结果制定下一步单变量对照方案。',
-        setup: project.overview.gpu_spec,
-        observation: targetMsg.content.slice(0, 180),
-        next_step: '按问答建议推进实验并记录指标。',
+        title,
+        source_message_id: mid,
+        task_ref: '',
+        paper_refs: [...refs],
+        goal: question,
+        setup: '',
+        observation: targetMsg.content,
+        next_step: '',
         is_private: true,
         updated_at: '刚刚',
       });
       recomputeProjectStats(project);
-      return ok({ target: 'note', created_id: noteId, title: '已存入研究笔记' });
+      return ok({ target: 'note', created_id: noteId, title });
     }
 
-    const taskCode = `E0${project.stages.length + 1}`;
-    const stageId = `st-qa-${Date.now().toString(36)}`;
-    project.stages.push({
-      id: stageId,
-      project_id: project.overview.id,
-      task_code: taskCode,
-      title: `${taskCode} 问答衍生对照验证`,
-      week_range: '第7周',
-      start_slot: 3,
-      span_slots: 1,
-      deliverable: '耗时与召回对比记录',
-      status: 'pending',
-      progress_note: '由科研问答转为任务',
-      plan_version: project.schedule_version,
-    });
-    project.overview.recent_tasks.push({
-      id: stageId,
-      task_code: taskCode,
-      title: '测试分差门控重排延迟表现',
-      week_range: '第7周',
-      status: 'pending',
-      verdict: '待开展',
-      deliverable: '耗时与召回对比记录',
-    });
-    return ok({ target: 'task', created_id: stageId, title: '已转为计划任务' });
+    return fail(400, API_ERROR_CODES.BAD_REQUEST, '转存目标无效');
   }),
 
   http.post('/api/v1/projects/:id/qa/stream', async ({ request, params }) => {

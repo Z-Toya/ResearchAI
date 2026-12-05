@@ -41,7 +41,8 @@ description: >-
    curl -fsS http://<HTTP_BIND>:<HTTP_PORT>/health
    ```
    - 确认 `rag-python` 未暴露宿主机端口，仅在 Compose 内网监听。
-   - 确认宿主机持久化目录完整挂载：`${DATA_ROOT}/db`、`${DATA_ROOT}/uploads`、`${DATA_ROOT}/indexes`。
+   - 确认宿主机持久化目录完整挂载：`${DATA_ROOT}/db`、`${DATA_ROOT}/uploads`、`${DATA_ROOT}/config`（含 `API_NODES_CONFIG` 私有模型配置文件）、`${DATA_ROOT}/indexes`。
+   - 备份与迁移时同步备份 `${DATA_ROOT}/db`、`${DATA_ROOT}/uploads` 以及 `${DATA_ROOT}/config` 下的 `API_NODES_CONFIG` 私有文件（权限保持 `0600`，避免丢失实模配置或泄露密钥）。
 
 5. **异常回退**
    - 若 `/health` 异常，检查 `docker compose ps` 与 `docker compose logs --tail=100 go-server rag-python migrate`，定位后修复或回退至上一个可运行提交并重新执行 `make up`。

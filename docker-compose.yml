@@ -8,6 +8,7 @@ x-go: &go
   env_file: .env
   environment:
     CONFIG_PATH: /app/config.yaml
+    API_NODES_CONFIG: "${API_NODES_CONFIG:-}"
     BIND_ADDR: 0.0.0.0
     PORT: 8080
     SQLITE_PATH: /data/db/${DB_NAME:-research_ai.db}
@@ -17,6 +18,7 @@ x-go: &go
   volumes:
     - ${DATA_ROOT:?run make init-local}/db:/data/db
     - ${DATA_ROOT}/uploads:/data/uploads
+    - ${DATA_ROOT}/config:/run/researchai/config:ro
     - ./frontend/dist:/app/frontend:ro
 services:
   migrate:

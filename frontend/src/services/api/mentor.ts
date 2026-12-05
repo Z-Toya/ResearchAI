@@ -1,5 +1,6 @@
 import { apiFetch } from '@/services/http';
 import type {
+  ConfirmFeedbackPayload,
   ExperimentItem,
   MentorFeedback,
   MentorInspectResponse,
@@ -55,14 +56,16 @@ export function createFeedback(
 export function confirmFeedback(
   projectId: string,
   feedbackId: string,
-  createFollowupTask = true,
+  options: boolean | ConfirmFeedbackPayload = true,
 ): Promise<MentorFeedback> {
+  const body: ConfirmFeedbackPayload =
+    typeof options === 'boolean' ? { create_followup_task: options } : options;
   return apiFetch<MentorFeedback>(
     `/api/v1/projects/${projectId}/feedbacks/${feedbackId}/confirm`,
     {
       method: 'POST',
       projectId,
-      body: { create_followup_task: createFollowupTask },
+      body: body as Record<string, unknown>,
     },
   );
 }

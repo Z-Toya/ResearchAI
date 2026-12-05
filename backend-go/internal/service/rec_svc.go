@@ -18,24 +18,25 @@ import (
 
 // RecommendationView matches frontend RecommendationItem (snake_case) with additive sharing-portal metadata.
 type RecommendationView struct {
-	ID            string   `json:"id"`
-	ProjectID     string   `json:"project_id"`
-	RecType       string   `json:"rec_type"`
-	Title         string   `json:"title"`
-	SourceVenue   string   `json:"source_venue"`
-	PubDate       string   `json:"pub_date"`
-	SourceURL     string   `json:"source_url,omitempty"`
-	Summary       string   `json:"summary,omitempty"`
-	DomainLabel   string   `json:"domain_label,omitempty"`
-	IsCrossDomain bool     `json:"is_cross_domain,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
-	ContentKind   string   `json:"content_kind,omitempty"`
-	Reason        string   `json:"reason"`
-	TargetTask    string   `json:"target_task"`
-	AdoptTarget   string   `json:"adopt_target"`
-	ActionLabel   string   `json:"action_label"`
-	Adopted       bool     `json:"adopted"`
-	AdoptedAt     *string  `json:"adopted_at,omitempty"`
+	ID             string   `json:"id"`
+	ProjectID      string   `json:"project_id"`
+	RecType        string   `json:"rec_type"`
+	Title          string   `json:"title"`
+	SourceVenue    string   `json:"source_venue"`
+	PubDate        string   `json:"pub_date"`
+	SourceURL      string   `json:"source_url,omitempty"`
+	Summary        string   `json:"summary,omitempty"`
+	DomainLabel    string   `json:"domain_label,omitempty"`
+	IsCrossDomain  bool     `json:"is_cross_domain,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	ContentKind    string   `json:"content_kind,omitempty"`
+	Reason         string   `json:"reason"`
+	TargetTask     string   `json:"target_task"`
+	AdoptTarget    string   `json:"adopt_target"`
+	ActionLabel    string   `json:"action_label"`
+	Adopted        bool     `json:"adopted"`
+	AdoptedAt      *string  `json:"adopted_at,omitempty"`
+	AdoptedPaperID string   `json:"adopted_paper_id,omitempty"`
 }
 
 // RecommendationFixture represents a curated, real-source entry in contracts/fixtures/recommendations/*.json
@@ -71,50 +72,24 @@ type DefaultPaperPlaceholderCreator struct {
 }
 
 func (c DefaultPaperPlaceholderCreator) CreatePlaceholder(ctx context.Context, projectID string, rec model.Recommendation) (string, error) {
-	paperID := deterministicID("p-rec", projectID+":"+rec.ID)
-	var existing int64
-	if err := c.DB.WithContext(ctx).Table("papers").Where("project_id=? AND id=?", projectID, paperID).Count(&existing).Error; err != nil {
-		return "", err
-	}
-	if existing == 1 {
-		return paperID, nil
-	}
-	var count int64
-	if err := c.DB.WithContext(ctx).Table("papers").
-		Where("project_id=? AND parse_status NOT IN ('deleted','deleting')", projectID).
-		Count(&count).Error; err != nil {
-		return "", err
-	}
-	code := fmt.Sprintf("论文%c", 'A'+rune(count%26))
-	if count >= 26 {
-		code = fmt.Sprintf("论文R%d", count+1)
-	}
-	year := ""
-	if rec.PubDate != nil && len(*rec.PubDate) >= 4 {
-		year = (*rec.PubDate)[:4]
-	}
-	row := map[string]any{
-		"id":           paperID,
-		"project_id":   projectID,
-		"code":         code,
-		"title":        rec.Title,
-		"authors":      "推荐加入（待上传原件）",
-		"year":         year,
-		"venue":        rec.SourceVenue,
-		"category":     "推荐拓展",
-		"dataset_info": "待上传 PDF 原件",
-		"compute_info": "待确认",
-		"focus":        rec.Reason,
-		"limitation":   "待解析",
-		"parse_status": "pending",
-		"is_sample":    false,
-	}
-	if err := c.DB.WithContext(ctx).Table("papers").
-		Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
-		Create(row).Error; err != nil {
-		return "", err
-	}
-	return paperID, nil
+	paperID := recommendationPaperID(rec.ID)
+	previousID := deterministicID("p-rec", projectID+":"+rec.ID)
+	err := c.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockProject(tx, projectID); err != nil {
+			return err
+		}
+		var existing []string
+		if err := activeProjectPapers(tx, projectID).Where("id IN ?", []string{paperID, previousID}).Pluck("id", &existing).Error; err != nil {
+			return err
+		}
+		if len(existing) > 0 {
+			paperID = existing[0]
+			return nil
+		}
+		rec.ProjectID = projectID
+		return createRecommendedPaper(tx, rec)
+	})
+	return paperID, err
 }
 
 // ErrAdoptInProgress is returned when a concurrent Adopt call arrives for a recommendation
@@ -397,9 +372,30 @@ func (s RecommendationService) enrichViews(ctx context.Context, projectID string
 	profile, _ := s.loadProjectProfile(ctx, projectID)
 	projDomain := recDetectProjectDomain(profile)
 
+	var candidates []string
+	for _, r := range rows {
+		if r.Adopted {
+			candidates = append(candidates, recommendationPaperID(r.ID), deterministicID("p-rec", projectID+":"+r.ID))
+		}
+	}
+	linked := map[string]bool{}
+	if len(candidates) > 0 {
+		var paperIDs []string
+		if err := activeProjectPapers(s.DB.WithContext(ctx), projectID).Where("id IN ?", candidates).Pluck("id", &paperIDs).Error; err == nil {
+			for _, id := range paperIDs {
+				linked[id] = true
+			}
+		}
+	}
+
 	out := make([]RecommendationView, 0, len(rows))
 	for _, r := range rows {
 		view := toRecommendationView(r)
+		if id := recommendationPaperID(r.ID); linked[id] {
+			view.AdoptedPaperID = id
+		} else if id := deterministicID("p-rec", projectID+":"+r.ID); linked[id] {
+			view.AdoptedPaperID = id
+		}
 		if meta, ok := recGetMeta(r.ID); ok {
 			if meta.SourceURL != "" {
 				view.SourceURL = meta.SourceURL
@@ -577,20 +573,24 @@ func (s RecommendationService) Adopt(ctx context.Context, projectID, recID, targ
 	// Run downstream creation BEFORE persisting adopted=TRUE so failures never leave a premature adopted flag.
 	var downstreamErr error
 	switch target {
-	case "literature":
+	case "literature", "compare":
 		papers := s.Papers
 		if papers == nil {
 			papers = DefaultPaperPlaceholderCreator{DB: s.DB}
 		}
 		_, downstreamErr = papers.CreatePlaceholder(ctx, projectID, rec)
 	case "schedule":
+		if schedule, ok := s.Schedule.(*ScheduleManager); ok {
+			if _, err := schedule.AdoptRecommendationToSchedule(ctx, projectID, recID); err != nil {
+				return RecommendationView{}, err
+			}
+			return s.adoptedView(ctx, projectID, recID)
+		}
 		sched := s.Schedule
 		if sched == nil {
 			sched = DefaultScheduleService{DB: s.DB}
 		}
 		_, downstreamErr = sched.CreateTaskFromSource(ctx, projectID, "rec:"+rec.ID)
-	case "compare":
-		// Adoption marks the item ready for comparison without duplicating papers.
 	}
 	if downstreamErr != nil {
 		return RecommendationView{}, downstreamErr
@@ -603,6 +603,11 @@ func (s RecommendationService) Adopt(ctx context.Context, projectID, recID, targ
 		return RecommendationView{}, err
 	}
 
+	return s.adoptedView(ctx, projectID, recID)
+}
+
+func (s RecommendationService) adoptedView(ctx context.Context, projectID, recID string) (RecommendationView, error) {
+	var rec model.Recommendation
 	if err := s.DB.WithContext(ctx).
 		Table("recommendations").
 		Where("project_id=? AND id=?", projectID, recID).

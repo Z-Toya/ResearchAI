@@ -123,7 +123,7 @@ verify_db "$DB_BACKUP" || die "归档内业务库未通过校验，拒绝恢复�
 ok "归档内业务库可恢复"
 
 PAYLOADS=()
-for name in uploads indexes; do
+for name in uploads indexes config; do
 	if [ -f "$STAGE/$name.tar.gz" ]; then
 		mkdir -p "$STAGE/$name.payload"
 		tar -xzf "$STAGE/$name.tar.gz" -C "$STAGE/$name.payload" ||
@@ -158,12 +158,12 @@ info "业务库      $SQLITE_PATH"
 
 # ---------- 4. 安全备份：明确指向本次要覆盖的目录，不用备份子进程自己猜 ----------
 if [ "$SAFETY" = "1" ] && [ -d "$DATA_ROOT" ]; then
-	info "恢复前安全备份现有数据（目标：$DATA_ROOT）…"
+	info "恢复前安全备份现有数据（目标：${DATA_ROOT}）…"
 	if ! DATA_ROOT="$DATA_ROOT" SQLITE_PATH="$SQLITE_PATH" DB_NAME="$DB_NAME" \
 		BACKUP_DIR="$BACKUP_DIR" "$ROOT/scripts/backup.sh" >/dev/null; then
 		die "安全备份失败，已中止。确认可丢弃现状后加 --no-safety 重试" 2
 	fi
-	ok "安全备份已生成（$BACKUP_DIR，含本次将被覆盖的目录）"
+	ok "安全备份已生成（${BACKUP_DIR}，含本次将被覆盖的目录）"
 fi
 
 # ---------- 5. 判断这次恢复是否会动到"正在运行的那套数据" ----------
@@ -197,7 +197,7 @@ if [ "$LIVE" = "1" ]; then
 		warn "找不到 docker：跳过停服。若服务仍在运行，请自行确认没有并发写入"
 	fi
 else
-	info "目标是离线目录（$DATA_ROOT），与当前服务挂载的数据目录不同"
+	info "目标是离线目录（${DATA_ROOT}），与当前服务挂载的数据目录不同"
 	ok "不回停、不启动任何服务，本次恢复不影响正在运行的系统"
 fi
 
@@ -207,7 +207,7 @@ mkdir -p "$ASIDE/db"
 
 rollback_data() {
 	warn "正在回滚到恢复前的数据…"
-	for name in uploads indexes; do
+	for name in uploads indexes config; do
 		if [ -e "$ASIDE/$name" ]; then
 			rm -rf "$DATA_ROOT/$name"
 			mv "$ASIDE/$name" "$DATA_ROOT/$name"
@@ -238,7 +238,7 @@ for name in "${PAYLOADS[@]}"; do
 	if [ -e "$DATA_ROOT/$name" ]; then
 		mv "$DATA_ROOT/$name" "$ASIDE/$name" || {
 			rollback_data
-			die "无法移走旧 $name，已回滚" 3
+			die "无法移走旧 ${name}，已回滚" 3
 		}
 	fi
 	# 用 cd 而不是 tar -C：Windows 盘符路径（D:/…）会被 GNU tar 解释成"远程主机:路径"。
@@ -248,6 +248,12 @@ for name in "${PAYLOADS[@]}"; do
 	}
 	ok "$name 已还原"
 done
+if [ -d "$DATA_ROOT/config" ]; then
+	chmod 700 "$DATA_ROOT/config" 2>/dev/null || true
+fi
+if [ -f "$STAGE/api-nodes.snapshot" ]; then
+	info "归档内含外部宿主机路径的 API_NODES_CONFIG 快照（api-nodes.snapshot），未自动覆盖数据目录外的文件，请按需人工核对恢复"
+fi
 
 # 落盘后立刻用真实路径再验一次；这一步失败同样回滚。
 if ! verify_db "$SQLITE_PATH"; then

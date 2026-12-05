@@ -43,6 +43,7 @@ type StageReport struct {
 	BoundExpVersionsJSON string  `gorm:"column:bound_exp_versions_json" json:"bound_exp_versions_json"`
 	ReviewStatus         string  `gorm:"column:review_status" json:"review_status"`
 	SubmittedAt          *string `gorm:"column:submitted_at" json:"submitted_at"`
+	ModelUsed            string  `gorm:"column:model_used;default:''" json:"model_used,omitempty"`
 }
 
 func (StageReport) TableName() string { return "stage_reports" }

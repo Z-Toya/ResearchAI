@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"researchai/internal/config"
 	"researchai/internal/model"
@@ -32,13 +33,24 @@ func setupMember5API(t *testing.T, mode string) (*API, func(method, path, body, 
 	t.Setenv("DEMO_QUICK_SWITCH", "true")
 	t.Setenv("LLM_MODE", mode)
 	t.Setenv("DB_DRIVER", "sqlite")
+	t.Setenv("API_NODES_CONFIG", "")
+	t.Setenv("UPLOAD_DIR", t.TempDir())
 	if mode == "live" {
-		for _, k := range []string{"LLM_LIGHT_URL", "LLM_LIGHT_BAK_URL", "LLM_LONG_URL", "LLM_LONG_BAK_URL", "LLM_REASON_URL", "LLM_REASON_BAK_URL", "LLM_CODE_URL", "LLM_CODE_BAK_URL"} {
-			t.Setenv(k, "https://example.invalid/v1")
+		path := filepath.Join(t.TempDir(), "api-nodes.yaml")
+		const nodes = `tiers:
+  light:
+    primary: &light {provider: openai_compat, base_url: 'https://example.invalid/v1', api_key: test-key, model: fixture-light, input_price_per_1m: 0.3, output_price_per_1m: 0.6}
+    backup: &backup {provider: openai_compat, base_url: 'https://example.invalid/v1', api_key: test-key, model: fixture-backup, input_price_per_1m: 1.0, output_price_per_1m: 2.0}
+  long_context: {primary: *light, backup: *backup}
+  reasoning:
+    primary: {provider: openai_compat, base_url: 'https://example.invalid/v1', api_key: test-key, model: fixture-reasoning, input_price_per_1m: 4.0, output_price_per_1m: 16.0}
+    backup: *backup
+  code: {primary: *light, backup: *backup}
+`
+		if err := os.WriteFile(path, []byte(nodes), 0600); err != nil {
+			t.Fatal(err)
 		}
-		for _, k := range []string{"LLM_LIGHT_KEY", "LLM_LIGHT_BAK_KEY", "LLM_LONG_KEY", "LLM_LONG_BAK_KEY", "LLM_REASON_KEY", "LLM_REASON_BAK_KEY", "LLM_CODE_KEY", "LLM_CODE_BAK_KEY"} {
-			t.Setenv(k, "test-key")
-		}
+		t.Setenv("API_NODES_CONFIG", path)
 	}
 	cfg, err := config.Load()
 	if err != nil {

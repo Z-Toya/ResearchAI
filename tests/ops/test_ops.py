@@ -360,6 +360,65 @@ def test_backup_rejects_postgres(box):
            rc != 0 and not archives and "postgres" in out.lower(), out)
 
 
+def test_backup_and_restore_private_api_nodes_config(box):
+    """B3：DATA_ROOT/config 与外部 API_NODES_CONFIG 私有文件应纳入备份归档并支持还原。"""
+    box.reset()
+    config_dir = box.data / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    nodes_text = "deepseek:\n  base_url: https://private-node.invalid/v1\n  api_key: fixture-secret\n  chat_model: deepseek-chat\n  reasoner_model: deepseek-reasoner\n"
+    (config_dir / "api-nodes.yaml").write_text(nodes_text, encoding="utf-8")
+
+    rc, out = box.backup(API_NODES_CONFIG="/run/researchai/config/api-nodes.yaml")
+    archives = sorted(box.backups.glob("researchai-*.tar.gz"))
+    ok_container = rc == 0 and bool(archives)
+    manifest_text = ""
+    if ok_container:
+        stage = Path(tempfile.mkdtemp(dir=str(box.dir)))
+        subprocess.run(["tar", "-xzf", str(archives[-1]), "-C", str(stage)], check=True)
+        manifest_text = (stage / "MANIFEST").read_text(encoding="utf-8")
+        ok_container = (
+            (stage / "config.tar.gz").is_file()
+            and "config_included=yes" in manifest_text
+            and "api_nodes_included=yes" in manifest_text
+        )
+    target = box.dir / "restore-config-target"
+    (target / "db").mkdir(parents=True, exist_ok=True)
+    seed_db(target / "db" / "research_ai.db", 1)
+    if ok_container:
+        r_rc, r_out = box.restore(archives[-1], "--target", target, "--no-safety", "--no-start")
+        restored = target / "config" / "api-nodes.yaml"
+        ok_container = r_rc == 0 and restored.is_file() and restored.read_text(encoding="utf-8") == nodes_text
+        out = out + "\n" + r_out
+    report("B3 DATA_ROOT/config 下 API_NODES_CONFIG 随归档备份并完整还原",
+           ok_container, manifest_text + "\n" + out)
+
+    # 外部宿主机路径指向的 API_NODES_CONFIG 也应打入 api-nodes.snapshot 且校验通过
+    box.reset()
+    external_nodes = box.dir / "external-api-nodes.yaml"
+    external_nodes.write_text(nodes_text, encoding="utf-8")
+    rc2, out2 = box.backup(API_NODES_CONFIG=str(external_nodes))
+    archives2 = sorted(box.backups.glob("researchai-*.tar.gz"))
+    ok_external = rc2 == 0 and bool(archives2)
+    if ok_external:
+        stage2 = Path(tempfile.mkdtemp(dir=str(box.dir)))
+        subprocess.run(["tar", "-xzf", str(archives2[-1]), "-C", str(stage2)], check=True)
+        snap = stage2 / "api-nodes.snapshot"
+        manifest2 = (stage2 / "MANIFEST").read_text(encoding="utf-8")
+        ok_external = (
+            snap.is_file()
+            and snap.read_text(encoding="utf-8") == nodes_text
+            and "api_nodes_included=yes" in manifest2
+        )
+        target2 = box.dir / "restore-external-target"
+        (target2 / "db").mkdir(parents=True, exist_ok=True)
+        seed_db(target2 / "db" / "research_ai.db", 1)
+        r2_rc, r2_out = box.restore(archives2[-1], "--target", target2, "--no-safety", "--no-start")
+        ok_external = ok_external and r2_rc == 0
+        out2 = out2 + "\n" + r2_out
+    report("B3 外部宿主机路径 API_NODES_CONFIG 写入归档快照且通过校验",
+           ok_external, out2)
+
+
 def test_restore_corrupt_archive(box):
     box.reset()
     archive = new_archive(box)
@@ -585,6 +644,7 @@ def main():
     try:
         test_backup_unique_and_independent(box)
         test_backup_rejects_postgres(box)
+        test_backup_and_restore_private_api_nodes_config(box)
         test_restore_corrupt_archive(box)
         test_restore_empty_db_archive(box, state)
         test_restore_stop_failure(box)

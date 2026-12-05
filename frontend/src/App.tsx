@@ -86,7 +86,10 @@ export function App() {
                   <Route path="conditions" element={<PlanningConditionsPage />} />
                   <Route path="candidates" element={<PlanningCandidatesPage />} />
                   <Route path="stages" element={<PlanningStagesPage />} />
+                  <Route path="studio" element={<Navigate to="../candidates" replace />} />
                 </Route>
+
+                <Route path="ai-studio" element={<Navigate to="../planning/candidates" replace />} />
 
                 <Route path="experiments" element={<ExperimentsLayout />}>
                   <Route index element={<Navigate to="archives" replace />} />

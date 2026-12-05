@@ -3,9 +3,11 @@ package model
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gorm.io/gorm"
+	"researchai/migrations"
 )
 
 func TestSQLiteFilePath(t *testing.T) {
@@ -138,5 +140,108 @@ func TestSchemaAndSeed(t *testing.T) {
 				t.Fatal("seed outside demo accepted")
 			}
 		})
+	}
+}
+
+func applySQL(t *testing.T, db *gorm.DB, script string) {
+	t.Helper()
+	for _, stmt := range strings.Split(script, ";") {
+		if strings.TrimSpace(stmt) == "" {
+			continue
+		}
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatalf("apply %q: %v", stmt, err)
+		}
+	}
+}
+
+func openTestDB(t *testing.T, name string) *gorm.DB {
+	t.Helper()
+	db, err := Open("sqlite", filepath.Join(t.TempDir(), name), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	return db
+}
+
+func assertPlanningAndScheduleColumns(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	if !db.Migrator().HasTable("stage_files") {
+		t.Fatal("stage_files table missing")
+	}
+	for table, cols := range map[string][]string{
+		"planning_configs": {"mentor_topic_detail", "keywords", "fixed_analysis_json", "literature_guard_json"},
+		"candidate_topics": {"pending_scope", "scope_basis", "score_adjustments_json", "focus_mode", "plan_meta_json"},
+		"plan_stages":      {"deliverables_json", "sort_order", "detail_json"},
+		"stage_reports":    {"model_used", "stage_id"},
+	} {
+		for _, col := range cols {
+			if !db.Migrator().HasColumn(table, col) {
+				t.Fatalf("expected %s.%s after migration", table, col)
+			}
+		}
+	}
+	var versions []int
+	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !Ready(db) || versions[len(versions)-1] != Version {
+		t.Fatalf("schema not at v%d: %v", Version, versions)
+	}
+}
+
+// A database created by dev at v3 (001 initial + 002 stage_files + 003 report stage) gains the
+// planning/schedule columns from 004–009 without losing existing rows.
+func TestUpgradeDevV3Database(t *testing.T) {
+	db := openTestDB(t, "dev-v3.db")
+	applySQL(t, db, migrations.Initial)
+	applySQL(t, db, migrations.StageFiles)
+	applySQL(t, db, migrations.ReportStage)
+	applySQL(t, db, "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY); INSERT INTO schema_migrations(version) VALUES (1),(2),(3)")
+	applySQL(t, db, `INSERT INTO users(id,login_name,name,role) VALUES('u1','u1','学生','student');
+INSERT INTO projects(id,code,student_id,name) VALUES('p1','P1','u1','课题');
+INSERT INTO candidate_topics(id,project_id,code,title,gate_status,score_meaning) VALUES('c9','p1','C9','已有候选','ready',4.8);
+INSERT INTO plan_stages(id,project_id,task_code,title,week_range,status,plan_version) VALUES('s1','p1','E01','阶段','第1—2周','done','v1.0');
+INSERT INTO stage_files(id,project_id,stage_id,file_name,stored_path,created_at) VALUES('f1','p1','s1','a.pdf','p1/stage-files/s1/f1-a.pdf','now')`)
+	for i := 0; i < 2; i++ {
+		if err := Migrate(db); err != nil {
+			t.Fatalf("migrate pass %d: %v", i+1, err)
+		}
+	}
+	assertPlanningAndScheduleColumns(t, db)
+	var cand CandidateTopic
+	if err := db.Where("id = ?", "c9").Take(&cand).Error; err != nil {
+		t.Fatal(err)
+	}
+	if cand.ScoreMeaning == nil || *cand.ScoreMeaning != 4.8 || cand.ScoreAdjustmentsJSON != "[]" || cand.FocusMode != "job" {
+		t.Fatalf("existing candidate not preserved/backfilled: %+v", cand)
+	}
+	var files int64
+	db.Table("stage_files").Count(&files)
+	if files != 1 {
+		t.Fatalf("stage file lost: %d", files)
+	}
+}
+
+// A database migrated by the earlier #10 numbering (recorded up to v7 but without dev's
+// stage_files/stage_id) is repaired in place.
+func TestRepairEarlierPR10Database(t *testing.T) {
+	db := openTestDB(t, "pr10-v7.db")
+	applySQL(t, db, migrations.Initial)
+	for _, sql := range []string{migrations.PlanningExt, migrations.CandidateReview, migrations.CandidateFocus, migrations.StageDeliverables, migrations.StageSortOrder, migrations.PlanningGuardAndScheduleDetail} {
+		applySQL(t, db, sql)
+	}
+	applySQL(t, db, "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY); INSERT INTO schema_migrations(version) VALUES (1),(2),(3),(4),(5),(6),(7)")
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	assertPlanningAndScheduleColumns(t, db)
+	if err := Migrate(db); err != nil {
+		t.Fatalf("second migrate: %v", err)
 	}
 }

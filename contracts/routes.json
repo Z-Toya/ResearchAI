@@ -16,12 +16,32 @@
   },
   {
     "method": "GET",
+    "path": "/api/v1/ai/models",
+    "access": "user"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/ai/mock-chat/completions",
+    "access": "user"
+  },
+  {
+    "method": "GET",
     "path": "/api/v1/projects",
     "access": "student"
   },
   {
     "method": "POST",
     "path": "/api/v1/projects",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/ideate",
+    "access": "student"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/projects/:id",
     "access": "student"
   },
   {
@@ -51,7 +71,42 @@
   },
   {
     "method": "POST",
+    "path": "/api/v1/projects/:id/planning/candidates/generate",
+    "access": "student"
+  },
+  {
+    "method": "POST",
     "path": "/api/v1/projects/:id/planning/candidates/:cid/select",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/planning/candidates/:cid/unselect",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/planning/candidates/:cid/approve",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/planning/candidates/:cid/score-adjustments",
+    "access": "student"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/projects/:id/planning/candidates/:cid",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/planning/fixed-analysis",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/planning/qa-ideas",
     "access": "student"
   },
   {
@@ -78,6 +133,36 @@
     "method": "GET",
     "path": "/api/v1/projects/:id/schedule/versions",
     "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/schedule/archive-materials",
+    "access": "member"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/schedule/sync-archives",
+    "access": "student"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/stages/:sid/deliverables",
+    "access": "student"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/v1/projects/:id/stages/:sid/deliverables/:did",
+    "access": "student"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/projects/:id/stages/:sid/deliverables/:did",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/stages/:sid/deliverables/:did/file",
+    "access": "member"
   },
   {
     "method": "GET",

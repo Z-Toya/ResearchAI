@@ -14,6 +14,10 @@ export const MENTOR_OVERVIEW_SEED: MentorOverviewResponse = {
       grade: '2025级 专硕',
       project_id: 'proj-a',
       project_name: '低资源场景下的检索增强问答研究',
+      mentor_mode: 'multiple',
+      research_question:
+        '在单卡 RTX 4090 (24GB) 与中小规模中文领域语料约束下，轻量查询重写结合 6 层蒸馏重排序能否在单次响应耗时低于 120ms 的前提下缓解复杂多步问题掉点？',
+      selected_topic_title: '查询重写与轻量重排序的低算力组合优化',
       stage_name: '核心实验',
       completion_pct: 62,
       latest_update: '15分钟前更新 E02 v2.1',

@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,256 +8,209 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"researchai/internal/middleware"
 	"researchai/internal/model"
 	"researchai/internal/pkg/response"
+	"researchai/internal/service"
 )
 
-// scheduleStage is a plan stage plus the 2-week timeline columns the schedule page renders.
-type scheduleStage struct {
-	model.PlanStage
-	StartSlot int `json:"start_slot"`
-	SpanSlots int `json:"span_slots"`
-}
-
-type schedulePayload struct {
-	ProjectID      string          `json:"project_id"`
-	CurrentVersion string          `json:"current_version"`
-	Stages         []scheduleStage `json:"stages"`
-}
-
-type snapshotTask struct {
-	TaskCode string `json:"task_code"`
-	Title    string `json:"title"`
-	Status   string `json:"status"`
-}
-
-type scheduleVersion struct {
-	ID            string         `json:"id"`
-	VersionTag    string         `json:"version_tag"`
-	ChangeSummary string         `json:"change_summary"`
-	CreatedAt     string         `json:"created_at"`
-	SnapshotTasks []snapshotTask `json:"snapshot_tasks"`
-}
-
-var digits = regexp.MustCompile(`\d+`)
-
-func versionRank(tag string) int {
-	parts := digits.FindAllString(tag, 2)
-	rank := 0
-	for _, p := range parts {
-		n, _ := strconv.Atoi(p)
-		rank = rank*1000 + n
-	}
-	return rank
-}
-
-// weekSlots maps "第5—7周" onto the two-week columns used by the schedule page.
-func weekSlots(weekRange string) (start, span int) {
-	parts := digits.FindAllString(weekRange, 2)
-	if len(parts) == 0 {
-		return 0, 1
-	}
-	first, _ := strconv.Atoi(parts[0])
-	last := first
-	if len(parts) > 1 {
-		last, _ = strconv.Atoi(parts[1])
-	}
-	if last < first {
-		last = first
-	}
-	return (first - 1) / 2, max(1, (last-first)/2+1)
-}
-
-// currentPlanVersion is the newest plan version of a project, falling back to the
-// version carried by its stages when no version record has been written yet.
-func (a *API) currentPlanVersion(project string) (string, error) {
-	var versions []model.PlanVersion
-	if err := a.DB.Where("project_id = ?", project).Order("created_at DESC").Find(&versions).Error; err != nil {
-		return "", err
-	}
-	current := ""
-	for _, v := range versions {
-		if current == "" || versionRank(v.VersionTag) >= versionRank(current) {
-			current = v.VersionTag
+func (a *API) scheduleSvc() *service.ScheduleManager {
+	if a.Schedule != nil {
+		if a.Schedule.UploadDir == "" && a.Cfg.Server.Upload != "" {
+			cp := *a.Schedule
+			cp.UploadDir = a.Cfg.Server.Upload
+			return &cp
 		}
+		return a.Schedule
 	}
-	if current != "" {
-		return current, nil
-	}
-	var stages []model.PlanStage
-	if err := a.DB.Where("project_id = ?", project).Find(&stages).Error; err != nil {
-		return "", err
-	}
-	for _, s := range stages {
-		if current == "" || versionRank(s.PlanVersion) > versionRank(current) {
-			current = s.PlanVersion
-		}
-	}
-	return current, nil
+	return service.NewScheduleManagerWithUpload(a.DB, a.Cfg.Server.Upload)
 }
 
-func (a *API) buildSchedule(project string) (*schedulePayload, error) {
-	version, err := a.currentPlanVersion(project)
+func (a *API) getSchedule(c *gin.Context) {
+	onlySynced := middleware.Identity(c).Role == "mentor"
+	out, err := a.scheduleSvc().GetScheduleWithScope(c.Request.Context(), c.Param("id"), onlySynced)
 	if err != nil {
-		return nil, err
-	}
-	var rows []model.PlanStage
-	if version != "" {
-		if err = a.DB.Where("project_id = ? AND plan_version = ?", project, version).Order("task_code").Find(&rows).Error; err != nil {
-			return nil, err
-		}
-	}
-	if len(rows) == 0 {
-		if err = a.DB.Where("project_id = ?", project).Order("task_code").Find(&rows).Error; err != nil {
-			return nil, err
-		}
-	}
-	out := make([]scheduleStage, 0, len(rows))
-	for _, r := range rows {
-		start, span := weekSlots(r.WeekRange)
-		out = append(out, scheduleStage{PlanStage: r, StartSlot: start, SpanSlots: span})
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].StartSlot < out[j].StartSlot })
-	return &schedulePayload{ProjectID: project, CurrentVersion: version, Stages: out}, nil
-}
-
-func (a *API) schedule(c *gin.Context) {
-	payload, err := a.buildSchedule(c.Param("id"))
-	if err != nil {
-		dbError(c)
+		writeServiceError(c, err)
 		return
-	}
-	response.OK(c, payload)
-}
-
-func (a *API) scheduleVersions(c *gin.Context) {
-	var rows []model.PlanVersion
-	if a.DB.Where("project_id = ?", c.Param("id")).Order("created_at DESC").Find(&rows).Error != nil {
-		dbError(c)
-		return
-	}
-	out := make([]scheduleVersion, 0, len(rows))
-	for _, r := range rows {
-		item := scheduleVersion{ID: r.ID, VersionTag: r.VersionTag, ChangeSummary: r.ChangeSummary, CreatedAt: r.CreatedAt, SnapshotTasks: []snapshotTask{}}
-		var tasks []snapshotTask
-		if json.Unmarshal([]byte(r.SnapshotJSON), &tasks) == nil && tasks != nil {
-			item.SnapshotTasks = tasks
-		}
-		out = append(out, item)
 	}
 	response.OK(c, out)
 }
 
-var stageStatuses = map[string]bool{"done": true, "in_progress": true, "refining": true, "pending": true}
-
 func (a *API) updateSchedule(c *gin.Context) {
-	project := c.Param("id")
-	var b struct {
-		BaseVersion   string          `json:"base_version"`
-		ChangeSummary string          `json:"change_summary"`
-		Stages        []scheduleStage `json:"stages"`
-	}
-	if c.ShouldBindJSON(&b) != nil || len(b.Stages) == 0 {
+	var body service.UpdateScheduleInput
+	if err := c.ShouldBindJSON(&body); err != nil {
 		bad(c)
 		return
 	}
-	for _, s := range b.Stages {
-		if strings.TrimSpace(s.TaskCode) == "" || strings.TrimSpace(s.Title) == "" || strings.TrimSpace(s.WeekRange) == "" || !stageStatuses[s.Status] {
-			bad(c)
-			return
-		}
-	}
-	current, err := a.currentPlanVersion(project)
+	out, err := a.scheduleSvc().UpdateSchedule(c.Request.Context(), c.Param("id"), body)
 	if err != nil {
-		dbError(c)
+		writeServiceError(c, err)
 		return
 	}
-	if b.BaseVersion != current {
-		response.Fail(c, 409, 40901, "计划已被更新，请刷新后再改")
-		return
-	}
-	parts := digits.FindAllString(current, 2)
-	major := 1
-	if len(parts) > 0 {
-		if major, err = strconv.Atoi(parts[0]); err != nil {
-			dbError(c)
-			return
-		}
-	}
-	next := fmt.Sprintf("v%d.0", major+1)
-	summary := strings.TrimSpace(b.ChangeSummary)
-	if summary == "" {
-		summary = "调整阶段任务排期"
-	}
+	response.OK(c, out)
+}
 
-	snapshot := make([]snapshotTask, 0, len(b.Stages))
-	err = a.DB.Transaction(func(tx *gorm.DB) error {
-		seen := map[string]bool{}
-		for _, s := range b.Stages {
-			row := s.PlanStage
-			if row.ID == "" {
-				row.ID = model.ID()
-			}
-			var existing model.PlanStage
-			found := tx.Where("project_id = ? AND id = ?", project, row.ID).Take(&existing).Error
-			if found != nil && !errors.Is(found, gorm.ErrRecordNotFound) {
-				return found
-			}
-			// Completed stages are an immutable record: keep their fields, only move the version.
-			if found == nil && existing.Status == "done" {
-				row = existing
-			}
-			row.ProjectID, row.PlanVersion = project, next
-			if err := tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error; err != nil {
-				return err
-			}
-			seen[row.ID] = true
-			snapshot = append(snapshot, snapshotTask{TaskCode: row.TaskCode, Title: row.Title, Status: row.Status})
-		}
-		// Stages dropped from the plan are removed unless they are completed or already hold archived files.
-		var stale []model.PlanStage
-		if err := tx.Where("project_id = ? AND status <> 'done'", project).Find(&stale).Error; err != nil {
-			return err
-		}
-		for _, s := range stale {
-			if seen[s.ID] {
-				continue
-			}
-			var files int64
-			if err := tx.Model(&model.StageFile{}).Where("project_id = ? AND stage_id = ?", project, s.ID).Count(&files).Error; err != nil {
-				return err
-			}
-			if files == 0 {
-				if err := tx.Delete(&model.PlanStage{}, "id = ?", s.ID).Error; err != nil {
-					return err
-				}
-			}
-		}
-		if err := tx.Model(&model.PlanStage{}).Where("project_id = ?", project).Update("plan_version", next).Error; err != nil {
-			return err
-		}
-		raw, _ := json.Marshal(snapshot)
-		return tx.Create(&model.PlanVersion{ID: model.ID(), ProjectID: project, VersionTag: next, ChangeSummary: summary, SnapshotJSON: string(raw), CreatedAt: model.Now()}).Error
+func (a *API) listScheduleVersions(c *gin.Context) {
+	out, err := a.scheduleSvc().ListVersions(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.OK(c, out)
+}
+
+func (a *API) inspectArchiveMaterials(c *gin.Context) {
+	onlySynced := middleware.Identity(c).Role == "mentor"
+	out, err := a.scheduleSvc().InspectArchiveMaterialsWithScope(c.Request.Context(), c.Param("id"), onlySynced)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.OK(c, out)
+}
+
+func (a *API) syncScheduleFromArchives(c *gin.Context) {
+	var body service.SyncArchivesInput
+	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
+		bad(c)
+		return
+	}
+	out, err := a.scheduleSvc().SyncArchiveMaterials(c.Request.Context(), c.Param("id"), body)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.OK(c, out)
+}
+
+func (a *API) uploadStageDeliverable(c *gin.Context) {
+	fh, err := c.FormFile("file")
+	if err != nil {
+		response.Fail(c, 400, 40001, "请选择要提交的阶段成果文件")
+		return
+	}
+	if fh.Size > 32*1024*1024 {
+		response.Fail(c, 400, 40001, "单个阶段成果文件不能超过 32MB")
+		return
+	}
+	src, err := fh.Open()
+	if err != nil {
+		response.Fail(c, 400, 40001, "读取上传文件失败")
+		return
+	}
+	defer src.Close()
+	content, err := io.ReadAll(io.LimitReader(src, 32*1024*1024+1))
+	if err != nil {
+		response.Fail(c, 400, 40001, "读取上传文件内容失败")
+		return
+	}
+	note := c.PostForm("note")
+	if note == "" {
+		note = c.Query("note")
+	}
+	sourceType := c.PostForm("source_type")
+	if sourceType == "" {
+		sourceType = c.Query("source_type")
+	}
+	sourceExpID := c.PostForm("source_exp_id")
+	if sourceExpID == "" {
+		sourceExpID = c.Query("source_exp_id")
+	}
+	versionTag := c.PostForm("version_tag")
+	if versionTag == "" {
+		versionTag = c.Query("version_tag")
+	}
+	updateStatus := c.PostForm("update_status")
+	if updateStatus == "" {
+		updateStatus = c.Query("update_status")
+	}
+	mimeType := fh.Header.Get("Content-Type")
+	stageDTO, delivDTO, err := a.scheduleSvc().UploadDeliverableWithMeta(
+		c.Request.Context(),
+		c.Param("id"),
+		c.Param("sid"),
+		fh.Filename,
+		mimeType,
+		note,
+		content,
+		service.UploadDeliverableMeta{
+			SourceType:   sourceType,
+			SourceExpID:  sourceExpID,
+			VersionTag:   versionTag,
+			UpdateStatus: updateStatus,
+		},
+	)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.Send(c, 201, 0, "ok", gin.H{
+		"stage":       stageDTO,
+		"deliverable": delivDTO,
 	})
-	if err != nil {
-		dbError(c)
+}
+
+func (a *API) updateStageDeliverable(c *gin.Context) {
+	var body service.UpdateDeliverableInput
+	if err := c.ShouldBindJSON(&body); err != nil {
+		bad(c)
 		return
 	}
-	payload, err := a.buildSchedule(project)
+	stageDTO, delivDTO, err := a.scheduleSvc().UpdateDeliverable(
+		c.Request.Context(),
+		c.Param("id"),
+		c.Param("sid"),
+		c.Param("did"),
+		body,
+	)
 	if err != nil {
-		dbError(c)
+		writeServiceError(c, err)
 		return
 	}
-	response.OK(c, payload)
+	response.OK(c, gin.H{
+		"stage":       stageDTO,
+		"deliverable": delivDTO,
+	})
+}
+
+func (a *API) deleteStageDeliverable(c *gin.Context) {
+	stageDTO, err := a.scheduleSvc().DeleteDeliverable(
+		c.Request.Context(),
+		c.Param("id"),
+		c.Param("sid"),
+		c.Param("did"),
+	)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.OK(c, gin.H{"stage": stageDTO})
+}
+
+func (a *API) downloadStageDeliverable(c *gin.Context) {
+	onlySynced := middleware.Identity(c).Role == "mentor"
+	diskPath, filename, mimeType, err := a.scheduleSvc().OpenDeliverableWithScope(
+		c.Request.Context(),
+		c.Param("id"),
+		c.Param("sid"),
+		c.Param("did"),
+		onlySynced,
+	)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	keepType := (strings.HasPrefix(mimeType, "image/") && mimeType != "image/svg+xml") || mimeType == "application/pdf"
+	if !keepType {
+		mimeType = "application/octet-stream"
+	}
+	c.Header("Content-Type", mimeType)
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.File(diskPath)
 }
 
 const maxStageFileBytes = 32 << 20

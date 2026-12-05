@@ -318,22 +318,4 @@ export const PROJECT_B_SEED: ProjectSeed = {
       },
     ],
   },
-
-  compare_default: {
-    papers: [
-      { paper_id: 'pM1', paper_code: '论文M1', title: 'MedSAM-Few', venue: 'MICCAI', year: '2025' },
-      { paper_id: 'pM2', paper_code: '论文M2', title: 'Cross-Modality DA', venue: 'TMI', year: '2026' },
-    ],
-    rows: [
-      {
-        dimension: '研究重点',
-        cells: [
-          { paper_id: 'pM1', text: '提示框偏移鲁棒性', page_no: 1, verified: true },
-          { paper_id: 'pM2', text: '跨模态特征对齐', page_no: 1, verified: true },
-        ],
-        insight: '两者结合可同时改善少样本标注与模态差异问题。',
-      },
-    ],
-    suggested_topic: '少量标注条件下，解剖先验提示能否改善跨模态器官边缘分割断裂？',
-  },
 };

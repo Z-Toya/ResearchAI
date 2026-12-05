@@ -17,7 +17,7 @@ export function PlanningLayout() {
       <div className="mb-[18px]">
         <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">科研规划</h1>
         <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
-          结合导师要求、实验资源与毕业去向评估候选问题，生成阶段计划草案
+          完善导师课题/范围与关键词，结合文献与研究笔记进行 AI 方向评估或指定课题拆解，并生成阶段完成计划
         </p>
       </div>
 
@@ -57,7 +57,7 @@ export function PlanningLayout() {
         </button>
       </div>
 
-      <Outlet />
+      <Outlet key={projectId} />
     </div>
   );
 }

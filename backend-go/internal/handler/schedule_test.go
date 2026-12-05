@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"researchai/internal/service"
 )
 
 func (e *testEnv) uploadStageFile(path, name, note, tok string) *httptest.ResponseRecorder {
@@ -43,7 +45,7 @@ func TestSchedule_ReadVersionsAndRevise(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatal(rr.Code, rr.Body.String())
 	}
-	_, schedule := decodeEnvelope[schedulePayload](t, rr)
+	_, schedule := decodeEnvelope[service.ScheduleResponseDTO](t, rr)
 	if schedule.CurrentVersion != "v2.0" || len(schedule.Stages) != 4 {
 		t.Fatalf("schedule: %s %d stages", schedule.CurrentVersion, len(schedule.Stages))
 	}
@@ -62,7 +64,7 @@ func TestSchedule_ReadVersionsAndRevise(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatal(rr.Code, rr.Body.String())
 	}
-	_, versions := decodeEnvelope[[]scheduleVersion](t, rr)
+	_, versions := decodeEnvelope[[]service.PlanVersionDTO](t, rr)
 	if len(versions) != 2 || versions[0].VersionTag != "v2.0" || len(versions[0].SnapshotTasks) != 4 {
 		t.Fatalf("versions: %+v", versions)
 	}
@@ -77,9 +79,16 @@ func TestSchedule_ReadVersionsAndRevise(t *testing.T) {
 		t.Fatalf("invalid status: %d %s", rr.Code, rr.Body.String())
 	}
 
+	// Tampering with a completed stage without unlocking is rejected.
+	tamperedDone := `{"base_version":"v2.0","change_summary":"tamper","stages":[{"id":"st-e01","task_code":"E01","title":"tampered","week_range":"第9—10周","status":"pending","deliverable":"x"}]}`
+	if rr = env.call("PUT", "/projects/proj-a/schedule", tamperedDone, env.stuTok, ""); rr.Code != 400 {
+		t.Fatalf("tampered done stage should be rejected: %d %s", rr.Code, rr.Body.String())
+	}
+
+	e01 := schedule.Stages[0]
 	var draft strings.Builder
 	draft.WriteString(`{"base_version":"v2.0","change_summary":"E02 完成","stages":[`)
-	draft.WriteString(`{"id":"st-e01","task_code":"E01","title":"tampered","week_range":"第9—10周","status":"pending","deliverable":"x"},`)
+	draft.WriteString(jsonText(e01) + `,`)
 	draft.WriteString(`{"id":"st-e02","task_code":"E02","title":"E02 轻量重排复现测试","week_range":"第3—4周","status":"done","progress_note":"验证通过"},`)
 	draft.WriteString(`{"id":"st-e03","task_code":"E03","title":"E03 单变量对照实验","week_range":"第5—7周","status":"in_progress"},`)
 	draft.WriteString(`{"id":"st-t04","task_code":"T04","title":"T04 开题报告与论文初稿","week_range":"第8—10周","status":"pending"}]}`)
@@ -87,11 +96,10 @@ func TestSchedule_ReadVersionsAndRevise(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatalf("revision: %d %s", rr.Code, rr.Body.String())
 	}
-	_, revised := decodeEnvelope[schedulePayload](t, rr)
+	_, revised := decodeEnvelope[service.ScheduleResponseDTO](t, rr)
 	if revised.CurrentVersion != "v3.0" || len(revised.Stages) != 4 {
 		t.Fatalf("revised: %s %d", revised.CurrentVersion, len(revised.Stages))
 	}
-	// Completed stages keep their recorded fields even when the request rewrites them.
 	if revised.Stages[0].Title != "E01 统一评测集与基线" || revised.Stages[0].Status != "done" || revised.Stages[0].WeekRange != "第1—2周" {
 		t.Fatalf("done stage was rewritten: %+v", revised.Stages[0])
 	}

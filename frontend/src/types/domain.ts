@@ -26,6 +26,217 @@ export interface AuthMeResponse {
   user: UserProfile;
   demo_quick_switch: boolean;
   app_profile: 'local' | 'demo' | 'production';
+  llm_mode?: 'live' | 'mock';
+  deepseek_ready?: boolean;
+  chat_model?: string;
+  reasoner_model?: string;
+}
+
+export type DeepSeekModelPreference = 'chat' | 'reasoner';
+
+export interface SelectableAIModel {
+  id: string;
+  label: string;
+  provider: string;
+  tier: string;
+  specialty: string;
+  mode: 'live' | 'simulated';
+  endpoint: string;
+  is_default: boolean;
+}
+
+export interface MockChatCompletionResponse {
+  id: string;
+  object: string;
+  created: number;
+  model: string;
+  simulated: boolean;
+  choices: Array<{
+    index: number;
+    message: { role: string; content: string };
+    finish_reason: string;
+  }>;
+  usage: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+  };
+}
+
+export interface EvidenceLinkItem {
+  ref_id: string;
+  paper_id?: string;
+  title: string;
+  page_no?: number;
+  excerpt: string;
+  why_relevant?: string;
+  doi?: string;
+  source_type: 'library' | 'keyword_search';
+  external_url?: string;
+  verified: boolean;
+}
+
+export interface StageAcceptanceCriteria {
+  baselines?: string[];
+  primary_metrics?: string[];
+  datasets?: string[];
+  compute_budget?: string;
+  pass_threshold?: string;
+  check_items?: string[];
+}
+
+export interface LinkedExperimentRef {
+  id: string;
+  exp_code: string;
+  version_tag: string;
+  title: string;
+  dataset_verified: boolean;
+  synced_to_mentor: boolean;
+  summary: string;
+  design_alert?: string;
+}
+
+export interface MentorStageReview {
+  feedback_id?: string;
+  mentor_name?: string;
+  verdict: 'accepted' | 'needs_revision' | 'pending_review' | 'not_reviewed';
+  verdict_note?: string;
+  status?: 'unread' | 'confirmed';
+  created_at?: string;
+}
+
+export interface StageVerificationSummary {
+  expected_deliverable: string;
+  submitted_count: number;
+  submitted_names?: string[];
+  linked_experiments?: LinkedExperimentRef[];
+  mentor_review: MentorStageReview;
+  overall_status: 'accepted' | 'needs_revision' | 'awaiting_review' | 'in_progress' | 'pending_submission';
+  next_actions: string[];
+}
+
+export interface ScheduleTaskDiffItem {
+  stage_id?: string;
+  change_type: 'added' | 'removed' | 'delayed' | 'rescheduled' | 'deliverable_changed' | 'status_changed' | 'renumbered';
+  task_code: string;
+  prev_task_code?: string;
+  title: string;
+  prev_title?: string;
+  old_week_range?: string;
+  new_week_range?: string;
+  delay_weeks?: number;
+  old_deliverable?: string;
+  new_deliverable?: string;
+  old_status?: TaskStatus;
+  new_status?: TaskStatus;
+  detail: string;
+}
+
+export interface ScheduleVersionDiff {
+  from_version: string;
+  to_version: string;
+  added_count: number;
+  removed_count: number;
+  delayed_count: number;
+  deliverable_changed: number;
+  renumbered_count: number;
+  status_changed: number;
+  summary: string;
+  changes: ScheduleTaskDiffItem[];
+}
+
+export interface PaperSynthesisItem {
+  ref_id: string;
+  paper_id?: string;
+  title: string;
+  venue_year: string;
+  core_method: string;
+  resource_condition: string;
+  key_limitation: string;
+  evidence_pages?: number[];
+  anchor_citations?: string[];
+}
+
+export interface ResearchGapItem {
+  gap_id: string;
+  gap_type: string;
+  title: string;
+  analysis: string;
+  support_refs: string[];
+  support_refs_validated?: boolean;
+  evidence_links?: EvidenceLinkItem[];
+  suggested_direction: string;
+}
+
+export interface VerifiedPaperRef {
+  ref_id: string;
+  paper_id?: string;
+  source_type: 'library' | 'keyword_search';
+  title: string;
+  authors: string;
+  year: string;
+  venue: string;
+  doi?: string;
+  match_reason: string;
+  verify_status: 'verified_library' | 'verified_re_search';
+  re_search_method: string;
+  limitation?: string;
+  max_page?: number;
+  parsed_pages_count?: number;
+  page_summary_excerpt?: string;
+}
+
+export interface LiteratureGuardReport {
+  topic_summary: string;
+  search_queries: string[];
+  library_paper_count: number;
+  library_pages_read_count?: number;
+  keyword_retrieved_count: number;
+  re_verified_count: number;
+  evidence_anchors_verified?: number;
+  hallucination_blocked_count: number;
+  invalid_page_anchors_blocked?: number;
+  blocked_titles?: string[];
+  blocked_page_anchors?: string[];
+  paper_syntheses?: PaperSynthesisItem[];
+  research_gaps?: ResearchGapItem[];
+  synthesis_what: string;
+  synthesis_how: string;
+  synthesis_innovations: string[];
+  verified_papers: VerifiedPaperRef[];
+  checked_at: string;
+}
+
+export interface AIGenerationMeta {
+  source: 'live' | 'simulated' | 'fallback' | 'existing';
+  model_name: string;
+  model_tier?: string;
+  endpoint?: string;
+  latency_ms: number;
+  tokens_in?: number;
+  tokens_out?: number;
+  context_summary?: string;
+  fallback_reason?: string;
+  literature_guard?: LiteratureGuardReport;
+}
+
+export interface IdeatedProjectProposal {
+  name: string;
+  field: string;
+  research_question: string;
+  mentor_mode: MentorMode;
+  gpu_spec: string;
+  career_goal: string;
+  degree_req: string;
+  skill_focus: string;
+  rationale: string;
+  suggested_datasets: Array<{ name: string; status: 'ready' | 'pending' }>;
+  initial_candidates: Array<{ title: string; source_tag: string; reason: string }>;
+}
+
+export interface IdeateProjectsResult {
+  proposals: IdeatedProjectProposal[];
+  meta: AIGenerationMeta;
 }
 
 export interface LoginResponse {
@@ -177,6 +388,7 @@ export interface NoteItem {
   title: string;
   task_ref: string;
   paper_refs: string[];
+  source_message_id?: string;
   goal: string;
   setup: string;
   observation: string;
@@ -200,9 +412,48 @@ export interface SearchResponse {
   hits: SearchHitItem[];
 }
 
+export interface MissingInfoItem {
+  field: string;
+  label: string;
+  hint: string;
+  required: boolean;
+}
+
+export interface FixedTopicStep {
+  step_title: string;
+  method: string;
+  dataset_plan: string;
+  metrics: string;
+}
+
+export interface FixedTopicAnalysis {
+  specified_topic: string;
+  refined_question: string;
+  what_to_research?: string;
+  how_to_research?: string;
+  innovation_points?: string[];
+  feasibility_rationale?: string;
+  academic_significance: string;
+  practical_significance: string;
+  literature_connection: string;
+  implementation_steps: FixedTopicStep[];
+  research_gaps?: ResearchGapItem[];
+  key_challenges_and_fixes: string;
+  literature_guard?: LiteratureGuardReport;
+  updated_at: string;
+  model_used: string;
+}
+
+export interface FixedTopicAnalysisResult {
+  analysis: FixedTopicAnalysis;
+  meta: AIGenerationMeta;
+}
+
 export interface PlanningConfig {
   project_id: string;
   mentor_mode: MentorMode;
+  mentor_topic_detail?: string;
+  keywords?: string;
   proposal_deadline: string;
   midterm_deadline: string;
   thesis_deadline: string;
@@ -212,6 +463,9 @@ export interface PlanningConfig {
   datasets: Array<{ name: string; status: 'ready' | 'pending' }>;
   career_goal: string;
   skill_focus: string;
+  fixed_analysis?: FixedTopicAnalysis;
+  literature_guard?: LiteratureGuardReport;
+  missing_fields?: MissingInfoItem[];
 }
 
 export interface CandidateTopic {
@@ -223,21 +477,185 @@ export interface CandidateTopic {
   gate_status: GateStatus;
   gate_reason?: string;
   selectable: boolean;
-  score_meaning: number;
-  score_innovation: number;
+  score_meaning: number | null;
+  score_innovation: number | null;
   score_feasibility: number | null;
   composite_score: number | null;
   is_selected: boolean;
+  candidate_kind?: 'topic' | 'method';
+  locked_topic_title?: string;
+  focus_mode?: PlanWeightMode;
+  pending_review?: boolean;
+  scope_basis?: string;
+  what_to_research?: string;
+  how_to_research?: string;
+  innovation_point?: string;
+  feasibility_rationale?: string;
+  derived_from_gap?: string;
+  quick_check_hint?: string;
+  baseline_methods?: string[];
+  primary_metrics?: string[];
+  required_datasets?: string[];
+  required_compute?: string;
+  quick_check_pass_criteria?: string;
+  verified_refs?: string[];
+  evidence_links?: EvidenceLinkItem[];
+  suggested_score_meaning?: number | null;
+  suggested_score_innovation?: number | null;
+  score_adjustments?: CandidateScoreAdjustment[];
+}
+
+export interface CandidateScoreAdjustment {
+  score_meaning: number | null;
+  score_innovation: number | null;
+  reason: string;
+  adjusted_at: string;
+  user_id: string;
+}
+
+export interface GenerateCandidatesResult {
+  items: CandidateTopic[];
+  meta: AIGenerationMeta;
+}
+
+export interface UnselectCandidateResult {
+  unselected_candidate_id: string;
+  research_question: string;
+  cleared_stage_count: number;
+  schedule_version: string;
+}
+
+export interface QaPlanningIdeaPayload {
+  message_id?: string;
+  session_id?: string;
+  title?: string;
+  idea_summary?: string;
+  what_to_research?: string;
+  how_to_research?: string;
+  innovation_point?: string;
+  feasibility_rationale?: string;
+  keywords?: string;
+  focus_mode?: PlanWeightMode;
+  auto_select?: boolean;
+  baseline_methods?: string[];
+  primary_metrics?: string[];
+  required_datasets?: string[];
+  quick_check_pass_criteria?: string;
+}
+
+export interface QaPlanningIdeaResult {
+  target: 'planning';
+  created_id: string;
+  title: string;
+  candidate_kind: 'topic' | 'method';
+  is_selected: boolean;
+  focus_mode: PlanWeightMode;
+  destination_path: string;
+  candidate: CandidateTopic;
+}
+
+export interface QaConvertResult {
+  target: 'note' | 'task' | 'planning';
+  created_id: string;
+  title: string;
+  candidate_kind?: 'topic' | 'method';
+  is_selected?: boolean;
+  focus_mode?: PlanWeightMode;
+  destination_path?: string;
+  candidate?: CandidateTopic;
+}
+
+export interface StageDeliverable {
+  id: string;
+  stage_id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  note?: string;
+  text_excerpt?: string;
+  source_type?: 'archive' | 'upload';
+  source_exp_id?: string;
+  version_tag?: string;
+  uploaded_at: string;
+  file_url: string;
+}
+
+export interface ArchiveMaterialItem {
+  experiment_id: string;
+  exp_code: string;
+  version_tag: string;
+  title: string;
+  env_params: string;
+  dataset_version: string;
+  dataset_verified: boolean;
+  summary: string;
+  design_alert?: string;
+  synced_to_mentor: boolean;
+  synced_at?: string;
+  metrics: ExperimentMetric[];
+  matched_stage_id?: string;
+  matched_task_code?: string;
+  matched_stage_title?: string;
+  determined_status: TaskStatus;
+  status_reason: string;
+  result_filename: string;
+  already_in_schedule: boolean;
+}
+
+export interface ArchiveScheduleSlot {
+  section_id?: string;
+  section_title?: string;
+  auto_generated?: boolean;
+  stage_id: string;
+  task_code: string;
+  title: string;
+  week_range: string;
+  expected_deliverable: string;
+  status: TaskStatus;
+  upload_endpoint: string;
+  accepted_formats: string[];
+  deliverables: StageDeliverable[];
+}
+
+export interface ArchiveMaterialsSummary {
+  project_id: string;
+  schedule_version?: string;
+  total_archives: number;
+  completed_codes: string[];
+  pending_sync_count: number;
+  accepted_formats?: string[];
+  stages?: ArchiveScheduleSlot[];
+  items: ArchiveMaterialItem[];
+}
+
+export interface SyncArchivesResult {
+  schedule: ScheduleResponse;
+  synced_count: number;
+  completed_codes: string[];
+  archive_status: ArchiveMaterialsSummary;
 }
 
 export interface PlanningStageDraft {
   id: string;
+  stage_id?: string;
+  base_version?: string;
   stage_label: string;
   task_code: string;
   title: string;
   week_range: string;
   description: string;
+  deliverable?: string;
+  planning_basis?: string;
+  quick_validation?: string;
+  work_milestones?: string[];
+  detailed_work?: string;
+  acceptance_criteria?: StageAcceptanceCriteria;
   status: TaskStatus;
+  deliverables?: StageDeliverable[];
+  ai_source?: 'live' | 'simulated' | 'fallback' | 'existing';
+  ai_model?: string;
+  ai_notice?: string;
+  context_summary?: string;
 }
 
 export interface PlanStageItem {
@@ -246,12 +664,19 @@ export interface PlanStageItem {
   task_code: string;
   title: string;
   week_range: string;
-  start_slot: number; // 0..5 for timeline columns
-  span_slots: number; // 1..6
+  start_slot?: number; // Legacy two-week slots
+  span_slots?: number;
   deliverable: string;
   status: TaskStatus;
   progress_note: string;
   plan_version: string;
+  planning_basis?: string;
+  quick_validation?: string;
+  work_milestones?: string[];
+  detailed_work?: string;
+  acceptance_criteria?: StageAcceptanceCriteria;
+  verification?: StageVerificationSummary;
+  deliverables?: StageDeliverable[];
 }
 
 export interface PlanVersionItem {
@@ -259,7 +684,19 @@ export interface PlanVersionItem {
   version_tag: string;
   change_summary: string;
   created_at: string;
-  snapshot_tasks: Array<{ task_code: string; title: string; status: TaskStatus }>;
+  diff_from_previous?: ScheduleVersionDiff;
+  snapshot_tasks: Array<{
+    stage_id?: string;
+    task_code: string;
+    title: string;
+    status: TaskStatus;
+    week_range?: string;
+    deliverable?: string;
+    progress_note?: string;
+    quick_validation?: string;
+    work_milestones?: string[];
+    acceptance_criteria?: StageAcceptanceCriteria;
+  }>;
 }
 
 export interface ScheduleResponse {
@@ -321,6 +758,9 @@ export interface StageReport {
   bound_paper_labels: string[];
   bound_exp_versions: string[];
   pending_exp_note?: string;
+  model_used?: string;
+  ai_source?: string;
+  deliverable_count?: number;
   review_status: 'draft' | 'submitted' | 'reviewed';
   submitted_at?: string;
   citations: CitationRef[];
@@ -347,6 +787,7 @@ export interface RecommendationItem {
   action_label: string;
   adopted: boolean;
   adopted_at?: string;
+  adopted_paper_id?: string;
 }
 
 export interface CitationRef {
@@ -386,18 +827,113 @@ export interface QaMessage {
   created_at: string;
 }
 
+export interface MentorStageSummary {
+  id: string;
+  task_code: string;
+  title: string;
+  week_range: string;
+  deliverable: string;
+  status: TaskStatus;
+  progress_note: string;
+  deliverables?: StageDeliverable[];
+}
+
+export interface ManualSelectedTopicPayload {
+  candidate_id?: string;
+  title: string;
+  research_question?: string;
+  what_to_research?: string;
+  how_to_research?: string;
+  innovation_point?: string;
+  feasibility_rationale?: string;
+  baseline_methods?: string[];
+  primary_metrics?: string[];
+  required_datasets?: string[];
+  required_compute?: string;
+  quick_check_pass_criteria?: string;
+  focus_mode?: PlanWeightMode;
+}
+
+export interface ConfirmFeedbackPayload {
+  create_followup_task?: boolean;
+  placement_mode?: 'refine_stage' | 'insert_at' | 'append' | 'acknowledge_only';
+  target_stage_id?: string;
+  insert_position?: number;
+  custom_title?: string;
+  custom_week_range?: string;
+  custom_deliverable?: string;
+}
+
+export interface DeleteProjectResult {
+  deleted_project_id: string;
+  deleted_project_name: string;
+  remaining_project_ids: string[];
+  next_project_id: string;
+}
+
+export interface TopicChangeItem {
+  id: string;
+  project_id: string;
+  project_name?: string;
+  action:
+    | 'selected'
+    | 'switched'
+    | 'unselected'
+    | 'manual_updated'
+    | 'project_created'
+    | 'project_deleted';
+  previous_title?: string;
+  current_title: string;
+  detail?: string;
+  changed_at: string;
+}
+
+export interface MentorStudentProjectOption {
+  project_id: string;
+  project_name: string;
+  selected_topic_title: string;
+  completion_pct: number;
+  is_primary: boolean;
+}
+
+export interface MentorSubmissionNotification {
+  id: string;
+  project_id: string;
+  project_name: string;
+  student_id: string;
+  student_name: string;
+  kind: 'topic' | 'deliverable' | 'experiment' | 'report';
+  title: string;
+  detail?: string;
+  target_path: string;
+  created_at: string;
+  unreviewed: boolean;
+}
+
 export interface MentorStudentProgress {
   student_id: string;
   student_name: string;
   grade: string;
   project_id: string;
   project_name: string;
+  mentor_mode?: MentorMode;
+  research_question?: string;
+  selected_topic_title?: string;
+  mentor_topic_detail?: string;
   stage_name: string;
   completion_pct: number;
   latest_update: string;
   risk_level: RiskLevel;
   status_note: string;
   pending_review: string;
+  unread_feedback_count?: number;
+  deliverable_count?: number;
+  has_unread_submission?: boolean;
+  unread_submission_count?: number;
+  latest_submission?: MentorSubmissionNotification;
+  stages_summary?: MentorStageSummary[];
+  topic_history?: TopicChangeItem[];
+  related_projects?: MentorStudentProjectOption[];
 }
 
 export interface MentorOverviewResponse {
@@ -407,6 +943,8 @@ export interface MentorOverviewResponse {
   normal_count: number;
   attention_count: number;
   pending_review_count: number;
+  unread_notification_count?: number;
+  notifications?: MentorSubmissionNotification[];
   students: MentorStudentProgress[];
 }
 
@@ -425,9 +963,26 @@ export interface MentorFeedback {
 export interface MentorInspectResponse {
   project_id: string;
   project_name: string;
+  student_id?: string;
   student_name: string;
+  student_grade?: string;
   last_synced_at?: string;
+  mentor_mode?: MentorMode;
+  mentor_topic_detail?: string;
+  keywords?: string;
+  career_goal?: string;
+  gpu_spec?: string;
   selected_question: string;
+  selected_candidate_title?: string;
+  selected_candidate?: CandidateTopic;
+  literature_guard?: LiteratureGuardReport;
+  fixed_analysis?: FixedTopicAnalysis;
+  topic_history?: TopicChangeItem[];
+  related_projects?: MentorStudentProjectOption[];
+  completion_pct?: number;
+  current_version?: string;
+  stages?: PlanStageItem[];
+  schedule_versions?: PlanVersionItem[];
   paper_count: number;
   proposal_deadline: string;
   days_remaining: number;
