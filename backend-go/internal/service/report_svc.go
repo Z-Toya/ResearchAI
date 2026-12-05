@@ -31,6 +31,7 @@ type UpdateReportInput struct {
 	NextPlanMd               *string   `json:"next_plan_md"`
 	BoundPaperIDs            *[]string `json:"bound_paper_ids"`
 	BoundExpVersions         *[]string `json:"bound_exp_versions"`
+	ExpectedStageID          *string   `json:"expected_stage_id,omitempty"`
 	ExpectedTitle            *string   `json:"expected_title,omitempty"`
 	ExpectedBackgroundMd     *string   `json:"expected_background_md,omitempty"`
 	ExpectedResultsMd        *string   `json:"expected_results_md,omitempty"`
@@ -41,6 +42,7 @@ type UpdateReportInput struct {
 
 func (in UpdateReportInput) expectedDraft() SubmitReportInput {
 	return SubmitReportInput{
+		ExpectedStageID:          in.ExpectedStageID,
 		ExpectedTitle:            in.ExpectedTitle,
 		ExpectedBackgroundMd:     in.ExpectedBackgroundMd,
 		ExpectedResultsMd:        in.ExpectedResultsMd,
@@ -57,6 +59,7 @@ type GenerateReportInput struct {
 }
 
 type SubmitReportInput struct {
+	ExpectedStageID          *string   `json:"expected_stage_id,omitempty"`
 	ExpectedTitle            *string   `json:"expected_title,omitempty"`
 	ExpectedBackgroundMd     *string   `json:"expected_background_md,omitempty"`
 	ExpectedResultsMd        *string   `json:"expected_results_md,omitempty"`
@@ -193,7 +196,8 @@ func (s *ReportSvc) UpdateReport(ctx context.Context, projectID, reportID string
 		if err != nil {
 			return StageReportDTO{}, err
 		}
-		rep.StageID = stage.ID
+		// 空字符串表示手动解绑；resolveStage 对未绑定返回 nil，这里必须经 stageIDOf 转换。
+		rep.StageID = stageIDOf(stage)
 	}
 	if in.Title != nil {
 		trimmed := strings.TrimSpace(*in.Title)
@@ -458,8 +462,9 @@ func (s *ReportSvc) SubmitReport(ctx context.Context, projectID, reportID string
 		Model(&model.StageReport{}).
 		Scopes(model.ScopeByProject(projectID)).
 		Where(
-			"id = ? AND review_status = 'draft' AND title = ? AND background_md = ? AND results_md = ? AND next_plan_md = ? AND bound_paper_ids_json = ? AND bound_exp_versions_json = ?",
+			"id = ? AND review_status = 'draft' AND stage_id = ? AND title = ? AND background_md = ? AND results_md = ? AND next_plan_md = ? AND bound_paper_ids_json = ? AND bound_exp_versions_json = ?",
 			reportID,
+			orig.StageID,
 			orig.Title,
 			orig.BackgroundMd,
 			orig.ResultsMd,
@@ -499,6 +504,10 @@ func (s *ReportSvc) SubmitReport(ctx context.Context, projectID, reportID string
 }
 
 func matchesExpectedDraft(rep model.StageReport, exp SubmitReportInput) bool {
+	// 所属阶段与正文一样属于草稿内容：阶段被其他窗口改动后，旧页面不能再按旧版本保存或提交。
+	if exp.ExpectedStageID != nil && *exp.ExpectedStageID != rep.StageID {
+		return false
+	}
 	if exp.ExpectedTitle != nil && *exp.ExpectedTitle != rep.Title {
 		return false
 	}

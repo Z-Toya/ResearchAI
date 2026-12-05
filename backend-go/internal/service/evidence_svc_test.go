@@ -340,7 +340,9 @@ func expectedFromDTO(dto StageReportDTO) SubmitReportInput {
 	plan := dto.NextPlanMd
 	papers := append([]string(nil), dto.BoundPaperIDs...)
 	exps := append([]string(nil), dto.BoundExpVersions...)
+	stage := dto.StageID
 	return SubmitReportInput{
+		ExpectedStageID:          &stage,
 		ExpectedTitle:            &title,
 		ExpectedBackgroundMd:     &bg,
 		ExpectedResultsMd:        &res,

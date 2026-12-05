@@ -123,3 +123,66 @@ func TestReports_BindStageAndCiteStageFiles(t *testing.T) {
 		t.Fatal("saved report missing from listing")
 	}
 }
+
+// 所属阶段属于草稿内容：解绑不能崩溃，阶段被其他窗口改动后旧页面不能按旧版本提交。
+func TestReports_StageIsPartOfDraftVersion(t *testing.T) {
+	env := newM4TestEnv(t)
+	e02 := env.stageIDFor("proj-a", "E02")
+	e03 := env.stageIDFor("proj-a", "E03")
+
+	rr := env.call("POST", "/projects/proj-a/reports", `{"stage_id":"`+e02+`","title":"绑定 E02 的报告"}`, env.stuTok, "proj-a")
+	if rr.Code != 201 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	_, created := decodeEnvelope[service.StageReportDTO](t, rr)
+
+	// 手动解绑阶段后保存：返回 200 且 stage_id 为空，不能触发空指针。
+	rr = env.call("PUT", "/projects/proj-a/reports/"+created.ID,
+		`{"stage_id":"","expected_stage_id":"`+e02+`"}`, env.stuTok, "proj-a")
+	if rr.Code != 200 {
+		t.Fatalf("unbind stage: got %d %s", rr.Code, rr.Body.String())
+	}
+	_, unbound := decodeEnvelope[service.StageReportDTO](t, rr)
+	if unbound.StageID != "" {
+		t.Fatalf("after unbind stage_id = %q, want empty", unbound.StageID)
+	}
+
+	// 重新绑定 E02，模拟两个页面同时打开这份草稿。
+	rr = env.call("PUT", "/projects/proj-a/reports/"+created.ID, `{"stage_id":"`+e02+`"}`, env.stuTok, "proj-a")
+	if rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+
+	// 页面 1 把阶段改为 E03 并保存。
+	rr = env.call("PUT", "/projects/proj-a/reports/"+created.ID,
+		`{"stage_id":"`+e03+`","expected_stage_id":"`+e02+`"}`, env.stuTok, "proj-a")
+	if rr.Code != 200 {
+		t.Fatalf("rebind to E03: got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 页面 2 仍按 E02 的旧版本提交：返回 409/40901，报告保持草稿且停留在 E03。
+	rr = env.call("POST", "/projects/proj-a/reports/"+created.ID+"/submit", `{"expected_stage_id":"`+e02+`"}`, env.stuTok, "proj-a")
+	if rr.Code != 409 || !strings.Contains(rr.Body.String(), "40901") {
+		t.Fatalf("stale stage submit: got %d %s", rr.Code, rr.Body.String())
+	}
+	rr = env.call("GET", "/projects/proj-a/reports", "", env.stuTok, "proj-a")
+	if rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body.String())
+	}
+	_, listed := decodeEnvelope[[]service.StageReportDTO](t, rr)
+	for _, rep := range listed {
+		if rep.ID == created.ID && (rep.ReviewStatus != "draft" || rep.StageID != e03) {
+			t.Fatalf("stale submit must not freeze the report: status=%s stage=%q", rep.ReviewStatus, rep.StageID)
+		}
+	}
+
+	// 页面 2 刷新到 E03 后提交成功，冻结的是当前阶段。
+	rr = env.call("POST", "/projects/proj-a/reports/"+created.ID+"/submit", `{"expected_stage_id":"`+e03+`"}`, env.stuTok, "proj-a")
+	if rr.Code != 200 {
+		t.Fatalf("submit with current stage: got %d %s", rr.Code, rr.Body.String())
+	}
+	_, submitted := decodeEnvelope[service.StageReportDTO](t, rr)
+	if submitted.ReviewStatus != "submitted" || submitted.StageID != e03 {
+		t.Fatalf("submitted report: status=%s stage=%q", submitted.ReviewStatus, submitted.StageID)
+	}
+}
