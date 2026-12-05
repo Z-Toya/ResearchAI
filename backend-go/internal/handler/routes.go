@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,7 +31,11 @@ type API struct {
 	Cache         *router.ChapterCache
 	Evidence      service.EvidenceService
 	EvidenceForTx func(tx *gorm.DB) service.EvidenceService
-	Notes         service.NoteService
+	Notes         *service.NoteSvc
+	Reading       *service.ReadingSvc
+	Experiments   *service.ExperimentSvc
+	Reports       *service.ReportSvc
+	Candidate     service.CandidateService
 	Schedule      service.ScheduleService
 	Papers        service.PaperPlaceholderCreator
 	RecFixtureDir string
@@ -39,15 +45,26 @@ type API struct {
 
 func New(db *gorm.DB, c config.Config) *API {
 	client := ragclient.New(c.RAG.URL, c.RAG.Token, c.RAG.Timeout)
+	modelRouter := router.Channel{Config: c, HTTP: http.DefaultClient}
+	cache := router.NewChapterCache(256)
+	isTemp := func(err error) bool { return errors.Is(err, router.ErrTemporary) }
+	ev := service.NewEvidenceService(db)
+	notes := service.NewNoteService(db, ev)
+	exps := service.NewExperimentService(db)
+	reading := service.NewReadingService(db, c, modelRouter, ev, cache, isTemp)
+	reports := service.NewReportService(db, c, modelRouter, ev, exps, isTemp)
 	api := &API{
 		DB:           db,
 		Cfg:          c,
 		RAG:          client,
 		Retrieval:    client,
-		Model:        router.Channel{Config: c, HTTP: http.DefaultClient},
-		Cache:        router.NewChapterCache(256),
-		Evidence:     service.DefaultEvidenceService{DB: db},
-		Notes:        service.DefaultNoteService{DB: db},
+		Model:        modelRouter,
+		Cache:        cache,
+		Evidence:     ev,
+		Notes:        notes,
+		Reading:      reading,
+		Experiments:  exps,
+		Reports:      reports,
 		Schedule:     service.DefaultScheduleService{DB: db},
 		Papers:       service.DefaultPaperPlaceholderCreator{DB: db},
 		RecAdoptGate: service.NewAdoptGate(),
@@ -69,14 +86,14 @@ func (a *API) evidenceService() service.EvidenceService {
 	if a.Evidence != nil {
 		return a.Evidence
 	}
-	return service.DefaultEvidenceService{DB: a.DB}
+	return service.NewEvidenceService(a.DB)
 }
 
 func (a *API) evidenceServiceForTx(tx *gorm.DB) service.EvidenceService {
 	if a.EvidenceForTx != nil {
 		return a.EvidenceForTx(tx)
 	}
-	return service.DefaultEvidenceService{DB: tx}
+	return service.NewEvidenceService(tx)
 }
 
 func (a *API) Routes() *gin.Engine {
@@ -126,11 +143,42 @@ func (a *API) Routes() *gin.Engine {
 		"GET /projects/:id/papers/:pid":               a.paper,
 		"GET /projects/:id/papers/:pid/pages":         a.pages,
 		"GET /projects/:id/papers/:pid/file":          a.original,
+		"GET /projects/:id/papers/:pid/keypoints":     a.paperKeypoints,
+		"POST /projects/:id/papers/compare":           a.comparePapers,
+		"GET /projects/:id/annotations":               a.listAnnotations,
+		"POST /projects/:id/annotations":              a.createAnnotation,
+		"PATCH /projects/:id/annotations/:aid":        a.updateAnnotation,
+		"DELETE /projects/:id/annotations/:aid":       a.deleteAnnotation,
+		"GET /projects/:id/notes":                     a.listNotes,
+		"POST /projects/:id/notes":                    a.createNote,
+		"GET /projects/:id/notes/:nid":                a.getNote,
+		"PUT /projects/:id/notes/:nid":                a.updateNote,
+		"GET /projects/:id/experiments":               a.listExperiments,
+		"GET /projects/:id/schedule":                  a.schedule,
+		"PUT /projects/:id/schedule":                  a.updateSchedule,
+		"GET /projects/:id/schedule/versions":         a.scheduleVersions,
+		"GET /projects/:id/schedule/stages/:sid/files":             a.listStageFiles,
+		"POST /projects/:id/schedule/stages/:sid/files":            a.uploadStageFile,
+		"GET /projects/:id/schedule/stages/:sid/files/:fid":        a.downloadStageFile,
+		"DELETE /projects/:id/schedule/stages/:sid/files/:fid":     a.deleteStageFile,
+		"POST /projects/:id/experiments":              a.createExperiment,
+		"GET /projects/:id/experiments/:eid":          a.getExperiment,
+		"POST /projects/:id/experiments/:eid/sync":    a.syncExperiment,
+		"GET /projects/:id/reports":                   a.listReports,
+		"POST /projects/:id/reports":                  a.createReport,
+		"PUT /projects/:id/reports/:rid":              a.updateReport,
+		"POST /projects/:id/reports/generate":         a.generateReport,
+		"POST /projects/:id/reports/:rid/submit":      a.submitReport,
 	}
 	for _, route := range contracts.Routes() {
 		f := methods[route.Method+" "+strings.TrimPrefix(route.Path, "/api/v1")]
 		if f == nil {
-			f = func(c *gin.Context) { response.Fail(c, 501, 50101, "此业务接口将在后续联调阶段实现") }
+			f = func(c *gin.Context) {
+				if c.Request.Body != nil {
+					_, _ = io.Copy(io.Discard, c.Request.Body)
+				}
+				response.Fail(c, 501, 50101, "此业务接口将在后续联调阶段实现")
+			}
 		}
 		r.Handle(route.Method, route.Path, middleware.Authorize(a.DB, a.Cfg.Auth.Secret, route.Access), f)
 	}
@@ -148,6 +196,12 @@ func (a *API) Routes() *gin.Engine {
 		}
 		path := filepath.Join(root, rel)
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			// c.File relies on mime.TypeByExtension; on Windows ".mjs" is absent from the
+			// built-in table and browsers refuse module scripts served as text/plain.
+			switch filepath.Ext(path) {
+			case ".mjs", ".js":
+				c.Header("Content-Type", "text/javascript; charset=utf-8")
+			}
 			c.File(path)
 			return
 		}

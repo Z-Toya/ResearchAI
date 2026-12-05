@@ -117,7 +117,7 @@ func TestM0(t *testing.T) {
 	for _, c := range []struct {
 		path, tok, scope string
 		status           int
-	}{{"/projects", s, "", 200}, {"/projects/proj-a/overview", s, "proj-a", 200}, {"/projects/proj-a/overview", s, "proj-b", 403}, {"/projects/proj-zhang/overview", s, "", 403}, {"/projects/proj-a/notes", m, "", 403}, {"/projects/proj-a/notes", s, "", 501}, {"/projects", "", "", 401}} {
+	}{{"/projects", s, "", 200}, {"/projects/proj-a/overview", s, "proj-a", 200}, {"/projects/proj-a/overview", s, "proj-b", 403}, {"/projects/proj-zhang/overview", s, "", 403}, {"/projects/proj-a/notes", m, "", 403}, {"/projects/proj-a/notes", s, "", 200}, {"/projects/proj-a/planning/config", s, "", 501}, {"/projects", "", "", 401}} {
 		r := call("GET", c.path, "", c.tok, c.scope)
 		if r.Code != c.status {
 			t.Fatalf("%s %d %s", c.path, r.Code, r.Body)
@@ -160,5 +160,62 @@ func TestM0(t *testing.T) {
 	db.Table("qa_messages").Where("client_request_id='k1' AND role='assistant'").Count(&count)
 	if count != 1 {
 		t.Fatal(count)
+	}
+}
+
+// The SPA fallback must serve ES module assets with a JavaScript MIME type on every
+// platform; pdf.js loads its worker through a dynamic import and browsers reject
+// text/plain responses.
+func TestStaticAssetsUseModuleMimeTypes(t *testing.T) {
+	t.Setenv("CONFIG_PATH", "../../config.yaml")
+	t.Setenv("JWT_SECRET", strings.Repeat("a", 40))
+	t.Setenv("RAG_SERVICE_TOKEN", strings.Repeat("b", 40))
+	t.Setenv("APP_PROFILE", "demo")
+	t.Setenv("DB_DRIVER", "sqlite")
+	t.Setenv("LLM_MODE", "mock")
+	cfg, e := config.Load()
+	if e != nil {
+		t.Fatal(e)
+	}
+	db, e := model.Open("sqlite", filepath.Join(t.TempDir(), "test.db"), "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	pool, e := db.DB()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer pool.Close()
+	static := t.TempDir()
+	cfg.Server.Static = static
+	cfg.Server.Upload = t.TempDir()
+	if e = os.MkdirAll(filepath.Join(static, "assets"), 0o755); e != nil {
+		t.Fatal(e)
+	}
+	for _, name := range []string{"pdf.worker.min-abc123.mjs", "index-abc123.js", "index-abc123.css", "index.html"} {
+		if e = os.WriteFile(filepath.Join(static, "assets", name), []byte("/* fixture */"), 0o644); e != nil {
+			t.Fatal(e)
+		}
+	}
+	srv := New(db, cfg).Routes()
+	expected := map[string]string{
+		"/assets/pdf.worker.min-abc123.mjs": "text/javascript",
+		"/assets/index-abc123.js":           "text/javascript",
+		"/assets/index-abc123.css":          "text/css",
+	}
+	for path, want := range expected {
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, httptest.NewRequest("GET", path, nil))
+		if rr.Code != 200 {
+			t.Fatalf("%s status %d", path, rr.Code)
+		}
+		if got := rr.Header().Get("Content-Type"); !strings.HasPrefix(got, want) {
+			t.Fatalf("%s Content-Type %q, want prefix %q", path, got, want)
+		}
+	}
+	rr := httptest.NewRecorder()
+	srv.ServeHTTP(rr, httptest.NewRequest("GET", "/assets/missing.mjs", nil))
+	if rr.Code != 404 {
+		t.Fatalf("missing asset status %d, want 404", rr.Code)
 	}
 }

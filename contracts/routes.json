@@ -81,6 +81,26 @@
   },
   {
     "method": "GET",
+    "path": "/api/v1/projects/:id/schedule/stages/:sid/files",
+    "access": "member"
+  },
+  {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/schedule/stages/:sid/files",
+    "access": "student"
+  },
+  {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/schedule/stages/:sid/files/:fid",
+    "access": "member"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/v1/projects/:id/schedule/stages/:sid/files/:fid",
+    "access": "student"
+  },
+  {
+    "method": "GET",
     "path": "/api/v1/mentor/overview",
     "access": "mentor"
   },

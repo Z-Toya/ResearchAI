@@ -1,10 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageSquare } from 'lucide-react';
+import { LogOut, MessageSquare } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { demoSwitch, fetchMe } from '@/services/api/auth';
 import { getMentorOverview } from '@/services/api/mentor';
 import { getProjectOverview } from '@/services/api/projects';
-import { setToken } from '@/services/http';
+import { clearToken, setToken } from '@/services/http';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
 import type { ViewMode } from '@/types/domain';
@@ -66,6 +66,13 @@ export function Topbar({
     } else {
       navigate(`/student/${projectId || 'proj-a'}/workspace`);
     }
+  };
+
+  const handleLogout = () => {
+    clearToken();
+    queryClient.clear();
+    setViewMode('student');
+    navigate('/login', { replace: true });
   };
 
   return (
@@ -146,6 +153,17 @@ export function Topbar({
           <span>可见范围：阶段进度、实验记录、提交报告</span>
         ) : (
           <span>调度策略：按任务选用对应模型 · 已读章节自动缓存</span>
+        )}
+        {isRealMode && (
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="退出当前登录账号"
+            className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--line)] bg-white px-2.5 py-1 text-[12px] font-medium text-[var(--ink-secondary)] hover:border-[var(--line-strong)] hover:bg-[var(--surface-subtle)] hover:text-[var(--navy)]"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            退出登录
+          </button>
         )}
       </div>
     </header>

@@ -10,6 +10,7 @@ export type CitationSegment =
  * - [[paper:{paper_id}:{page_no}|label]]
  * - [[exp:{experiment_id}:{version_tag}|label]]
  * - [[note:{note_id}|label]]
+ * - [[file:{stage_file_id}|label]]
  * Escaped anchors like \[[paper:...]] are rendered as literal text without the leading backslash.
  */
 export function parseCitationSegments(input: string): CitationSegment[] {
@@ -66,7 +67,7 @@ export function parseCitationSegments(input: string): CitationSegment[] {
       if (
         !label ||
         !targetId ||
-        (kind !== 'paper' && kind !== 'exp' && kind !== 'note') ||
+        (kind !== 'paper' && kind !== 'exp' && kind !== 'note' && kind !== 'file') ||
         (kind === 'paper' && (!locator || !/^\d+$/.test(locator)))
       ) {
         textBuffer += input.slice(cursor, closeIdx + 2);
@@ -79,7 +80,7 @@ export function parseCitationSegments(input: string): CitationSegment[] {
         type: 'citation',
         raw: input.slice(cursor, closeIdx + 2),
         anchor: {
-          kind: kind === 'exp' ? 'experiment' : kind,
+          kind: kind === 'exp' ? 'experiment' : kind === 'file' ? 'stage_file' : kind,
           target_id: targetId,
           locator,
           label,
