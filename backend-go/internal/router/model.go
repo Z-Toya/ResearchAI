@@ -165,15 +165,6 @@ func (ch Channel) streamEndpoint(ctx context.Context, e config.Endpoint, side, s
 		return nil, fmt.Errorf("%w: HTTP %d", ErrTemporary, res.StatusCode)
 	}
 	if res.StatusCode/100 != 2 {
-		rawErr, _ := io.ReadAll(io.LimitReader(res.Body, 1024))
-		var apiErr struct {
-			Error struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(rawErr, &apiErr) == nil && strings.TrimSpace(apiErr.Error.Message) != "" {
-			return nil, fmt.Errorf("model HTTP %d: %s", res.StatusCode, strings.TrimSpace(apiErr.Error.Message))
-		}
 		return nil, fmt.Errorf("model HTTP %d", res.StatusCode)
 	}
 

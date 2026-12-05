@@ -112,9 +112,14 @@ func Load() (Config, error) {
 		return c, err
 	}
 	nodesPath := strings.TrimSpace(os.Getenv("API_NODES_CONFIG"))
-	nodes, err := loadAPINodes(nodesPath)
-	if err != nil {
-		return c, err
+	var nodes apiNodesConfig
+	if nodesPath != "" {
+		nodes, err = loadAPINodes(nodesPath)
+		if err != nil {
+			return c, err
+		}
+	} else {
+		nodes = loadLegacyEnvNodes()
 	}
 	c.DeepSeek, c.Router.Tiers, c.Router.Models = nodes.DeepSeek, nodes.Tiers, nodes.Models
 	for id, entry := range c.Router.Models {
@@ -147,7 +152,7 @@ func Load() (Config, error) {
 	if c.DeepSeek != (deepSeekConfig{}) {
 		chat := Endpoint{BaseURL: c.DeepSeek.BaseURL, Key: c.DeepSeek.APIKey, Model: c.DeepSeek.ChatModel}
 		if validateEndpoint(chat) != nil || strings.TrimSpace(c.DeepSeek.ReasonerModel) == "" {
-			return c, errors.New("API_NODES_CONFIG deepseek requires base_url, api_key, chat_model and reasoner_model")
+			return c, errors.New("deepseek live configuration requires HTTPS base_url, api_key, chat_model and reasoner_model")
 		}
 		for _, tier := range modelTiers {
 			pair := c.Router.Tiers[tier]
@@ -260,9 +265,6 @@ func Load() (Config, error) {
 		}
 	}
 	if c.Router.Mode == "live" {
-		if nodesPath == "" {
-			return c, errors.New("LLM_MODE=live requires API_NODES_CONFIG")
-		}
 		for _, tier := range modelTiers {
 			p := c.Router.Tiers[tier]
 			for _, e := range []Endpoint{p.Primary, p.Backup} {
@@ -277,6 +279,75 @@ func Load() (Config, error) {
 	}
 	c.Database.SQLite, err = filepath.Abs(c.Database.SQLite)
 	return c, err
+}
+
+func loadLegacyEnvNodes() apiNodesConfig {
+	var nodes apiNodesConfig
+	dsBase := strings.TrimSpace(os.Getenv("DEEPSEEK_BASE_URL"))
+	dsKey := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY"))
+	dsChat := strings.TrimSpace(os.Getenv("DEEPSEEK_CHAT_MODEL"))
+	dsReasoner := strings.TrimSpace(os.Getenv("DEEPSEEK_REASONER_MODEL"))
+	if dsBase != "" || dsKey != "" || dsChat != "" || dsReasoner != "" {
+		if dsChat == "" {
+			dsChat = "deepseek-chat"
+		}
+		if dsReasoner == "" {
+			dsReasoner = "deepseek-reasoner"
+		}
+		nodes.DeepSeek = deepSeekConfig{
+			BaseURL:       dsBase,
+			APIKey:        dsKey,
+			ChatModel:     dsChat,
+			ReasonerModel: dsReasoner,
+		}
+	}
+
+	type legacySpec struct {
+		tier         string
+		envPrefix    string
+		primaryModel string
+		primaryIn    float64
+		primaryOut   float64
+		backupModel  string
+		backupIn     float64
+		backupOut    float64
+	}
+	specs := []legacySpec{
+		{tier: "light", envPrefix: "LLM_LIGHT", primaryModel: "qwen-turbo", primaryIn: 0.3, primaryOut: 0.6, backupModel: "deepseek-chat", backupIn: 1.0, backupOut: 2.0},
+		{tier: "long_context", envPrefix: "LLM_LONG", primaryModel: "qwen-long", primaryIn: 0.5, primaryOut: 2.0, backupModel: "deepseek-chat", backupIn: 1.0, backupOut: 2.0},
+		{tier: "reasoning", envPrefix: "LLM_REASON", primaryModel: "deepseek-reasoner", primaryIn: 4.0, primaryOut: 16.0, backupModel: "qwen-max", backupIn: 4.0, backupOut: 12.0},
+		{tier: "code", envPrefix: "LLM_CODE", primaryModel: "qwen-coder-plus", primaryIn: 1.5, primaryOut: 4.5, backupModel: "deepseek-chat", backupIn: 1.0, backupOut: 2.0},
+	}
+	readEndpoint := func(prefix, defaultModel string, inPrice, outPrice float64) Endpoint {
+		baseURL := strings.TrimSpace(os.Getenv(prefix + "_URL"))
+		apiKey := strings.TrimSpace(os.Getenv(prefix + "_KEY"))
+		modelName := strings.TrimSpace(os.Getenv(prefix + "_MODEL"))
+		if baseURL == "" && apiKey == "" && modelName == "" {
+			return Endpoint{}
+		}
+		if modelName == "" {
+			modelName = defaultModel
+		}
+		return Endpoint{
+			Provider:    "openai_compat",
+			Model:       modelName,
+			BaseURL:     baseURL,
+			Key:         apiKey,
+			InputPrice:  inPrice,
+			OutputPrice: outPrice,
+		}
+	}
+	for _, spec := range specs {
+		primary := readEndpoint(spec.envPrefix, spec.primaryModel, spec.primaryIn, spec.primaryOut)
+		backup := readEndpoint(spec.envPrefix+"_BAK", spec.backupModel, spec.backupIn, spec.backupOut)
+		if primary != (Endpoint{}) || backup != (Endpoint{}) {
+			if nodes.Tiers == nil {
+				nodes.Tiers = map[string]Pair{}
+			}
+			nodes.Tiers[spec.tier] = Pair{Primary: primary, Backup: backup}
+		}
+	}
+	return nodes
 }
 
 func loadAPINodes(path string) (apiNodesConfig, error) {
@@ -298,10 +369,10 @@ func loadAPINodes(path string) (apiNodesConfig, error) {
 }
 
 func validateEndpoint(e Endpoint) error {
-	u, err := url.Parse(e.BaseURL)
-	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") ||
+	u, err := url.Parse(strings.TrimSpace(e.BaseURL))
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" ||
 		!e.Configured() || strings.TrimSpace(e.Key) == "" || strings.TrimSpace(e.Model) == "" {
-		return errors.New("model, HTTP(S) base URL and API key are required")
+		return errors.New("model, HTTPS base URL and API key are required")
 	}
 	return nil
 }

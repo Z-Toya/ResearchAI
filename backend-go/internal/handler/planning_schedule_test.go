@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -25,7 +27,7 @@ func TestPlanningModelSelectionUsesConfiguredProvider(t *testing.T) {
 	var qwenRateLimited atomic.Bool
 	var calls atomic.Int32
 	provider := func(name string, acceptedModels map[string]bool) *httptest.Server {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			callNumber := calls.Add(1)
 			var body struct{ Model string }
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !acceptedModels[body.Model] ||
@@ -77,7 +79,13 @@ func TestPlanningModelSelectionUsesConfiguredProvider(t *testing.T) {
 	cfg.Server.Upload = api.Cfg.Server.Upload
 	api.Cfg = cfg
 	api.Planning.Cfg = api.Cfg
-	api.Model = router.Channel{Config: api.Cfg, HTTP: deepSeek.Client()}
+	pool := x509.NewCertPool()
+	pool.AddCert(deepSeek.Certificate())
+	pool.AddCert(qwen.Certificate())
+	api.Model = router.Channel{
+		Config: api.Cfg,
+		HTTP:   &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}},
+	}
 
 	_, catalog := decodeEnvelope[[]router.ModelInfo](t, call("GET", "/ai/models", "", student, ""))
 	modes := map[string]string{}

@@ -70,3 +70,21 @@ func TestOpenAIComplete(t *testing.T) {
 		t.Fatalf("text=%q usage=%+v err=%v", text, usage, err)
 	}
 }
+
+func TestOpenAIStreamDoesNotLeakUpstreamErrorBody(t *testing.T) {
+	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"internal upstream token or provider detail"}}`))
+	}))
+	defer svc.Close()
+	var c config.Config
+	c.Router.Mode = "live"
+	c.Router.Primary = 2
+	c.Router.Idle = 2
+	c.Router.Tiers = map[string]config.Pair{"light": {Primary: config.Endpoint{BaseURL: svc.URL + "/v1", Key: "test", Model: "stream-test"}}}
+	ch := Channel{Config: c, HTTP: svc.Client()}
+	_, err := ch.Stream(context.Background(), "light", "primary", "question", func(string) error { return nil })
+	if err == nil || err.Error() != "model HTTP 400" {
+		t.Fatalf("expected sanitized HTTP status error, got %v", err)
+	}
+}

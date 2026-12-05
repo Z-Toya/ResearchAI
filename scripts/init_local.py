@@ -15,7 +15,7 @@ if target.exists():
     print("Using existing .env")
     raise SystemExit(0)
 data = (args.data_root or root / ".runtime" / "data" / args.profile).resolve()
-for name in ("db", "uploads", "indexes", "indexes/models"):
+for name in ("db", "uploads", "config", "indexes", "indexes/models"):
     (data / name).mkdir(mode=0o700, parents=True, exist_ok=True)
 demo = args.profile == "demo"
 values = dict(APP_PROFILE=args.profile, SEED_DEMO=str(demo).lower(),
