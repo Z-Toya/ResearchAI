@@ -5,3 +5,6 @@
 !contracts/**
 backend-go/server
 **/.DS_Store
+**/.env
+**/api-nodes*.yaml
+**/api-nodes*.yml

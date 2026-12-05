@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"researchai/internal/config"
 	"researchai/internal/model"
@@ -48,15 +51,31 @@ func TestPlanningModelSelectionUsesConfiguredProvider(t *testing.T) {
 	qwenEndpoint := config.Endpoint{Provider: "qwen", Model: "qwen-long", BaseURL: qwen.URL + "/v1", Key: "test-qwen", InputPrice: 1, OutputPrice: 3}
 	customEndpoint := qwenEndpoint
 	customEndpoint.Provider, customEndpoint.Model = "lab", "vendor/custom-review"
-	api.Cfg.Router.Mode = "live"
-	api.Cfg.Router.Tiers = map[string]config.Pair{
-		"light":        {Primary: deepSeekEndpoint, Backup: deepSeekEndpoint},
-		"long_context": {Primary: deepSeekEndpoint, Backup: deepSeekEndpoint},
+	raw, err := yaml.Marshal(map[string]any{
+		"tiers": map[string]config.Pair{
+			"light":        {Primary: deepSeekEndpoint, Backup: deepSeekEndpoint},
+			"long_context": {Primary: deepSeekEndpoint, Backup: deepSeekEndpoint},
+		},
+		"models": map[string]config.ConfiguredModel{
+			"qwen-long":     {Endpoint: qwenEndpoint, Tier: "long_context"},
+			"custom-review": {Endpoint: customEndpoint, Tier: "long_context", Label: "组内评审模型"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	api.Cfg.Router.Models = map[string]config.ConfiguredModel{
-		"qwen-long":     {Endpoint: qwenEndpoint, Tier: "long_context"},
-		"custom-review": {Endpoint: customEndpoint, Tier: "long_context", Label: "组内评审模型"},
+	configPath := filepath.Join(t.TempDir(), "api-nodes.yaml")
+	if err := os.WriteFile(configPath, raw, 0600); err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("API_NODES_CONFIG", configPath)
+	t.Setenv("LLM_MODE", "live")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.Upload = api.Cfg.Server.Upload
+	api.Cfg = cfg
 	api.Planning.Cfg = api.Cfg
 	api.Model = router.Channel{Config: api.Cfg, HTTP: deepSeek.Client()}
 
@@ -101,6 +120,7 @@ func TestPlanningModelSelectionUsesConfiguredProvider(t *testing.T) {
 func setupPlanningAPI(t *testing.T) (*API, func(method, path, body, token, scope string) *httptest.ResponseRecorder, string, string) {
 	t.Helper()
 	t.Setenv("CONFIG_PATH", "../../config.yaml")
+	t.Setenv("API_NODES_CONFIG", "")
 	t.Setenv("JWT_SECRET", strings.Repeat("a", 40))
 	t.Setenv("RAG_SERVICE_TOKEN", strings.Repeat("b", 40))
 	t.Setenv("APP_PROFILE", "demo")
