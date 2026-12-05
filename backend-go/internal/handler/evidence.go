@@ -4,14 +4,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-	"regexp"
 	"researchai/internal/model"
+	"researchai/internal/router"
 	"researchai/internal/service"
 	"strings"
 	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type scope struct {
@@ -20,6 +21,7 @@ type scope struct {
 	ExperimentIDs []string `json:"experiment_ids"`
 	Conditions    bool     `json:"include_conditions"`
 }
+
 type question struct {
 	Query     string `json:"query"`
 	Scope     scope  `json:"scope"`
@@ -27,18 +29,9 @@ type question struct {
 	RequestID string `json:"client_request_id"`
 	Session   string `json:"session_id"`
 }
-type citation struct {
-	Kind         string `json:"kind"`
-	Target       string `json:"target_id"`
-	Label        string `json:"label"`
-	Page         int    `json:"page_no,omitempty"`
-	Version      string `json:"version_tag,omitempty"`
-	Excerpt      string `json:"excerpt"`
-	Verified     bool   `json:"verified"`
-	indexVersion int
-}
 
 func hash(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
+
 func (a *API) allowed(pid string, s scope) (bool, error) {
 	for _, group := range []struct {
 		table string
@@ -65,7 +58,8 @@ func (a *API) allowed(pid string, s scope) (bool, error) {
 	}
 	return true, nil
 }
-func (a *API) collect(c *gin.Context, pid string, b question) (map[string]citation, bool, error) {
+
+func (a *API) collect(c *gin.Context, pid string, b question) (map[string]router.Citation, bool, error) {
 	versions := map[string]int{}
 	var papers []struct {
 		ID           string
@@ -81,7 +75,7 @@ func (a *API) collect(c *gin.Context, pid string, b question) (map[string]citati
 	for _, p := range papers {
 		versions[p.ID] = p.IndexVersion
 	}
-	evidence := map[string]citation{}
+	evidence := map[string]router.Citation{}
 	cached := false
 	if len(versions) > 0 {
 		hits, e := a.Retrieval.Search(c.Request.Context(), c.GetString("trace_id"), pid, b.Query, versions)
@@ -92,6 +86,11 @@ func (a *API) collect(c *gin.Context, pid string, b question) (map[string]citati
 			if v, ok := versions[h.PaperID]; !ok || v != h.Version {
 				continue
 			}
+			anchor := fmt.Sprintf("paper:%s:%d", h.PaperID, h.PageNo)
+			if _, exists := evidence[anchor]; exists {
+				// Hits are ordered by descending relevance; preserve the first verified excerpt on each page.
+				continue
+			}
 			ok, hit, e := a.verifiedPage(pid, h)
 			if e != nil {
 				return nil, false, e
@@ -100,8 +99,16 @@ func (a *API) collect(c *gin.Context, pid string, b question) (map[string]citati
 				continue
 			}
 			cached = cached || hit
-			anchor := fmt.Sprintf("paper:%s:%d", h.PaperID, h.PageNo)
-			evidence[anchor] = citation{"paper", h.PaperID, fmt.Sprintf("%s p.%d", h.PaperCode, h.PageNo), h.PageNo, "", h.Excerpt, true, h.Version}
+			evidence[anchor] = router.Citation{
+				Kind:         "paper",
+				TargetID:     h.PaperID,
+				Label:        fmt.Sprintf("%s p.%d", h.PaperCode, h.PageNo),
+				PageNo:       h.PageNo,
+				Excerpt:      h.Excerpt,
+				Verified:     true,
+				IndexVersion: h.Version,
+				PaperCode:    h.PaperCode,
+			}
 		}
 	}
 	if len(b.Scope.NoteIDs) > 0 {
@@ -110,7 +117,13 @@ func (a *API) collect(c *gin.Context, pid string, b question) (map[string]citati
 			return nil, false, e
 		}
 		for _, n := range notes {
-			evidence["note:"+n.ID] = citation{"note", n.ID, n.Title, 0, "", n.Observation, true, 0}
+			evidence["note:"+n.ID] = router.Citation{
+				Kind:     "note",
+				TargetID: n.ID,
+				Label:    n.Title,
+				Excerpt:  n.Observation,
+				Verified: true,
+			}
 		}
 	}
 	if len(b.Scope.ExperimentIDs) > 0 {
@@ -119,20 +132,31 @@ func (a *API) collect(c *gin.Context, pid string, b question) (map[string]citati
 			return nil, false, e
 		}
 		for _, x := range exps {
-			evidence["exp:"+x.ID+":"+x.VersionTag] = citation{"experiment", x.ID, x.ExpCode + " " + x.VersionTag, 0, x.VersionTag, x.Summary, true, 0}
+			evidence["exp:"+x.ID+":"+x.VersionTag] = router.Citation{
+				Kind:       "experiment",
+				TargetID:   x.ID,
+				Label:      "实验 " + x.ExpCode + " " + x.VersionTag,
+				VersionTag: x.VersionTag,
+				Excerpt:    x.Summary,
+				Verified:   true,
+			}
 		}
 	}
 	return evidence, cached, nil
 }
+
 func (a *API) verifiedPage(pid string, h service.Hit) (bool, bool, error) {
 	if h.Excerpt == "" {
 		return false, false, nil
 	}
-	key := hash(fmt.Sprintf("%s/%s/%d/%d/excerpt-v1/%s", pid, h.PaperID, h.Version, h.PageNo, h.Excerpt))
+	key := router.ChapterCacheKey(pid, h.PaperID, h.Version, fmt.Sprintf("p%d", h.PageNo), "excerpt-v1", hash(h.Excerpt))
 	now := model.Now()
 	// Both cache layers require an authorized version that is still ready.
 	var active int64
 	if e := a.DB.Table("papers").Where("project_id=? AND id=? AND index_version=? AND parse_status='ready' AND is_sample=FALSE", pid, h.PaperID, h.Version).Count(&active).Error; e != nil || active != 1 {
+		if a.Cache != nil {
+			a.Cache.InvalidatePaper(pid, h.PaperID)
+		}
 		return false, false, e
 	}
 	if value, found := a.Cache.Get(key); found && value == h.Excerpt {
@@ -148,7 +172,7 @@ func (a *API) verifiedPage(pid string, h service.Hit) (bool, bool, error) {
 		if e != nil {
 			return false, false, e
 		}
-		a.Cache.Put(key, saved.SummaryText, expires)
+		a.Cache.PutScoped(key, pid, h.PaperID, h.Version, saved.SummaryText, expires)
 		e = a.DB.Table("chapter_caches").Where("project_id=? AND cache_key=?", pid, key).UpdateColumn("hit_count", gorm.Expr("hit_count+1")).Error
 		return true, true, e
 	}
@@ -162,29 +186,6 @@ func (a *API) verifiedPage(pid string, h service.Hit) (bool, bool, error) {
 	if e := a.DB.Table("chapter_caches").Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "project_id"}, {Name: "cache_key"}}, DoUpdates: clause.AssignmentColumns([]string{"summary_text", "expires_at"})}).Create(row).Error; e != nil {
 		return false, false, e
 	}
-	a.Cache.Put(key, h.Excerpt, exp)
+	a.Cache.PutScoped(key, pid, h.PaperID, h.Version, h.Excerpt, exp)
 	return true, false, nil
-}
-
-var anchorPattern = regexp.MustCompile(`\[\[((?:paper|exp|note):[^\]|]+)\|([^\]]+)\]\]`)
-
-func citationsFor(text string, allowed map[string]citation) []citation {
-	out := []citation{}
-	seen := map[string]bool{}
-	for _, m := range anchorPattern.FindAllStringSubmatch(text, -1) {
-		if seen[m[1]] {
-			continue
-		}
-		seen[m[1]] = true
-		c, ok := allowed[m[1]]
-		if !ok {
-			parts := strings.Split(m[1], ":")
-			c = citation{Kind: parts[0], Target: parts[1], Label: m[2]}
-			if c.Kind == "exp" {
-				c.Kind = "experiment"
-			}
-		}
-		out = append(out, c)
-	}
-	return out
 }
