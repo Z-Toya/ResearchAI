@@ -15,6 +15,7 @@ type MentorFeedback struct {
 func (MentorFeedback) TableName() string { return "mentor_feedbacks" }
 
 type Recommendation struct {
+	FeedVisible bool    `gorm:"column:feed_visible;default:true" json:"-"`
 	ID          string  `gorm:"column:id;primaryKey" json:"id"`
 	ProjectID   string  `gorm:"column:project_id" json:"project_id"`
 	RecType     string  `gorm:"column:rec_type" json:"rec_type"`
@@ -28,3 +29,12 @@ type Recommendation struct {
 }
 
 func (Recommendation) TableName() string { return "recommendations" }
+
+type RecommendationFavorite struct {
+	ID           string `gorm:"column:id;primaryKey"`
+	ProjectID    string `gorm:"column:project_id"`
+	SnapshotJSON string `gorm:"column:snapshot_json"`
+	CreatedAt    string `gorm:"column:created_at"`
+}
+
+func (RecommendationFavorite) TableName() string { return "recommendation_favorites" }
