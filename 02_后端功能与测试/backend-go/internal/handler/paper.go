@@ -1,0 +1,223 @@
+package handler
+
+import (
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"researchai/internal/pkg/response"
+	"researchai/internal/service"
+)
+
+func paperError(c *gin.Context, err error) {
+	var duplicate *service.DuplicatePaperError
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &duplicate):
+		response.Send(c, 409, 40011, duplicate.Error(), duplicate)
+	case errors.Is(err, service.ErrPaperTooLarge), errors.As(err, &tooLarge):
+		response.Fail(c, 413, 40001, service.ErrPaperTooLarge.Error())
+	case errors.Is(err, service.ErrInvalidPDF), errors.Is(err, service.ErrPaperPageRange), errors.Is(err, service.ErrPaperNoFile), errors.Is(err, service.ErrInvalidSearch), errors.Is(err, service.ErrInvalidMaterialOptions):
+		response.Fail(c, 400, 40001, err.Error())
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		missing(c)
+	case errors.Is(err, service.ErrPlanningMaterialScope):
+		response.Fail(c, 403, 40301, err.Error())
+	case errors.Is(err, service.ErrPaperBusy):
+		response.Fail(c, 409, 40901, err.Error())
+	case errors.Is(err, service.ErrRAGUnavailable):
+		response.Fail(c, 502, 50201, service.ErrRAGUnavailable.Error())
+	default:
+		slog.ErrorContext(c.Request.Context(), "paper operation failed", "trace", c.GetString("trace_id"),
+			"project", c.Param("id"), "paper", c.Param("pid"), "error", err)
+		response.Fail(c, 500, 50001, "文献操作失败，请稍后重试")
+	}
+}
+
+func (a *API) planningMaterials(c *gin.Context) {
+	options := service.PlanningMaterialOptions{Limit: service.DefaultMaterialLimit, PagesPerPaper: service.DefaultMaterialPages}
+	for _, option := range []struct {
+		name             string
+		target           *int
+		minimum, maximum int
+	}{
+		{"offset", &options.Offset, 0, int(^uint(0) >> 1)},
+		{"limit", &options.Limit, 1, service.MaxMaterialLimit},
+		{"pages_per_paper", &options.PagesPerPaper, 1, service.MaxMaterialPages},
+	} {
+		if values, present := c.Request.URL.Query()[option.name]; present {
+			if len(values) != 1 {
+				paperError(c, service.ErrInvalidMaterialOptions)
+				return
+			}
+			value, err := strconv.Atoi(values[0])
+			if err != nil || value < option.minimum || value > option.maximum {
+				paperError(c, service.ErrInvalidMaterialOptions)
+				return
+			}
+			*option.target = value
+		}
+	}
+	if values, present := c.Request.URL.Query()["paper_ids"]; present {
+		if len(values) != 1 {
+			paperError(c, service.ErrInvalidMaterialOptions)
+			return
+		}
+		options.PaperIDs = []string{}
+		if values[0] != "" {
+			for _, id := range strings.Split(values[0], ",") {
+				options.PaperIDs = append(options.PaperIDs, strings.TrimSpace(id))
+			}
+		}
+	}
+	result, err := a.PlanningMaterials.GetPlanningMaterials(c.Request.Context(), c.Param("id"), options)
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
+func (a *API) reparsePaper(c *gin.Context) {
+	item, err := a.Papers.Reparse(c.Request.Context(), c.Param("id"), c.Param("pid"))
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	response.Send(c, 202, 0, "ok", item)
+}
+
+func (a *API) deletePaper(c *gin.Context) {
+	status, err := a.Papers.MarkDeleting(c.Request.Context(), c.Param("id"), c.Param("pid"))
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	response.Send(c, 202, 0, "ok", gin.H{"status": status})
+}
+
+func (a *API) searchProject(c *gin.Context) {
+	layers := []string{"paper", "annotation", "note"}
+	if values, present := c.Request.URL.Query()["layers"]; present {
+		raw := ""
+		if len(values) > 0 {
+			raw = values[0]
+		}
+		layers = []string{}
+		if raw != "" {
+			layers = strings.Split(raw, ",")
+		}
+	}
+	result, err := a.Search.SearchProject(c.Request.Context(), c.GetString("trace_id"), c.Param("id"), c.Query("q"), layers)
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
+func closePaperResource(c *gin.Context, resource io.Closer) {
+	if err := resource.Close(); err != nil {
+		slog.WarnContext(c.Request.Context(), "unable to close paper resource", "trace", c.GetString("trace_id"), "error", err)
+	}
+}
+
+func (a *API) uploadPaper(c *gin.Context) {
+	// Bound the entire multipart body, while allowing overhead above the PDF's own limit.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.MaxPaperRequestBytes)
+	if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			paperError(c, err)
+		} else {
+			response.Fail(c, 400, 40001, "请使用 multipart/form-data 上传 PDF 文件")
+		}
+		return
+	}
+	form := c.Request.MultipartForm
+	defer func() {
+		if err := form.RemoveAll(); err != nil {
+			slog.WarnContext(c.Request.Context(), "unable to clean up multipart upload", "trace", c.GetString("trace_id"), "error", err)
+		}
+	}()
+	if len(form.File) != 1 || len(form.File["file"]) != 1 {
+		response.Fail(c, 400, 40001, "每次请在 file 字段上传一个 PDF 文件")
+		return
+	}
+	header := form.File["file"][0]
+	if header.Size > service.MaxPaperUploadBytes {
+		paperError(c, service.ErrPaperTooLarge)
+		return
+	}
+	file, err := header.Open()
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	defer closePaperResource(c, file)
+	item, err := a.Papers.Upload(c.Request.Context(), c.Param("id"), service.PaperUpload{
+		Filename: header.Filename, ContentType: header.Header.Get("Content-Type"), Body: file,
+		Title: c.PostForm("title"), Authors: c.PostForm("authors"), Year: c.PostForm("year"),
+		Venue: c.PostForm("venue"), Category: c.PostForm("category"),
+	})
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	response.Send(c, 202, 0, "ok", gin.H{"paper_id": item.ID, "parse_status": item.ParseStatus, "paper": item})
+}
+
+func (a *API) papers(c *gin.Context) {
+	items, err := a.Papers.List(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	response.OK(c, items)
+}
+
+func (a *API) paper(c *gin.Context) {
+	item, err := a.Papers.Get(c.Request.Context(), c.Param("id"), c.Param("pid"))
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	response.OK(c, item)
+}
+
+func (a *API) pages(c *gin.Context) {
+	from, e1 := strconv.Atoi(c.DefaultQuery("from", "1"))
+	to, e2 := strconv.Atoi(c.DefaultQuery("to", strconv.Itoa(service.MaxPaperPageRange)))
+	if e1 != nil || e2 != nil {
+		bad(c)
+		return
+	}
+	pages, err := a.Papers.Pages(c.Request.Context(), c.Param("id"), c.Param("pid"), from, to)
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	response.OK(c, pages)
+}
+
+func (a *API) original(c *gin.Context) {
+	file, err := a.Papers.OpenOriginal(c.Request.Context(), c.Param("id"), c.Param("pid"))
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	defer closePaperResource(c, file)
+	info, err := file.Stat()
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	c.Header("Content-Type", "application/pdf")
+	c.Header("X-Content-Type-Options", "nosniff")
+	http.ServeContent(c.Writer, c.Request, c.Param("pid")+".pdf", info.ModTime(), file)
+}
