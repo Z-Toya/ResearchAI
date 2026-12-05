@@ -79,9 +79,6 @@ func Migrate(db *gorm.DB) error {
 		if err := tx.Raw("SELECT COALESCE(MAX(version),0) FROM schema_migrations").Scan(&version).Error; err != nil {
 			return err
 		}
-		if version == Version {
-			return nil
-		}
 		if version == 0 {
 			for _, s := range strings.Split(migrations.Initial, ";") {
 				if strings.TrimSpace(s) != "" {
@@ -97,22 +94,59 @@ func Migrate(db *gorm.DB) error {
 		}
 		for i, sql := range []string{migrations.PlanningExt, migrations.CandidateReview, migrations.CandidateFocus, migrations.StageDeliverables, migrations.StageSortOrder, migrations.PlanningGuardAndScheduleDetail} {
 			next := i + 2
-			if next <= version {
-				continue
+			isNewVersion := next > version
+			if err := execIdempotentMigration(tx, sql, isNewVersion); err != nil {
+				return fmt.Errorf("migration v%d: %w", next, err)
 			}
-			for _, s := range strings.Split(sql, ";") {
-				if strings.TrimSpace(s) != "" {
-					if err := tx.Exec(s).Error; err != nil {
-						return fmt.Errorf("migration v%d: %w", next, err)
-					}
+			if isNewVersion {
+				if err := tx.Exec("INSERT INTO schema_migrations(version) VALUES (?)", next).Error; err != nil {
+					return err
 				}
-			}
-			if err := tx.Exec("INSERT INTO schema_migrations(version) VALUES (?)", next).Error; err != nil {
-				return err
 			}
 		}
 		return nil
 	})
+}
+
+func execIdempotentMigration(tx *gorm.DB, sql string, runDataUpdates bool) error {
+	addedColumn := false
+	for _, raw := range strings.Split(sql, ";") {
+		stmt := strings.TrimSpace(raw)
+		if stmt == "" {
+			continue
+		}
+		if table, col, ok := parseAddColumnStatement(stmt); ok {
+			if tx.Migrator().HasColumn(table, col) {
+				continue
+			}
+			if err := tx.Exec(stmt).Error; err != nil {
+				return err
+			}
+			addedColumn = true
+			continue
+		}
+		if !runDataUpdates && !addedColumn {
+			continue
+		}
+		if err := tx.Exec(stmt).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func parseAddColumnStatement(stmt string) (table, col string, ok bool) {
+	fields := strings.Fields(stmt)
+	if len(fields) < 6 {
+		return "", "", false
+	}
+	if !strings.EqualFold(fields[0], "ALTER") ||
+		!strings.EqualFold(fields[1], "TABLE") ||
+		!strings.EqualFold(fields[3], "ADD") ||
+		!strings.EqualFold(fields[4], "COLUMN") {
+		return "", "", false
+	}
+	return strings.Trim(fields[2], "\"`[]"), strings.Trim(fields[5], "\"`[]"), true
 }
 func Ready(db *gorm.DB) bool {
 	var v int

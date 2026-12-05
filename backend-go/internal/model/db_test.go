@@ -178,3 +178,72 @@ func TestUpgradeCandidateReviewFromV2(t *testing.T) {
 		t.Fatalf("migration must preserve existing scores and candidates: %+v", candidate)
 	}
 }
+
+func TestUpgradeFromPR9V3DatabaseBackfillsPlanningAndReviewColumns(t *testing.T) {
+	db, err := Open("sqlite", filepath.Join(t.TempDir(), "pr9-v3.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	// Simulate a database upgraded by PR #9 to v3 (schema_migrations=1,2,3) without PR #10's v2/v3 columns.
+	for _, sql := range []string{
+		"CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)",
+		"INSERT INTO schema_migrations (version) VALUES (1), (2), (3)",
+		"CREATE TABLE planning_configs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', target_goal TEXT NOT NULL DEFAULT '')",
+		"INSERT INTO planning_configs (id, project_id, target_goal) VALUES ('pc1', 'proj-a', '发表顶会')",
+		"CREATE TABLE candidate_topics (id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', score_meaning REAL)",
+		"INSERT INTO candidate_topics (id, project_id, title, score_meaning) VALUES ('cand1', 'proj-a', '已有候选', 4.8)",
+		"CREATE TABLE plan_stages (id TEXT PRIMARY KEY, task_code TEXT NOT NULL DEFAULT 'E01')",
+		"CREATE TABLE stage_reports (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT 'R1', stage_id TEXT NOT NULL DEFAULT '')",
+	} {
+		if err := db.Exec(sql).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatalf("migrate from v3: %v", err)
+	}
+	if !Ready(db) {
+		t.Fatal("upgraded PR #9 v3 database should be ready")
+	}
+	for table, cols := range map[string][]string{
+		"planning_configs": {"mentor_topic_detail", "keywords", "fixed_analysis_json", "literature_guard_json"},
+		"candidate_topics": {"pending_scope", "scope_basis", "score_adjustments_json", "focus_mode", "plan_meta_json"},
+		"plan_stages":      {"deliverables_json", "sort_order", "detail_json"},
+		"stage_reports":    {"model_used", "stage_id"},
+	} {
+		for _, col := range cols {
+			if !db.Migrator().HasColumn(table, col) {
+				t.Fatalf("expected %s.%s to exist after upgrading from PR #9 v3", table, col)
+			}
+		}
+	}
+	// A database may already report the latest version while missing a column.
+	if err := db.Exec("ALTER TABLE planning_configs DROP COLUMN mentor_topic_detail").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatalf("repair v%d: %v", Version, err)
+	}
+	if !db.Migrator().HasColumn("planning_configs", "mentor_topic_detail") {
+		t.Fatal("migration did not repair a missing column at the latest version")
+	}
+	var goal string
+	if err := db.Raw("SELECT target_goal FROM planning_configs WHERE id = ?", "pc1").Scan(&goal).Error; err != nil {
+		t.Fatal(err)
+	}
+	if goal != "发表顶会" {
+		t.Fatalf("existing planning goal changed: %q", goal)
+	}
+	var cand CandidateTopic
+	if err := db.Where("id = ?", "cand1").Take(&cand).Error; err != nil {
+		t.Fatal(err)
+	}
+	if cand.ScoreMeaning == nil || *cand.ScoreMeaning != 4.8 || cand.ScoreAdjustmentsJSON != "[]" {
+		t.Fatalf("unexpected candidate after PR #9 v3 upgrade: %+v", cand)
+	}
+}
