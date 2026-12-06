@@ -13,7 +13,7 @@ import (
 	"researchai/internal/service"
 )
 
-var ErrLeaseLost = errors.New("paper job lease expired or was replaced")
+var ErrLeaseLost = service.ErrPaperLeaseLost
 
 type VersionCleaner interface {
 	Prune(context.Context, string, string, string, int) error
@@ -35,7 +35,7 @@ func New(db *gorm.DB, rag service.PaperService, library *service.PaperLibrary, t
 	return &Worker{DB: db, RAG: rag, Library: library, Timeout: timeout, Lease: timeout + 30*time.Second, Now: time.Now}
 }
 
-func stamp(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }
+func stamp(t time.Time) string { return service.PaperJobStamp(t) }
 
 func (w *Worker) claim(ctx context.Context, deleting bool) (model.Paper, error) {
 	now := stamp(w.Now())
@@ -73,8 +73,7 @@ func (w *Worker) claim(ctx context.Context, deleting bool) (model.Paper, error) 
 }
 
 func (w *Worker) owned(db *gorm.DB, paper model.Paper) *gorm.DB {
-	return db.Model(&model.Paper{}).Scopes(model.ScopeByProject(paper.ProjectID)).
-		Where("id=? AND parse_status=? AND parse_version=? AND lease_until=? AND lease_until>?", paper.ID, paper.ParseStatus, paper.ParseVersion, *paper.LeaseUntil, stamp(w.Now()))
+	return service.PaperJobOwned(db, paper, w.Now())
 }
 
 func validateParsed(parsed service.Parsed, version int) error {
@@ -98,26 +97,7 @@ func (w *Worker) publish(ctx context.Context, paper model.Paper, parsed service.
 	if err := validateParsed(parsed, paper.ParseVersion); err != nil {
 		return err
 	}
-	return w.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := w.owned(tx, paper).Updates(map[string]any{"tags_json": service.EncodePaperTags(service.ExtractPaperTags(paper.Title, parsed.Pages)), "tags_version": service.PaperTagVersion, "parse_status": "ready", "index_version": paper.ParseVersion, "page_count": parsed.Count, "lease_until": nil, "last_error": ""})
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return ErrLeaseLost
-		}
-		if err := tx.Where("project_id=? AND paper_id=?", paper.ProjectID, paper.ID).Delete(&model.PaperPage{}).Error; err != nil {
-			return err
-		}
-		pages := make([]model.PaperPage, 0, len(parsed.Pages))
-		for _, page := range parsed.Pages {
-			pages = append(pages, model.PaperPage{ID: model.ID(), ProjectID: paper.ProjectID, PaperID: paper.ID, PageNo: page.No, Content: page.Text, KeyPointsJSON: "[]"})
-		}
-		if err := tx.CreateInBatches(pages, 50).Error; err != nil {
-			return err
-		}
-		return tx.Where("project_id=? AND paper_id=?", paper.ProjectID, paper.ID).Delete(&model.ChapterCache{}).Error
-	})
+	return service.PublishParsedPaper(ctx, w.DB, paper, parsed.Pages, w.Now())
 }
 
 func (w *Worker) recordFailure(ctx context.Context, paper model.Paper, cause error) error {

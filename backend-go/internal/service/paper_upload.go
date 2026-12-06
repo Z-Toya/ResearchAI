@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,6 +182,7 @@ func (m *PaperManager) Upload(ctx context.Context, projectID, traceID string, in
 		code := nextPaperCode(codes)
 		relPath := filepath.ToSlash(filepath.Join(projectID, paperID+".pdf"))
 
+		lease := PaperJobStamp(time.Now().Add(time.Minute))
 		paper = model.Paper{
 			ID:           paperID,
 			ProjectID:    projectID,
@@ -198,8 +198,10 @@ func (m *PaperManager) Upload(ctx context.Context, projectID, traceID string, in
 			ComputeInfo:  firstNonEmptyStr(input.ComputeInfo, "解析完成后提取"),
 			Focus:        firstNonEmptyStr(input.Focus, "解析完成后提取"),
 			Limitation:   firstNonEmptyStr(input.Limitation, "解析完成后提取"),
-			ParseStatus:  "pending",
-			IndexVersion: 1,
+			ParseStatus:  "processing",
+			IndexVersion: 0,
+			ParseVersion: 1,
+			LeaseUntil:   &lease,
 			IsSample:     false,
 		}
 		return tx.Create(&paper).Error
@@ -227,7 +229,9 @@ func (m *PaperManager) Upload(ctx context.Context, projectID, traceID string, in
 
 	rawCopy := append([]byte(nil), input.RawBytes...)
 	if input.Sync {
-		m.parseAndPersist(ctx, projectID, paper.ID, paper.Code, title, rawCopy, traceID, 1)
+		if err := m.parseAndPersist(ctx, paper, rawCopy, traceID); err != nil {
+			return UploadPaperResult{}, err
+		}
 		_ = m.DB.WithContext(ctx).Where("project_id = ? AND id = ?", projectID, paper.ID).Take(&paper).Error
 	} else {
 		m.wg.Add(1)
@@ -235,7 +239,7 @@ func (m *PaperManager) Upload(ctx context.Context, projectID, traceID string, in
 			defer m.wg.Done()
 			bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			m.parseAndPersist(bgCtx, projectID, paper.ID, paper.Code, title, rawCopy, traceID, 1)
+			_ = m.parseAndPersist(bgCtx, paper, rawCopy, traceID)
 		}()
 	}
 
@@ -246,104 +250,47 @@ func (m *PaperManager) Upload(ctx context.Context, projectID, traceID string, in
 	}, nil
 }
 
-func (m *PaperManager) parseAndPersist(ctx context.Context, projectID, paperID, paperCode, fallbackTitle string, rawPDF []byte, traceID string, indexVersion int) {
-	_ = m.DB.WithContext(ctx).Model(&model.Paper{}).
-		Where("project_id = ? AND id = ? AND parse_status NOT IN ('deleting','deleted')", projectID, paperID).
-		Update("parse_status", "processing").Error
-
+func (m *PaperManager) parseAndPersist(parent context.Context, paper model.Paper, rawPDF []byte, traceID string) error {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
 	var pages []Page
 	var parseErr error
 
 	// Try external RAG PDF parser first when configured and healthy; fall back seamlessly to pure-Go extraction.
 	isTinyMock := len(rawPDF) < 96 && strings.Contains(string(rawPDF), "mock content")
 	if m.Papers != nil && !isTinyMock {
-		parsed, ragErr := m.Papers.Parse(ctx, traceID, projectID, paperID, paperCode, indexVersion)
+		parsed, ragErr := m.Papers.Parse(ctx, traceID, paper.ProjectID, paper.ID, paper.Code, paper.ParseVersion)
 		if ragErr == nil && len(parsed.Pages) > 0 {
-			pages = parsed.Pages
+			if parsed.Version != paper.ParseVersion || parsed.Count != len(parsed.Pages) {
+				parseErr = errors.New("解析结果的版本或页数与当前任务不一致")
+			} else {
+				pages = parsed.Pages
+			}
 		} else if ragErr != nil && strings.Contains(ragErr.Error(), "rag HTTP 422") {
 			parseErr = errors.New("PDF 无可提取正文或处于加密/损坏状态")
 		}
 	}
 	if len(pages) == 0 && parseErr == nil {
-		pages, parseErr = ExtractPDFPages(rawPDF, fallbackTitle)
+		pages, parseErr = ExtractPDFPages(rawPDF, paper.Title)
 	}
 
 	if parseErr != nil {
-		_ = m.DB.WithContext(ctx).Model(&model.Paper{}).
-			Where("project_id = ? AND id = ? AND parse_status NOT IN ('deleting','deleted')", projectID, paperID).
-			Updates(map[string]any{
-				"parse_status": "failed",
-				"last_error":   parseErr.Error(),
-			}).Error
-		return
-	}
-
-	var cur model.Paper
-	if err := m.DB.WithContext(ctx).Where("project_id = ? AND id = ?", projectID, paperID).Take(&cur).Error; err != nil {
-		return
-	}
-	if cur.ParseStatus == "deleting" || cur.ParseStatus == "deleted" {
-		return
-	}
-
-	summary := ExtractPaperMetadataFromPages(cur.Title, pages)
-	focusVal := cur.Focus
-	if focusVal == "" || focusVal == "解析完成后提取" {
-		focusVal = summary.Focus
-	}
-	datasetVal := cur.DatasetInfo
-	if datasetVal == "" || datasetVal == "解析完成后提取" {
-		datasetVal = summary.DatasetInfo
-	}
-	computeVal := cur.ComputeInfo
-	if computeVal == "" || computeVal == "解析完成后提取" {
-		computeVal = summary.ComputeInfo
-	}
-	limitationVal := cur.Limitation
-	if limitationVal == "" || limitationVal == "解析完成后提取" {
-		limitationVal = summary.Limitation
-	}
-	catVal := cur.Category
-	if catVal == "" || catVal == "待解析归类" {
-		catVal = summary.Category
-	}
-
-	_ = m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("project_id = ? AND paper_id = ?", projectID, paperID).Delete(&model.PaperPage{}).Error; err != nil {
-			return err
+		result := PaperJobOwned(m.DB.WithContext(parent), paper, time.Now()).Updates(map[string]any{
+			"parse_status": "failed", "last_error": parseErr.Error(), "lease_until": nil,
+		})
+		if result.Error != nil {
+			return result.Error
 		}
-		for _, pg := range pages {
-			kpJSON := summary.PageKeyPoint[pg.No]
-			if kpJSON == "" {
-				kpJSON = "[]"
-			}
-			row := model.PaperPage{
-				ID:            fmt.Sprintf("%s-p%d-%s", paperID, pg.No, model.ID()[:6]),
-				ProjectID:     projectID,
-				PaperID:       paperID,
-				PageNo:        pg.No,
-				Content:       pg.Text,
-				KeyPointsJSON: kpJSON,
-			}
-			if err := tx.Create(&row).Error; err != nil {
-				return err
-			}
+		if result.RowsAffected != 1 {
+			return Conflict("解析任务已过期或被替换，请刷新文献状态")
 		}
-		cnt := len(pages)
-		return tx.Model(&model.Paper{}).
-			Where("project_id = ? AND id = ? AND parse_status NOT IN ('deleting','deleted')", projectID, paperID).
-			Updates(map[string]any{
-				"parse_status":  "ready",
-				"page_count":    cnt,
-				"index_version": indexVersion,
-				"last_error":    "",
-				"category":      catVal,
-				"focus":         focusVal,
-				"dataset_info":  datasetVal,
-				"compute_info":  computeVal,
-				"limitation":    limitationVal,
-			}).Error
-	})
+		return nil
+	}
+	if err := PublishParsedPaper(ctx, m.DB, paper, pages, time.Now()); errors.Is(err, ErrPaperLeaseLost) {
+		return Conflict("解析任务已过期或被替换，请刷新文献状态")
+	} else {
+		return err
+	}
 }
 
 func (m *PaperManager) Reparse(ctx context.Context, projectID, paperID, traceID string, syncMode bool) (PaperDetailDTO, error) {
@@ -359,16 +306,30 @@ func (m *PaperManager) Reparse(ctx context.Context, projectID, paperID, traceID 
 			}
 			return err
 		}
-		paper.IndexVersion++
+		if paper.ParseStatus == "pending" || paper.ParseStatus == "processing" {
+			return Conflict("文献正在解析，请稍后重试")
+		}
+		oldStatus, oldVersion := paper.ParseStatus, paper.ParseVersion
+		lease := PaperJobStamp(time.Now().Add(time.Minute))
+		paper.ParseVersion = max(paper.IndexVersion, paper.ParseVersion) + 1
 		paper.ParseStatus = "processing"
 		paper.LastError = ""
-		return tx.Model(&model.Paper{}).
-			Where("project_id = ? AND id = ?", projectID, paperID).
+		paper.LeaseUntil = &lease
+		result := tx.Model(&model.Paper{}).
+			Where("project_id = ? AND id = ? AND parse_status = ? AND parse_version = ?", projectID, paperID, oldStatus, oldVersion).
 			Updates(map[string]any{
-				"index_version": paper.IndexVersion,
+				"parse_version": paper.ParseVersion,
+				"lease_until":   lease,
 				"parse_status":  "processing",
 				"last_error":    "",
-			}).Error
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return Conflict("文献正在解析，请稍后重试")
+		}
+		return nil
 	})
 	if err != nil {
 		return PaperDetailDTO{}, err
@@ -380,30 +341,32 @@ func (m *PaperManager) Reparse(ctx context.Context, projectID, paperID, traceID 
 		// If seeded sample has no PDF binary on disk, keep existing pages valid.
 		var pageCount int64
 		_ = m.DB.WithContext(ctx).Model(&model.PaperPage{}).Where("project_id = ? AND paper_id = ?", projectID, paperID).Count(&pageCount).Error
-		if pageCount > 0 {
-			_ = m.DB.WithContext(ctx).Model(&model.Paper{}).
-				Where("project_id = ? AND id = ?", projectID, paperID).
-				Update("parse_status", "ready").Error
+		if paper.IsSample && pageCount > 0 {
+			if err := PaperJobOwned(m.DB.WithContext(ctx), paper, time.Now()).Updates(map[string]any{
+				"parse_status": "ready", "lease_until": nil,
+			}).Error; err != nil {
+				return PaperDetailDTO{}, err
+			}
 			paper.ParseStatus = "ready"
 			return toPaperDetailDTO(paper), nil
 		}
-		_ = m.DB.WithContext(ctx).Model(&model.Paper{}).
-			Where("project_id = ? AND id = ?", projectID, paperID).
-			Updates(map[string]any{"parse_status": "failed", "last_error": "原始 PDF 文件不存在"}).Error
+		_ = PaperJobOwned(m.DB.WithContext(ctx), paper, time.Now()).
+			Updates(map[string]any{"parse_status": "failed", "lease_until": nil, "last_error": "原始 PDF 文件不存在"}).Error
 		return PaperDetailDTO{}, NotFound("原始 PDF 文件不存在")
 	}
 
 	if syncMode {
-		m.parseAndPersist(ctx, projectID, paper.ID, paper.Code, paper.Title, rawPDF, traceID, paper.IndexVersion)
+		if err := m.parseAndPersist(ctx, paper, rawPDF, traceID); err != nil {
+			return PaperDetailDTO{}, err
+		}
 		_ = m.DB.WithContext(ctx).Where("project_id = ? AND id = ?", projectID, paper.ID).Take(&paper).Error
 	} else {
-		nextVer := paper.IndexVersion
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
 			bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			m.parseAndPersist(bgCtx, projectID, paper.ID, paper.Code, paper.Title, rawPDF, traceID, nextVer)
+			_ = m.parseAndPersist(bgCtx, paper, rawPDF, traceID)
 		}()
 	}
 

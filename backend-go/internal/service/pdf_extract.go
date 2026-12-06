@@ -802,7 +802,7 @@ func ExtractPaperMetadataFromPages(title string, pages []Page) PaperExtractedSum
 	}
 
 	focusKWs := []string{"propose", "method", "approach", "framework", "focus", "we study", "research", "本文", "提出", "针对", "研究重点", "核心方法"}
-	dsKWs := []string{"dataset", "corpus", "benchmark", "ms marco", "imagenet", "squad", "eval", "数据集", "语料", "基准", "评测集", "样本"}
+	dsKWs := []string{"dataset", "corpus", "benchmark", "ms marco", "imagenet", "squad", "evaluat", "数据集", "语料", "基准", "评测集", "样本"}
 	cmpKWs := []string{"rtx", "gpu", "a100", "v100", "4090", "3090", "latency", "memory", "vram", "tpu", "算力", "显卡", "显存", "单卡", "延迟"}
 	limKWs := []string{"limitation", "however", "drawback", "bottleneck", "overhead", "degrade", "fail", "future work", "局限", "不足", "瓶颈", "开销", "下降", "难以"}
 

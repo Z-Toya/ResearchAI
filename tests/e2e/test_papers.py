@@ -88,7 +88,11 @@ def test_paper_http_lifecycle(tmp_path):
             login = api.post("/api/v1/auth/demo-switch", json={"preset": "student_lin"}).raise_for_status().json()
             api.headers["Authorization"] = "Bearer " + login["data"]["token"]
             with pymupdf.open() as pdf:
-                pdf.new_page().insert_text((50, 100), "alpha project evidence")
+                page = pdf.new_page()
+                page.insert_text((50, 100), "alpha project evidence. We propose a retrieval framework.")
+                page.insert_text((50, 125), "Our dataset is MS MARCO benchmark.")
+                page.insert_text((50, 150), "Experiments use a single RTX 4090 GPU.")
+                pdf.new_page().insert_text((50, 100), "Limitation: high compute overhead affects latency.")
                 data = pdf.tobytes()
 
             def upload(project):
@@ -115,9 +119,16 @@ def test_paper_http_lifecycle(tmp_path):
             pages = api.get(prefix + "/pages").raise_for_status().json()["data"]["pages"]
             assert pages[0]["page_no"] == 1 and "alpha project evidence" in pages[0]["content"]
             hits = api.get("/api/v1/projects/proj-a/search", params={"q": "evidence", "layers": "paper"}).raise_for_status().json()["data"]["hits"]
-            assert hits and all(hit["target_id"] == paper and hit["page_no"] == 1 for hit in hits)
+            assert hits and all(hit["target_id"] == paper and hit["page_no"] in (1, 2) for hit in hits)
+            assert any(hit["page_no"] == 1 and "alpha project evidence" in hit["excerpt"] for hit in hits)
             material = api.get("/api/v1/projects/proj-a/papers/planning-materials", params={"paper_ids": paper}).raise_for_status().json()["data"]
             assert material["total"] == 1 and material["materials"][0]["paper"]["id"] == paper
+            metadata = material["materials"][0]["paper"]
+            assert "propose" in metadata["focus"]
+            assert "MS MARCO" in metadata["dataset_info"]
+            assert "RTX 4090" in metadata["compute_info"]
+            assert "overhead" in metadata["limitation"]
+            assert metadata["category"] and metadata["tags_ready"]
             assert material["materials"][0]["pages"][0]["index_version"] == 1
             assert "alpha project evidence" in material["materials"][0]["pages"][0]["excerpt"]
             assert api.get(f"/api/v1/projects/proj-b/papers/{paper}/file").status_code == 404
