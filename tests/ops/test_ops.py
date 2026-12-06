@@ -96,7 +96,14 @@ DOCKER_STUB = """#!/usr/bin/env bash
 [ -n "${STUB_DOCKER_LOG:-}" ] && echo "$*" >>"$STUB_DOCKER_LOG"
 if [ "${1:-}" = "compose" ]; then shift; fi
 case "${1:-}" in
-  stop)  echo "stub: compose stop"; exit "${STUB_DOCKER_STOP_RC:-0}" ;;
+  stop)
+    echo "stub: compose stop"
+    [ "${STUB_DOCKER_STOP_RC:-0}" = "0" ] || exit "$STUB_DOCKER_STOP_RC"
+    # Simulate a last transaction committed while graceful shutdown is draining.
+    if [ -n "${STUB_DOCKER_STOP_HOOK:-}" ]; then
+      "$PYTHON" "$STUB_DOCKER_STOP_HOOK" || exit 1
+    fi
+    exit 0 ;;
   start) echo "stub: compose start"; exit "${STUB_DOCKER_START_RC:-0}" ;;
   up)    echo "stub: compose up"; exit "${STUB_DOCKER_UP_RC:-0}" ;;
   config) exit 0 ;;
@@ -682,6 +689,80 @@ def test_rollback_requires_database_archive(box):
     report("D7 缺少旧库备份时拒绝只回滚镜像", rc != 0 and before == box.snapshot() and not box.docker_calls(), out)
 
 
+def test_final_backup_includes_shutdown_write(box):
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    hook = box.dir / "last-writer.py"
+    db_path = box.data / "db" / "research_ai.db"
+    hook.write_bytes(("import sqlite3\nfrom contextlib import closing\n"
+                      "with closing(sqlite3.connect(" + repr(str(db_path)) + ")) as db:\n"
+                      " db.execute(\"INSERT INTO projects VALUES('shutdown-write','last committed write')\")\n"
+                      " db.commit()\n").encode("utf-8"))
+    rc, out = box.restore(archive, "--no-start", STUB_DOCKER_STOP_HOOK=str(hook))
+    captured = False
+    for candidate in box.backups.glob("researchai-*.tar.gz"):
+        if candidate == archive:
+            continue
+        with tarfile.open(str(candidate)) as tf:
+            member = next(m for m in tf.getmembers() if m.name.endswith("/db/research_ai.db"))
+            temp_db = box.dir / "last-write-check.db"
+            temp_db.write_bytes(tf.extractfile(member).read())
+        with closing(sqlite3.connect(str(temp_db))) as db:
+            captured |= db.execute("SELECT COUNT(*) FROM projects WHERE id='shutdown-write'").fetchone()[0] == 1
+    with closing(sqlite3.connect(str(db_path))) as db:
+        rolled_back = db.execute("SELECT COUNT(*) FROM projects WHERE id='shutdown-write'").fetchone()[0] == 0
+    report("R11 停服完成前最后提交的写入保留在最终安全备份", rc == 0 and rolled_back and captured,
+           "rc={} captured={} rolled_back={}\n{}".format(rc, captured, rolled_back, out))
+    report("R12 停止所有受管写入者包括migrate，且no-start不重启", "compose stop go-server rag-python migrate" in box.docker_calls() and
+           not any(x.startswith(("compose up", "compose start")) for x in box.docker_calls()), str(box.docker_calls()))
+
+
+def test_final_backup_failure_keeps_services_stopped(box):
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    before = box.snapshot()
+    # Fail the backup only after an otherwise successful stop. No replacement or
+    # automatic restart may happen once the final data capture failed.
+    backup = box.repo / "scripts" / "backup.sh"
+    backup.write_bytes(b"#!/usr/bin/env bash\nexit 23\n")
+    rc, out = box.restore(archive)
+    calls = box.docker_calls()
+    report("R13 最终备份失败保持停服、数据原样且退出非零", rc != 0 and box.snapshot() == before and
+           "compose stop go-server rag-python migrate" in calls and
+           not any(x.startswith(("compose up", "compose start")) for x in calls), out)
+
+
+def test_stop_failure_prevents_final_backup(box):
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    before = box.snapshot()
+    marker = box.dir / "backup-should-not-run"
+    backup = box.repo / "scripts" / "backup.sh"
+    backup.write_bytes(("#!/usr/bin/env bash\nprintf called > '"+marker.as_posix()+"'\nexit 0\n").encode("utf-8"))
+    rc, out = box.restore(archive, STUB_DOCKER_STOP_RC="1")
+    report("R14 停服失败不执行安全备份也不替换数据", rc != 0 and not marker.exists() and box.snapshot() == before, out)
+
+
+def test_live_restore_requires_docker(box):
+    box.reset()
+    archive = new_archive(box)
+    if archive is None:
+        return
+    before = box.snapshot()
+    # Do not fall through to a host's real Docker (e.g. /usr/bin/docker on CI).
+    # Simulate only its discovery failure in the noninteractive Bash process.
+    bash_env = box.dir / "without-docker.sh"
+    bash_env.write_bytes(b'command() { if [ "$1" = "-v" ] && [ "${2:-}" = "docker" ]; then return 1; fi; builtin command "$@"; }\n')
+    rc, out = box.restore(archive, "--no-safety", BASH_ENV=bash_env.as_posix())
+    report("R15 缺少docker不能跳过线上停写前置条件", rc != 0 and before == box.snapshot() and "docker" in out, out)
+
+
 def main():
     box = Sandbox()
     state = State()
@@ -707,6 +788,15 @@ def main():
         test_drill_sse(box, state)
         test_deploy_port_and_dist_rollback(box, state)
         test_rollback_requires_database_archive(box)
+        for test in (test_final_backup_includes_shutdown_write, test_final_backup_failure_keeps_services_stopped,
+                     test_stop_failure_prevents_final_backup, test_live_restore_requires_docker):
+            # Each failure-path test can replace sandbox executables; isolate it.
+            isolated = Sandbox()
+            try:
+                test(isolated)
+            finally:
+                if not VERBOSE:
+                    shutil.rmtree(isolated.dir, ignore_errors=True)
     finally:
         server.shutdown()
         if not VERBOSE:
