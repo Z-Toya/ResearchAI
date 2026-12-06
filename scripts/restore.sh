@@ -17,7 +17,7 @@
 #   1. 归档校验和不对 → 直接拒绝，不碰目标目录；
 #   2. 归档里的库先在临时目录验完（完整性、projects 表、课题数 > 0），
 #      原件与索引也先解开再验，**全部通过后才替换目标**；
-#   3. 线上恢复停服失败立即退出，目标库、PDF、索引保持原样；
+#   3. 线上恢复先成功停止全部受管写入者，再生成最终安全备份；停服/备份失败不替换数据；
 #   4. 停止服务后若替换中途失败，用挪走的旧目录回滚；
 #   5. 线上恢复后健康检查持续失败 → 非零退出，不再打印"恢复完成"。
 #
@@ -156,7 +156,7 @@ info "归档        $ARCHIVE"
 info "恢复目标    $DATA_ROOT"
 info "业务库      $SQLITE_PATH"
 
-# ---------- 5. 判断这次恢复是否会动到"正在运行的那套数据" ----------
+# ---------- 4. 判断这次恢复是否会动到"正在运行的那套数据" ----------
 # 只有恢复到当前生效的 DATA_ROOT 时，才需要停服务：那是 Compose 挂载的目录。
 # 恢复到别的目录（--target /tmp/xxx 做演练）属于离线恢复，绝不能顺手把生产停掉。
 # LIVE_DATA_ROOT 在第 3 步（赋值之前）就取好了，这里不能重新读环境——那时已经被覆盖。
@@ -172,33 +172,32 @@ if [ "${FORCE_STOP:-0}" = "1" ] && [ "$LIVE" = "0" ]; then
 	LIVE=1
 fi
 
-# ---------- 6. 停服：只对"线上目录"生效；失败就退出，一个字节都不动 ----------
+# ---------- 5. 停服：只对"线上目录"生效；失败不覆盖目标数据 ----------
 STOPPED=0
 if [ "$LIVE" = "1" ]; then
 	if command -v docker >/dev/null 2>&1; then
-		info "停止迁移、go-server 与 rag-python…"
-		if ! stop_output=$( cd "$ROOT" && docker compose stop migrate go-server rag-python 2>&1 ); then
+		info "停止 go-server、rag-python 与 migrate，等待写入结束…"
+		if ! stop_output=$( cd "$ROOT" && docker compose stop go-server rag-python migrate 2>&1 ); then
 			printf '%s\n' "$stop_output" >&2
-			die "停止服务失败，已中止恢复；目标库、PDF 与索引均未改动" 2
+			die "停止服务失败，已中止恢复；未替换目标库、PDF 与索引" 2
 		fi
 		STOPPED=1
 		ok "服务已停止"
 	else
-		die "找不到 docker，无法确认线上服务已停止；原生部署请先停服，使用离线 --target 恢复" 2
+		die "找不到 docker，无法确认线上写入已停止；拒绝备份或替换数据" 2
 	fi
 else
 	info "目标是离线目录（${DATA_ROOT}），与当前服务挂载的数据目录不同"
 	ok "不回停、不启动任何服务，本次恢复不影响正在运行的系统"
 fi
 
-# Snapshot the data actually being replaced only after stopping live writers.
-# The child backup must not restart services midway through a restore, and an
-# offline --target must never stop the production deployment.
+# ---------- 6. 最终安全备份：线上写入必须已经停止，离线目标由操作者确保无写入 ----------
+# The child backup must never restart services in the middle of a restore.
 if [ "$SAFETY" = "1" ] && [ -d "$DATA_ROOT" ]; then
 	info "恢复前安全备份现有数据（目标：${DATA_ROOT}）…"
 	if ! DATA_ROOT="$DATA_ROOT" SQLITE_PATH="$SQLITE_PATH" DB_NAME="$DB_NAME" \
 		BACKUP_DIR="$BACKUP_DIR" "$ROOT/scripts/backup.sh" --offline >/dev/null; then
-		die "安全备份失败，已中止。确认可丢弃现状后加 --no-safety 重试" 2
+		die "最终安全备份失败，未替换任何数据；若已停服则保持停止，排查后再恢复服务" 2
 	fi
 	ok "安全备份已生成（${BACKUP_DIR}，含本次将被覆盖的目录）"
 fi
