@@ -14,6 +14,7 @@ import time
 import httpx
 import pymupdf
 import uvicorn
+from starlette.responses import JSONResponse
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "rag-python"))
@@ -59,6 +60,14 @@ def test_paper_http_lifecycle(tmp_path):
     token = secrets.token_hex(32)
     uploads = tmp_path / "uploads"
     app = create_app(tmp_path / "indexes", uploads, token, test_embedding)
+    outage = {"enabled": False}
+
+    @app.middleware("http")
+    async def temporary_rag_outage(request, call_next):
+        if outage["enabled"] and request.url.path.startswith("/internal/"):
+            return JSONResponse({"detail": "acceptance test outage"}, status_code=503)
+        return await call_next(request)
+
     rag_port, go_port = free_port(), free_port()
     while go_port == rag_port:
         go_port = free_port()
@@ -132,12 +141,29 @@ def test_paper_http_lifecycle(tmp_path):
             assert material["materials"][0]["pages"][0]["index_version"] == 1
             assert "alpha project evidence" in material["materials"][0]["pages"][0]["excerpt"]
             assert api.get(f"/api/v1/projects/proj-b/papers/{paper}/file").status_code == 404
+
+            # A locally readable PDF is not evidence that a new RAG index exists.
+            # Failed synchronous reparse must keep both old index and page text.
+            outage["enabled"] = True
+            failed = api.post(prefix + "/reparse?sync=true").raise_for_status().json()["data"]
+            assert failed["parse_status"] == "failed" and failed["index_version"] == 1
+            outage["enabled"] = False
+            assert api.get(prefix + "/pages").json()["data"]["pages"] == pages
+            with httpx.Client(base_url=f"http://127.0.0.1:{rag_port}",
+                              headers={"Authorization": "Bearer " + token}, trust_env=False) as internal:
+                # Exercise the cleanup operation using the still-published version.
+                internal.delete(f"/internal/papers/proj-a/{paper}", params={"keep_version": 1}).raise_for_status()
+            recovered = api.get("/api/v1/projects/proj-a/search",
+                                params={"q": "alpha project evidence", "layers": "paper"}).raise_for_status().json()["data"]["hits"]
+            hit = next(hit for hit in recovered if hit["target_id"] == paper and "alpha project evidence" in hit["excerpt"])
+            jumped = api.get(prefix + "/pages", params={"from": hit["page_no"], "to": hit["page_no"]}).json()["data"]["pages"]
+            assert len(jumped) == 1 and "alpha project evidence" in jumped[0]["content"]
             result = api.post(prefix + "/reparse")
             assert result.status_code == 202 and result.json()["data"]["index_version"] == 1
 
             def new_version():
                 item = api.get(prefix).raise_for_status().json()["data"]
-                return item["parse_status"] == "ready" and item["index_version"] == 2
+                return item["parse_status"] == "ready" and item["index_version"] == 3
 
             eventually(new_version)
             assert api.delete(prefix).status_code == 202

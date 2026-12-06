@@ -227,9 +227,8 @@ func (m *PaperManager) Upload(ctx context.Context, projectID, traceID string, in
 		return UploadPaperResult{}, err
 	}
 
-	rawCopy := append([]byte(nil), input.RawBytes...)
 	if input.Sync {
-		if err := m.parseAndPersist(ctx, paper, rawCopy, traceID); err != nil {
+		if err := m.parseAndPersist(ctx, paper, traceID); err != nil {
 			return UploadPaperResult{}, err
 		}
 		_ = m.DB.WithContext(ctx).Where("project_id = ? AND id = ?", projectID, paper.ID).Take(&paper).Error
@@ -239,7 +238,7 @@ func (m *PaperManager) Upload(ctx context.Context, projectID, traceID string, in
 			defer m.wg.Done()
 			bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			_ = m.parseAndPersist(bgCtx, paper, rawCopy, traceID)
+			_ = m.parseAndPersist(bgCtx, paper, traceID)
 		}()
 	}
 
@@ -250,28 +249,31 @@ func (m *PaperManager) Upload(ctx context.Context, projectID, traceID string, in
 	}, nil
 }
 
-func (m *PaperManager) parseAndPersist(parent context.Context, paper model.Paper, rawPDF []byte, traceID string) error {
+func (m *PaperManager) parseAndPersist(parent context.Context, paper model.Paper, traceID string) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	var pages []Page
 	var parseErr error
 
-	// Try external RAG PDF parser first when configured and healthy; fall back seamlessly to pure-Go extraction.
-	isTinyMock := len(rawPDF) < 96 && strings.Contains(string(rawPDF), "mock content")
-	if m.Papers != nil && !isTinyMock {
+	// Only a confirmed RAG index can become the published version. Local text
+	// extraction cannot prove that search can serve that version.
+	if m.Papers == nil {
+		parseErr = ErrRAGUnavailable
+	} else {
 		parsed, ragErr := m.Papers.Parse(ctx, traceID, paper.ProjectID, paper.ID, paper.Code, paper.ParseVersion)
-		if ragErr == nil && len(parsed.Pages) > 0 {
-			if parsed.Version != paper.ParseVersion || parsed.Count != len(parsed.Pages) {
-				parseErr = errors.New("解析结果的版本或页数与当前任务不一致")
-			} else {
-				pages = parsed.Pages
+		if ragErr != nil {
+			parseErr = ragErr
+		} else if parsed.Version != paper.ParseVersion || parsed.Count != len(parsed.Pages) ||
+			parsed.Count < 1 || parsed.Count > 300 || parsed.Chunks < 1 {
+			parseErr = errors.New("解析结果的索引、版本或页数与当前任务不一致")
+		} else {
+			pages = parsed.Pages
+			for i, page := range pages {
+				if page.No != i+1 {
+					parseErr = errors.New("解析结果页码不连续")
+				}
 			}
-		} else if ragErr != nil && strings.Contains(ragErr.Error(), "rag HTTP 422") {
-			parseErr = errors.New("PDF 无可提取正文或处于加密/损坏状态")
 		}
-	}
-	if len(pages) == 0 && parseErr == nil {
-		pages, parseErr = ExtractPDFPages(rawPDF, paper.Title)
 	}
 
 	if parseErr != nil {
@@ -336,7 +338,7 @@ func (m *PaperManager) Reparse(ctx context.Context, projectID, paperID, traceID 
 	}
 
 	pdfPath := filepath.Join(m.uploadRoot(), projectID, paperID+".pdf")
-	rawPDF, readErr := os.ReadFile(pdfPath)
+	_, readErr := os.Stat(pdfPath)
 	if readErr != nil {
 		// If seeded sample has no PDF binary on disk, keep existing pages valid.
 		var pageCount int64
@@ -356,7 +358,7 @@ func (m *PaperManager) Reparse(ctx context.Context, projectID, paperID, traceID 
 	}
 
 	if syncMode {
-		if err := m.parseAndPersist(ctx, paper, rawPDF, traceID); err != nil {
+		if err := m.parseAndPersist(ctx, paper, traceID); err != nil {
 			return PaperDetailDTO{}, err
 		}
 		_ = m.DB.WithContext(ctx).Where("project_id = ? AND id = ?", projectID, paper.ID).Take(&paper).Error
@@ -366,7 +368,7 @@ func (m *PaperManager) Reparse(ctx context.Context, projectID, paperID, traceID 
 			defer m.wg.Done()
 			bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			_ = m.parseAndPersist(bgCtx, paper, rawPDF, traceID)
+			_ = m.parseAndPersist(bgCtx, paper, traceID)
 		}()
 	}
 

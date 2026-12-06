@@ -21,6 +21,24 @@ import (
 	"researchai/internal/worker"
 )
 
+// Contract fake for the hand-built PDF fixtures below; real index publication is
+// covered by the Go/FastAPI acceptance tests, without a production local fallback.
+type extractedPaperRAG struct{ root string }
+
+func (r extractedPaperRAG) Parse(ctx context.Context, _, project, paper, _ string, v int) (service.Parsed, error) {
+	if err := ctx.Err(); err != nil {
+		return service.Parsed{}, err
+	}
+	raw, err := os.ReadFile(filepath.Join(r.root, project, paper+".pdf"))
+	if err != nil {
+		return service.Parsed{}, err
+	}
+	pages, err := service.ExtractPDFPages(raw, "fixture")
+	return service.Parsed{Count: len(pages), Pages: pages, Chunks: len(pages), Version: v}, err
+}
+
+func (extractedPaperRAG) Delete(context.Context, string, string, string) error { return nil }
+
 // buildTestPDFBytes constructs a valid multi-page PDF 1.4 binary with optional FlateDecode streams.
 func buildTestPDFBytes(pages []string, compressed bool) []byte {
 	var objs []string
@@ -89,7 +107,7 @@ func TestPaperUploadLifecycleAndPlanningIntegration(t *testing.T) {
 	}
 	api.Cfg.Server.Upload = uploadDir
 	api.PaperSvc.UploadDir = uploadDir
-	api.PaperSvc.Papers = nil
+	api.PaperSvc.Papers = extractedPaperRAG{root: uploadDir}
 	srv := api.Routes()
 
 	otherStudent, err := auth.Issue("stu-zhang", api.Cfg.Auth.Secret)
@@ -328,6 +346,7 @@ func TestLegacyWindowsPDFOriginalPathAndProjectDeleteDiskCleanup(t *testing.T) {
 	uploadDir := t.TempDir()
 	api.Cfg.Server.Upload = uploadDir
 	api.PaperSvc.UploadDir = uploadDir
+	api.PaperSvc.Papers = extractedPaperRAG{root: uploadDir}
 	api.Schedule.UploadDir = uploadDir
 	srv := api.Routes()
 

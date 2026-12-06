@@ -131,3 +131,57 @@ func TestDefaultUploadPublishesPlanningMetadata(t *testing.T) {
 		t.Fatalf("per-page extraction missing: %+v err=%v", page, err)
 	}
 }
+
+type pruneTrackingRAG struct {
+	paperRAG
+	kept []int
+}
+
+func (r *pruneTrackingRAG) Prune(_ context.Context, _, _, _ string, keep int) error {
+	r.kept = append(r.kept, keep)
+	return nil
+}
+
+func TestSyncReparseFailureKeepsSearchablePublishedVersion(t *testing.T) {
+	f := newPaperFixture(t)
+	id := uploadForJob(t, f)
+	rag := &pruneTrackingRAG{}
+	w := worker.New(f.api.DB, rag, f.api.Library, time.Second)
+	runPaperJob(t, w)
+	before := loadPaper(t, f, id)
+	var oldPages []model.PaperPage
+	if err := f.api.DB.Where("paper_id=?", id).Find(&oldPages).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.api.PaperSvc.Papers = paperRAG{parse: func(context.Context, int) (service.Parsed, error) {
+		return service.Parsed{}, errors.New("RAG unavailable")
+	}}
+	paperEnvelope(t, f.call("POST", "/projects/proj-a/papers/"+id+"/reparse?sync=true", "student"), 200, 0, nil)
+	current := loadPaper(t, f, id)
+	if current.ParseStatus != "failed" || current.IndexVersion != before.IndexVersion || current.ParseVersion != 2 {
+		t.Fatalf("unbuilt index was published: %+v", current)
+	}
+	var pages []model.PaperPage
+	if err := f.api.DB.Where("paper_id=?", id).Find(&pages).Error; err != nil || len(pages) != len(oldPages) || pages[0].ID != oldPages[0].ID {
+		t.Fatalf("failed reparse replaced published pages: %+v err=%v", pages, err)
+	}
+	if err := w.Prune(context.Background()); err != nil || rag.kept[len(rag.kept)-1] != 1 {
+		t.Fatalf("cleanup did not retain old index: kept=%v err=%v", rag.kept, err)
+	}
+	f.api.Search.Backend = paperRAG{search: func(versions map[string]int) ([]service.Hit, error) {
+		if versions[id] != 1 {
+			t.Fatalf("search no longer selects the old index: %v", versions)
+		}
+		return []service.Hit{{PaperID: id, PageNo: 1, Version: 1, Excerpt: "version 1 evidence"}}, nil
+	}}
+	var result service.SearchResult
+	paperEnvelope(t, f.call("GET", "/projects/proj-a/search?q=evidence&layers=paper", "student"), 200, 0, &result)
+	if len(result.Hits) != 1 || result.Hits[0].PageNo != 1 {
+		t.Fatalf("old page anchor lost after recovery: %+v", result)
+	}
+	f.api.PaperSvc.Papers = rag
+	paperEnvelope(t, f.call("POST", "/projects/proj-a/papers/"+id+"/reparse?sync=true", "student"), 200, 0, nil)
+	if current = loadPaper(t, f, id); current.ParseStatus != "ready" || current.IndexVersion != 3 {
+		t.Fatalf("successful retry did not publish the confirmed index: %+v", current)
+	}
+}
