@@ -1,5 +1,5 @@
 [
- {"event":"trace","data":{"step":1,"name":"任务识别","status":"done","detail":"light"}},
+ {"event":"trace","data":{"step":1,"name":"任务识别","status":"done","detail":"light","session_id":"sample-session","message_id":"sample-message"}},
  {"event":"trace","data":{"step":2,"name":"课题检索","status":"done","detail":"缺少证据","cache_hit":false}},
  {"event":"trace","data":{"step":3,"name":"模型分析","status":"running","detail":"light"}},
  {"event":"delta","data":{"text":"本轮缺少可核验的资料。"}},
