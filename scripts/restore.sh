@@ -156,16 +156,6 @@ info "归档        $ARCHIVE"
 info "恢复目标    $DATA_ROOT"
 info "业务库      $SQLITE_PATH"
 
-# ---------- 4. 安全备份：明确指向本次要覆盖的目录，不用备份子进程自己猜 ----------
-if [ "$SAFETY" = "1" ] && [ -d "$DATA_ROOT" ]; then
-	info "恢复前安全备份现有数据（目标：${DATA_ROOT}）…"
-	if ! DATA_ROOT="$DATA_ROOT" SQLITE_PATH="$SQLITE_PATH" DB_NAME="$DB_NAME" \
-		BACKUP_DIR="$BACKUP_DIR" "$ROOT/scripts/backup.sh" >/dev/null; then
-		die "安全备份失败，已中止。确认可丢弃现状后加 --no-safety 重试" 2
-	fi
-	ok "安全备份已生成（${BACKUP_DIR}，含本次将被覆盖的目录）"
-fi
-
 # ---------- 5. 判断这次恢复是否会动到"正在运行的那套数据" ----------
 # 只有恢复到当前生效的 DATA_ROOT 时，才需要停服务：那是 Compose 挂载的目录。
 # 恢复到别的目录（--target /tmp/xxx 做演练）属于离线恢复，绝不能顺手把生产停掉。
@@ -186,19 +176,31 @@ fi
 STOPPED=0
 if [ "$LIVE" = "1" ]; then
 	if command -v docker >/dev/null 2>&1; then
-		info "停止 go-server 与 rag-python…"
-		if ! stop_output=$( cd "$ROOT" && docker compose stop go-server rag-python 2>&1 ); then
+		info "停止迁移、go-server 与 rag-python…"
+		if ! stop_output=$( cd "$ROOT" && docker compose stop migrate go-server rag-python 2>&1 ); then
 			printf '%s\n' "$stop_output" >&2
 			die "停止服务失败，已中止恢复；目标库、PDF 与索引均未改动" 2
 		fi
 		STOPPED=1
 		ok "服务已停止"
 	else
-		warn "找不到 docker：跳过停服。若服务仍在运行，请自行确认没有并发写入"
+		die "找不到 docker，无法确认线上服务已停止；原生部署请先停服，使用离线 --target 恢复" 2
 	fi
 else
 	info "目标是离线目录（${DATA_ROOT}），与当前服务挂载的数据目录不同"
 	ok "不回停、不启动任何服务，本次恢复不影响正在运行的系统"
+fi
+
+# Snapshot the data actually being replaced only after stopping live writers.
+# The child backup must not restart services midway through a restore, and an
+# offline --target must never stop the production deployment.
+if [ "$SAFETY" = "1" ] && [ -d "$DATA_ROOT" ]; then
+	info "恢复前安全备份现有数据（目标：${DATA_ROOT}）…"
+	if ! DATA_ROOT="$DATA_ROOT" SQLITE_PATH="$SQLITE_PATH" DB_NAME="$DB_NAME" \
+		BACKUP_DIR="$BACKUP_DIR" "$ROOT/scripts/backup.sh" --offline >/dev/null; then
+		die "安全备份失败，已中止。确认可丢弃现状后加 --no-safety 重试" 2
+	fi
+	ok "安全备份已生成（${BACKUP_DIR}，含本次将被覆盖的目录）"
 fi
 
 # ---------- 7. 替换：先挪走旧数据，失败可回滚 ----------

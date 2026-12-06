@@ -31,6 +31,7 @@ scripts/backup.sh                 # 输出到 backups/
 scripts/backup.sh --dry-run       # 只看计划，不落盘
 BACKUP_DIR=/mnt/nas/ra scripts/backup.sh   # 备份到异地挂载盘
 scripts/backup.sh --keep 14       # 保留最近 14 份（默认 7）
+scripts/backup.sh --offline       # 原生服务已停写或独立离线目录；不操作 Compose
 SKIP_INDEXES=1 scripts/backup.sh  # 跳过索引（体积小很多，恢复后需重建检索）
 ```
 
@@ -38,7 +39,7 @@ SKIP_INDEXES=1 scripts/backup.sh  # 跳过索引（体积小很多，恢复后�
 
 | 内容 | 说明 |
 | --- | --- |
-| `db/<库名>.db` | 用 SQLite 在线备份 API 做的**热备**，服务运行中也能得到一致快照，并当场做 `integrity_check` |
+| `db/<库名>.db` | 在停写窗口内使用 SQLite backup API 快照，并当场做 `integrity_check` |
 | `uploads.tar.gz` | PDF 原件，恢复后引用页码才能回跳 |
 | `indexes.tar.gz` | Chroma 向量库 + BM25 语料 + 离线 embedding 模型（可用 `SKIP_INDEXES=1` 跳过） |
 | `env.snapshot` | 当时的环境变量快照（**含密钥**，归档权限被设为 `0600`） |
@@ -46,6 +47,12 @@ SKIP_INDEXES=1 scripts/backup.sh  # 跳过索引（体积小很多，恢复后�
 | `SHA256SUMS` | 每个文件的校验和，恢复前会逐项核对 |
 
 **保留策略**：默认保留最近 7 份，超出按时间清理最早的。
+
+**数据库、原件和索引必须属于同一个停写窗口。** 默认备份记录原来运行的 `go-server`、`rag-python`，停止这两个服务并确认没有活动的迁移任务后，才开始快照数据库及打包 PDF、Chroma、BM25。这样重解析、索引清理和新上传不会夹在两份快照之间。备份成功或失败都会恢复原来运行的服务；原来已停止的服务不会被拉起。停服失败不发布归档。并发备份由归档目录中的锁阻止，避免另一个备份提前恢复写入。
+
+原生 Go/Python 部署必须先停止这两个进程及其他写入进程，再执行 `--offline`；这个参数不负责停写。恢复到独立 `--target` 时也要求该目录没有其他写入者。线上恢复先停服，再生成恢复前的安全备份，安全备份不会中途重启服务。`SKIP_INDEXES=1` 的归档不保证恢复后能立即检索，须重建索引后再验收。
+
+恢复验收不能只看 `/health` 或 PDF 能否打开。应上传两页测试文献，确认正文命中第2页后备份；再重解析到下一版本并清理旧索引；恢复备份后实测旧正文命中、返回的 `paper_id/page_no`、页文本定位和原始 PDF 字节均对应备份版本。可执行 `python -m pytest -q tests/e2e/test_paper_backup.py`，该用例使用真实 Go、FastAPI、Chroma/BM25 和备份恢复脚本，Docker 停写及失败路径另由 `tests/ops/test_ops.py` 验证。
 
 > 归档里含 `.env`（JWT 密钥、内部服务令牌）。**不要把 `backups/` 提交进仓库，也不要发到群里。** 异地备份请落在加密盘或私有对象存储。
 
