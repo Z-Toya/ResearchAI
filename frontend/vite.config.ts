@@ -3,7 +3,8 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  publicDir: command === 'build' ? false : 'public',
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
@@ -25,4 +26,4 @@ export default defineConfig({
     setupFiles: './src/__tests__/setup.ts',
     exclude: ['node_modules/**', 'dist/**', 'e2e/**', 'real-e2e/**'],
   },
-});
+}));

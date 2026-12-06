@@ -47,19 +47,6 @@ func ExtractPDFPages(raw []byte, fallbackTitle string) ([]Page, error) {
 	if !bytes.Contains(trimmed[:minInt(len(trimmed), 1024)], []byte("%PDF-")) {
 		return nil, errors.New("文件缺少有效 %PDF- 头标识")
 	}
-	if len(trimmed) < 96 && bytes.Contains(trimmed, []byte("mock content")) {
-		title := strings.TrimSpace(fallbackTitle)
-		if title == "" {
-			title = "演示文献样本"
-		}
-		return []Page{
-			{
-				No:   1,
-				Text: fmt.Sprintf("%s。研究重点：面向受限算力与真实业务约束开展可复现方法评测与轻量化优化设计。局限性：需结合本课题数据集和硬件边界进一步开展单变量消融验证。", title),
-			},
-		}, nil
-	}
-
 	objs := parsePDFObjects(raw)
 	// Expand Object Streams (/ObjStm) used by PDF 1.5+ generators when present.
 	expandPDFObjectStreams(objs)

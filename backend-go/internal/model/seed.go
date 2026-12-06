@@ -9,10 +9,29 @@ import (
 	"gorm.io/gorm/clause"
 	"os"
 	"strings"
+	"sync"
 )
 
 //go:embed demo.json
 var seedJSON []byte
+
+var demoRecommendationIdentities = sync.OnceValue(func() map[[3]string]bool {
+	var demo struct {
+		Recommendations []Recommendation `json:"recommendations"`
+	}
+	_ = json.Unmarshal(seedJSON, &demo)
+	identities := make(map[[3]string]bool, len(demo.Recommendations))
+	for _, rec := range demo.Recommendations {
+		identities[[3]string{rec.ProjectID, rec.ID, rec.Title}] = true
+	}
+	return identities
+})
+
+// IsSeededDemoRecommendation matches an original seed without classifying other
+// entries that happen to use the same title or source venue.
+func IsSeededDemoRecommendation(rec Recommendation) bool {
+	return demoRecommendationIdentities()[[3]string{rec.ProjectID, rec.ID, rec.Title}]
+}
 
 func Seed(db *gorm.DB, profile string) error {
 	if profile != "demo" {

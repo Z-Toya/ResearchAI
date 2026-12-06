@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
+import { fetchMe } from '@/services/api/auth';
 import { getMentorOverview } from '@/services/api/mentor';
 import { getProjectOverview } from '@/services/api/projects';
 import { qk } from '@/services/queryKeys';
@@ -81,6 +82,8 @@ export function Sidebar({
   projectId: string;
 }) {
   const location = useLocation();
+  const { data: me } = useQuery({ queryKey: qk.me(), queryFn: fetchMe });
+  const displayName = me?.user.name || me?.user.login_name;
 
   const { data: overview } = useQuery({
     queryKey: qk.projectOverview(projectId),
@@ -98,7 +101,7 @@ export function Sidebar({
 
   const mentorPathMatch = /^\/mentor\/projects\/([^/]+)/.exec(location.pathname);
   const activeMentorProjectId =
-    mentorPathMatch?.[1] || mentorOverview?.students[0]?.project_id || 'proj-a';
+    mentorPathMatch?.[1] || mentorOverview?.students[0]?.project_id;
 
   const readNoticeIds = useMentorNoticeStore((s) => s.readIds);
 
@@ -123,10 +126,10 @@ export function Sidebar({
         <div className="mx-1 mt-3 mb-1 rounded-[8px] border border-white/10 bg-white/[0.06] p-2.5">
           <div className="mb-1 flex items-center justify-between text-[11px] text-[#8fa6bf]">
             <span>当前课题组</span>
-            <span>{mentorOverview?.term || '2026秋'}</span>
+            <span>{mentorOverview?.term}</span>
           </div>
           <div className="text-[12.5px] font-semibold text-white">
-            {mentorOverview?.group_name || '智能信息处理课题组'}
+            {mentorOverview?.group_name}
           </div>
         </div>
 
@@ -138,25 +141,29 @@ export function Sidebar({
           count={progressReminderLabel}
           dot={hasProgressReminder}
         />
-        <SidebarItem
-          to={`/mentor/projects/${activeMentorProjectId}/experiments`}
-          label="实验记录"
-          icon={<FlaskConical className="h-4 w-4" />}
-          activeMatch={location.pathname.includes('/experiments')}
-        />
-        <SidebarItem
-          to={`/mentor/projects/${activeMentorProjectId}/guidance`}
-          label="指导意见"
-          icon={<MessageSquare className="h-4 w-4" />}
-          activeMatch={location.pathname.includes('/guidance')}
-        />
+        {activeMentorProjectId && (
+          <>
+            <SidebarItem
+              to={`/mentor/projects/${activeMentorProjectId}/experiments`}
+              label="实验记录"
+              icon={<FlaskConical className="h-4 w-4" />}
+              activeMatch={location.pathname.includes('/experiments')}
+            />
+            <SidebarItem
+              to={`/mentor/projects/${activeMentorProjectId}/guidance`}
+              label="指导意见"
+              icon={<MessageSquare className="h-4 w-4" />}
+              activeMatch={location.pathname.includes('/guidance')}
+            />
+          </>
+        )}
 
         <div className="mt-auto flex items-center gap-2.5 border-t border-white/[0.08] px-2 pt-3">
           <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#fae6e6] text-[12.5px] font-bold text-[var(--crimson)]">
-            朱
+            {displayName?.slice(0, 1)}
           </div>
           <div>
-            <div className="text-[12.5px] font-semibold text-white">朱芳</div>
+            <div className="text-[12.5px] font-semibold text-white">{displayName}</div>
             <div className="text-[11px] text-[#8fa6bf]">指导教师</div>
           </div>
         </div>
@@ -179,8 +186,7 @@ export function Sidebar({
 
         <div className="mx-1 mt-3 mb-1 rounded-[8px] border border-white/10 bg-white/[0.06] p-2.5">
           <div className="mb-1 flex items-center justify-between text-[11px] text-[#8fa6bf]">
-            <span>调度开发阶段</span>
-            <span className="text-[#6ee7b7]">离线规划</span>
+            <span>多模型服务</span>
           </div>
           <div className="text-[12.5px] font-semibold text-white">任务分流与费用参考</div>
         </div>
@@ -228,66 +234,69 @@ export function Sidebar({
 
       <ProjectSwitcher projectId={projectId} />
 
-      <div className="px-2.5 pb-1 pt-3.5 text-[11px] font-semibold text-[#7891ab]">资料与记录</div>
-      <SidebarItem
-        to={`/student/${projectId}/workspace`}
-        label="课题概览"
-        icon={<LayoutGrid className="h-4 w-4" />}
-        count={unreadCount > 0 ? String(unreadCount) : undefined}
-        dot={unreadCount > 0}
-      />
-      <SidebarItem
-        to={`/student/${projectId}/literature`}
-        label="文献库"
-        icon={<BookOpen className="h-4 w-4" />}
-        count={paperCount > 0 ? String(paperCount) : undefined}
-        activeMatch={location.pathname.startsWith(`/student/${projectId}/literature`)}
-      />
-      <SidebarItem
-        to={`/student/${projectId}/notes`}
-        label="研究笔记"
-        icon={<PenLine className="h-4 w-4" />}
-        count={noteTotal > 0 ? String(noteTotal) : undefined}
-        activeMatch={location.pathname.startsWith(`/student/${projectId}/notes`)}
-      />
+      {projectId && (
+        <>
+          <div className="px-2.5 pb-1 pt-3.5 text-[11px] font-semibold text-[#7891ab]">资料与记录</div>
+          <SidebarItem
+            to={`/student/${projectId}/workspace`}
+            label="课题概览"
+            icon={<LayoutGrid className="h-4 w-4" />}
+            count={unreadCount > 0 ? String(unreadCount) : undefined}
+            dot={unreadCount > 0}
+          />
+          <SidebarItem
+            to={`/student/${projectId}/literature`}
+            label="文献库"
+            icon={<BookOpen className="h-4 w-4" />}
+            count={paperCount > 0 ? String(paperCount) : undefined}
+            activeMatch={location.pathname.startsWith(`/student/${projectId}/literature`)}
+          />
+          <SidebarItem
+            to={`/student/${projectId}/notes`}
+            label="研究笔记"
+            icon={<PenLine className="h-4 w-4" />}
+            count={noteTotal > 0 ? String(noteTotal) : undefined}
+            activeMatch={location.pathname.startsWith(`/student/${projectId}/notes`)}
+          />
 
-      <div className="px-2.5 pb-1 pt-3.5 text-[11px] font-semibold text-[#7891ab]">分析与规划</div>
-      <SidebarItem
-        to={`/student/${projectId}/qa`}
-        label="科研问答"
-        icon={<MessageSquare className="h-4 w-4" />}
-        activeMatch={location.pathname.startsWith(`/student/${projectId}/qa`)}
-      />
-      <SidebarItem
-        to={`/student/${projectId}/planning/candidates`}
-        label="科研规划"
-        icon={<Target className="h-4 w-4" />}
-        activeMatch={location.pathname.startsWith(`/student/${projectId}/planning`)}
-      />
+          <div className="px-2.5 pb-1 pt-3.5 text-[11px] font-semibold text-[#7891ab]">分析与规划</div>
+          <SidebarItem
+            to={`/student/${projectId}/qa`}
+            label="科研问答"
+            icon={<MessageSquare className="h-4 w-4" />}
+            activeMatch={location.pathname.startsWith(`/student/${projectId}/qa`)}
+          />
+          <SidebarItem
+            to={`/student/${projectId}/planning/candidates`}
+            label="科研规划"
+            icon={<Target className="h-4 w-4" />}
+            activeMatch={location.pathname.startsWith(`/student/${projectId}/planning`)}
+          />
 
-      <div className="px-2.5 pb-1 pt-3.5 text-[11px] font-semibold text-[#7891ab]">执行与拓展</div>
-      <SidebarItem
-        to={`/student/${projectId}/experiments/archives`}
-        label="实验与进度"
-        icon={<FlaskConical className="h-4 w-4" />}
-        dot={unreadCount > 0}
-        activeMatch={location.pathname.startsWith(`/student/${projectId}/experiments`)}
-      />
-      <SidebarItem
-        to={`/student/${projectId}/recommendations`}
-        label="相关推荐"
-        icon={<PlusCircle className="h-4 w-4" />}
-      />
-      <SidebarItem to={`/student/${projectId}/favorites`} label="收藏栏" icon={<BookOpen className="h-4 w-4" />} />
+          <div className="px-2.5 pb-1 pt-3.5 text-[11px] font-semibold text-[#7891ab]">执行与拓展</div>
+          <SidebarItem
+            to={`/student/${projectId}/experiments/archives`}
+            label="实验与进度"
+            icon={<FlaskConical className="h-4 w-4" />}
+            dot={unreadCount > 0}
+            activeMatch={location.pathname.startsWith(`/student/${projectId}/experiments`)}
+          />
+          <SidebarItem
+            to={`/student/${projectId}/recommendations`}
+            label="相关推荐"
+            icon={<PlusCircle className="h-4 w-4" />}
+          />
+        </>
+      )}
 
       <div className="mt-auto flex items-center gap-2.5 border-t border-white/[0.08] px-2 pt-3">
         <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#dce8f8] text-[12.5px] font-bold text-[var(--primary-navy)]">
-          林
+          {displayName?.slice(0, 1)}
         </div>
         <div>
-          <div className="text-[12.5px] font-semibold text-white">林同学</div>
+          <div className="text-[12.5px] font-semibold text-white">{displayName}</div>
           <div className="text-[11px] text-[#8fa6bf]">
-            2025级硕士 · 导师 {overview?.mentor_name || '朱芳'}
+            {[me?.user.grade, overview?.mentor_name && `导师 ${overview.mentor_name}`].filter(Boolean).join(' · ')}
           </div>
         </div>
       </div>

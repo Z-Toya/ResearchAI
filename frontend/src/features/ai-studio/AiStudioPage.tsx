@@ -4,9 +4,7 @@ import {
   Check,
   Cpu,
   Lock,
-  Play,
   Sparkles,
-  Terminal,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -14,11 +12,9 @@ import { StatusTag } from '@/components/common/StatusTag';
 import { ScopedCandidateReview } from '@/features/planning/ScopedCandidateReview';
 import {
   aiSourceLabel as sourceLabel,
-  DEFAULT_AI_MODEL as DEFAULT_MODEL,
-  FALLBACK_AI_MODELS as FALLBACK_MODELS,
 } from '@/features/planning/modelCatalog';
 import { useProjectId } from '@/hooks/useProjectId';
-import { invokeMockChat, listAIModels } from '@/services/api/ai';
+import { useAIModelSelection } from '@/hooks/useAIModelSelection';
 import {
   confirmPlanningStages,
   generateCandidates,
@@ -34,31 +30,11 @@ import type {
   CandidateTopic,
   IdeatedProjectProposal,
   MentorMode,
-  MockChatCompletionResponse,
   PlanningStageDraft,
   PlanWeightMode,
-  SelectableAIModel,
 } from '@/types/domain';
 
-type StudioTab = 'ideate' | 'candidates' | 'stages' | 'mock_api';
-
-const IDEATE_EXAMPLES = [
-  '单卡 RTX 4090 上研究低延迟中文 RAG 检索重排序，偏工程落地与消融实验',
-  '医学影像小样本器官分割，重点解决边缘断裂与跨医院域偏移，偏学术深造',
-  '代码大模型结合静态分析做自动化单元测试生成与缺陷修复，开源数据集评测',
-];
-
-const CANDIDATE_CHIPS = [
-  '结合当前课题文献局限与实验笔记观察，生成 3 个可落地的改进方向',
-  '围绕现有单卡算力与公开数据集，侧重低延迟工程落地与消融对照',
-  '偏学术创新与顶会投稿，聚焦复杂难例归因与跨场景泛化机制',
-];
-
-const STAGE_CHIPS = [
-  '强化单变量消融实验与统计显著性检验，确保开题前产出可复现图表',
-  '按 12 周安排，前 4 周基线与复现，中间 6 周做对比优化，最后 2 周整理开题材料',
-  '侧重工程性能压测与显存分析，增加自动化评测脚本与原型验收节点',
-];
+type StudioTab = 'ideate' | 'candidates' | 'stages';
 
 export function AiStudioPage() {
   const projectId = useProjectId();
@@ -67,15 +43,8 @@ export function AiStudioPage() {
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [tab, setTab] = useState<StudioTab>('ideate');
-  const [selectedModel, setSelectedModel] = useState('');
 
-  const { data: modelsData } = useQuery({
-    queryKey: qk.aiModels(),
-    queryFn: listAIModels,
-  });
-  const models = modelsData && modelsData.length > 0 ? modelsData : FALLBACK_MODELS;
-  const activeModel: SelectableAIModel =
-    models.find((m) => m.id === selectedModel) ?? models.find((m) => m.is_default) ?? models[0] ?? DEFAULT_MODEL;
+  const { models, activeModel, setSelectedModel, modelStatus } = useAIModelSelection();
 
   const { data: overview } = useQuery({
     queryKey: qk.projectOverview(projectId),
@@ -91,9 +60,9 @@ export function AiStudioPage() {
 
   // --- Tab 1: Project Ideation ---
   const [ideaPrompt, setIdeaPrompt] = useState('');
-  const [ideaField, setIdeaField] = useState('自然语言处理 · 信息检索');
-  const [ideaGpu, setIdeaGpu] = useState('RTX 4090 (24GB) × 1');
-  const [ideaGoal, setIdeaGoal] = useState('算法工程就业');
+  const [ideaField, setIdeaField] = useState('');
+  const [ideaGpu, setIdeaGpu] = useState('');
+  const [ideaGoal, setIdeaGoal] = useState('');
   const [ideaMentorMode, setIdeaMentorMode] = useState<MentorMode>('open');
   const [ideaCount, setIdeaCount] = useState(3);
   const [proposals, setProposals] = useState<IdeatedProjectProposal[]>([]);
@@ -101,12 +70,12 @@ export function AiStudioPage() {
   const [pickedProposalIdx, setPickedProposalIdx] = useState<number | null>(null);
 
   const [createName, setCreateName] = useState('');
-  const [createField, setCreateField] = useState('自然语言处理 · 信息检索');
+  const [createField, setCreateField] = useState('');
   const [createQuestion, setCreateQuestion] = useState('');
-  const [createGpu, setCreateGpu] = useState('RTX 4090 (24GB) × 1');
-  const [createGoal, setCreateGoal] = useState('算法工程就业');
+  const [createGpu, setCreateGpu] = useState('');
+  const [createGoal, setCreateGoal] = useState('');
   const [createMode, setCreateMode] = useState<MentorMode>('open');
-  const [createDegree, setCreateDegree] = useState('学位论文与可复现实验');
+  const [createDegree, setCreateDegree] = useState('');
   const [createSkill, setCreateSkill] = useState('');
   const [createDatasets, setCreateDatasets] = useState<
     Array<{ name: string; status: 'ready' | 'pending' }>
@@ -123,7 +92,7 @@ export function AiStudioPage() {
     setCreateGpu(pr.gpu_spec || ideaGpu);
     setCreateGoal(pr.career_goal || ideaGoal);
     setCreateMode(pr.mentor_mode || ideaMentorMode);
-    setCreateDegree(pr.degree_req || '学位论文与可复现实验');
+    setCreateDegree(pr.degree_req || '');
     setCreateSkill(pr.skill_focus || '');
     setCreateDatasets(pr.suggested_datasets ?? []);
     setCreateCandidates(pr.initial_candidates ?? []);
@@ -138,7 +107,7 @@ export function AiStudioPage() {
         career_goal: ideaGoal.trim() || undefined,
         mentor_mode: ideaMentorMode,
         count: ideaCount,
-        model: activeModel.id,
+        model: activeModel?.id,
       }),
     onSuccess: (res) => {
       setProposals(res.proposals);
@@ -178,7 +147,7 @@ export function AiStudioPage() {
       field: createField.trim(),
       gpu_spec: createGpu.trim(),
       career_goal: createGoal.trim(),
-      research_question: createQuestion.trim() || '待拟定核心研究问题',
+      research_question: createQuestion.trim(),
       mentor_mode: createMode,
       degree_req: createDegree.trim(),
       skill_focus: createSkill.trim(),
@@ -204,7 +173,7 @@ export function AiStudioPage() {
         include_papers: candIncludePapers,
         include_notes: candIncludeNotes,
         mode: candMode,
-        model: activeModel.id,
+        model: activeModel?.id,
       }),
     onSuccess: (res) => {
       setGeneratedCandidates(res.items.filter((candidate) => !candidate.pending_review));
@@ -248,14 +217,14 @@ export function AiStudioPage() {
         stage_count: stageCount,
         include_papers: stageIncludePapers,
         include_notes: stageIncludeNotes,
-        model: activeModel.id,
+        model: activeModel?.id,
         force_regenerate: true,
       }),
     onSuccess: (drafts) => {
       setStageDrafts(drafts.map((d) => ({ ...d })));
       const first = drafts[0];
       pushToast(
-        `模型 ${first?.ai_model || activeModel.id} 已生成 ${drafts.length} 个定制阶段规划`,
+        `模型 ${first?.ai_model || activeModel?.id} 已生成 ${drafts.length} 个定制阶段规划`,
         'success',
       );
     },
@@ -292,31 +261,6 @@ export function AiStudioPage() {
     );
   };
 
-  // --- Tab 4: Mock AI Model Micro-Endpoint Playground ---
-  const [mockPrompt, setMockPrompt] = useState(
-    '请结合单卡 RTX 4090 算力限制，为低资源检索增强问答课题提出一个可复现的单变量消融实验建议。',
-  );
-  const [mockResult, setMockResult] = useState<MockChatCompletionResponse | null>(null);
-
-  const mockChatMut = useMutation({
-    mutationFn: () =>
-      invokeMockChat({
-        model: activeModel.id,
-        messages: [
-          { role: 'system', content: '你是研究生科研规划助手。' },
-          { role: 'user', content: mockPrompt.trim() },
-        ],
-      }),
-    onSuccess: (res) => {
-      setMockResult(res);
-      pushToast(`模拟模型接口已返回 ${res.model} 的响应`, 'success');
-    },
-    onError: (err) => {
-      const action = classifyApiError(err);
-      pushToast(action.kind === 'error_state' ? action.message : '调用模拟模型接口失败', 'error');
-    },
-  });
-
   return (
     <div className="space-y-4">
       {/* Unified Multi-Model Selector */}
@@ -325,13 +269,13 @@ export function AiStudioPage() {
           <div className="flex items-center gap-2">
             <Cpu className="h-4 w-4 text-[var(--primary-navy)]" />
             <h2 className="text-[14px] font-bold text-[var(--navy-dark)]">选择 AI 模型</h2>
-            <StatusTag tone={activeModel.mode === 'live' ? 'green' : 'blue'}>
+            {activeModel && <StatusTag tone={activeModel.mode === 'live' ? 'green' : 'blue'}>
               {activeModel.mode === 'live' ? '实时外部 API' : '本地模拟 AI 模型接口'}
-            </StatusTag>
+            </StatusTag>}
           </div>
           <div className="flex items-center gap-3">
             <span className="font-mono text-[11.5px] text-[var(--muted)]">
-              {activeModel.endpoint || '由后端模型路由调用'}
+              {activeModel?.endpoint || '由后端模型路由调用'}
             </span>
             <button
               type="button"
@@ -344,9 +288,10 @@ export function AiStudioPage() {
           </div>
         </div>
 
+        {modelStatus && <p role="status" className="text-[12px] text-[var(--muted)]">{modelStatus}</p>}
         <div className="grid grid-cols-3 gap-2.5">
           {models.map((m) => {
-            const active = m.id === activeModel.id;
+            const active = m.id === activeModel?.id;
             return (
               <button
                 key={m.id}
@@ -380,7 +325,6 @@ export function AiStudioPage() {
             ['ideate', '自主构思新课题'],
             ['candidates', '智能生成候选方向'],
             ['stages', '定制阶段内容规划'],
-            ['mock_api', '模拟 AI 接口测试台'],
           ] as Array<[StudioTab, string]>
         ).map(([key, label]) => (
           <button
@@ -406,7 +350,7 @@ export function AiStudioPage() {
               1. 描述研究构想与资源约束
             </h3>
             <p className="mt-1 text-[12px] text-[var(--muted)]">
-              当前将通过所选模型 <strong>{activeModel.label}</strong> 生成差异化课题方案
+              当前将通过所选模型 <strong>{activeModel?.label}</strong> 生成差异化课题方案
             </p>
 
             <div className="mt-3 space-y-3 text-[12.5px]">
@@ -421,18 +365,6 @@ export function AiStudioPage() {
                   placeholder="输入研究兴趣、课程项目背景、论文痛点或目标应用场景…"
                   className="w-full rounded-[7px] border border-[var(--line-strong)] px-3 py-2 text-[12.5px] outline-none focus:border-[var(--primary-navy)]"
                 />
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {IDEATE_EXAMPLES.map((ex, i) => (
-                    <button
-                      key={ex}
-                      type="button"
-                      onClick={() => setIdeaPrompt(ex)}
-                      className="rounded-full border border-[var(--line-strong)] bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--primary-navy)] hover:text-[var(--primary-navy)]"
-                    >
-                      示例 {i + 1}
-                    </button>
-                  ))}
-                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -502,12 +434,12 @@ export function AiStudioPage() {
 
               <button
                 type="button"
-                disabled={!ideaPrompt.trim() || ideateMut.isPending}
+                disabled={!activeModel || !ideaPrompt.trim() || ideateMut.isPending}
                 onClick={() => ideateMut.mutate()}
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] py-2 text-[13px] font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
               >
                 <Sparkles className="h-4 w-4" />
-                {ideateMut.isPending ? '模型构思生成中…' : `使用 ${activeModel.id} 生成课题方案`}
+                {ideateMut.isPending ? '模型构思生成中…' : `使用 ${activeModel?.id ?? ''} 生成课题方案`}
               </button>
             </div>
           </div>
@@ -683,28 +615,16 @@ export function AiStudioPage() {
             />
 
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap gap-1.5">
-                {CANDIDATE_CHIPS.map((chip, idx) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => setCandPrompt(chip)}
-                    className="rounded-full border border-[var(--line-strong)] bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--primary-navy)] hover:text-[var(--primary-navy)]"
-                  >
-                    {idx === 0 ? '从文献局限切入' : idx === 1 ? '偏单卡工程落地' : '偏学术创新深造'}
-                  </button>
-                ))}
-              </div>
               <button
                 type="button"
-                disabled={genCandMut.isPending || (scopedMode && !mentorScope)}
+                disabled={!activeModel || genCandMut.isPending || (scopedMode && !mentorScope)}
                 onClick={() => genCandMut.mutate()}
                 className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 {genCandMut.isPending
                   ? '模型生成与门槛评估中…'
-                  : `使用 ${activeModel.id} 生成候选方向`}
+                  : `使用 ${activeModel?.id ?? ''} 生成候选方向`}
               </button>
             </div>
           </div>
@@ -842,26 +762,14 @@ export function AiStudioPage() {
             />
 
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap gap-1.5">
-                {STAGE_CHIPS.map((chip, idx) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => setStagePrompt(chip)}
-                    className="rounded-full border border-[var(--line-strong)] bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--primary-navy)] hover:text-[var(--primary-navy)]"
-                  >
-                    {idx === 0 ? '强化消融与显著性' : idx === 1 ? '12周开题全流程' : '工程压测原型向'}
-                  </button>
-                ))}
-              </div>
               <button
                 type="button"
-                disabled={genStageMut.isPending}
+                disabled={!activeModel || genStageMut.isPending}
                 onClick={() => genStageMut.mutate()}
                 className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                {genStageMut.isPending ? '生成规划中…' : `使用 ${activeModel.id} 生成阶段规划`}
+                {genStageMut.isPending ? '生成规划中…' : `使用 ${activeModel?.id ?? ''} 生成阶段规划`}
               </button>
             </div>
           </div>
@@ -875,7 +783,7 @@ export function AiStudioPage() {
                   </h4>
                   <div className="text-[11.5px] text-[var(--muted)]">
                     {sourceLabel(stageDrafts[0]?.ai_source)} · 模型{' '}
-                    {stageDrafts[0]?.ai_model || activeModel.id}
+                    {stageDrafts[0]?.ai_model || activeModel?.id}
                     {stageDrafts[0]?.context_summary ? ` · ${stageDrafts[0].context_summary}` : ''}
                   </div>
                 </div>
@@ -954,71 +862,6 @@ export function AiStudioPage() {
         </div>
       )}
 
-      {/* TAB 4: Simulated AI Model Micro-Endpoint Playground */}
-      {tab === 'mock_api' && (
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] items-start gap-4">
-          <div className="rounded-[12px] border border-[var(--line)] bg-white p-5 shadow-[var(--shadow-sm)]">
-            <div className="mb-2 flex items-center gap-2">
-              <Terminal className="h-4 w-4 text-[var(--primary-navy)]" />
-              <h3 className="text-[14.5px] font-bold text-[var(--navy-dark)]">
-                模拟 AI 模型小接口测试
-              </h3>
-            </div>
-            <p className="text-[12px] text-[var(--muted)]">
-              直接向后端 OpenAI 兼容模拟端点{' '}
-              <code className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5">
-                POST /api/v1/ai/mock-chat/completions
-              </code>{' '}
-              发送请求，验证所选模型（<strong>{activeModel.id}</strong>）的响应格式与 Token 统计。
-            </p>
-
-            <textarea
-              rows={5}
-              value={mockPrompt}
-              onChange={(e) => setMockPrompt(e.target.value)}
-              className="mt-3 w-full rounded-[7px] border border-[var(--line-strong)] px-3 py-2 text-[12.5px] outline-none focus:border-[var(--primary-navy)]"
-            />
-
-            <button
-              type="button"
-              disabled={!mockPrompt.trim() || mockChatMut.isPending}
-              onClick={() => mockChatMut.mutate()}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
-            >
-              <Play className="h-3.5 w-3.5" />
-              {mockChatMut.isPending ? '请求中…' : `发送至模拟接口 (${activeModel.id})`}
-            </button>
-          </div>
-
-          <div className="rounded-[12px] border border-[var(--line)] bg-white p-5 shadow-[var(--shadow-sm)]">
-            <h3 className="mb-2 text-[14.5px] font-bold text-[var(--navy-dark)]">
-              模拟模型响应结果
-            </h3>
-            {!mockResult ? (
-              <div className="rounded-[8px] border border-dashed border-[var(--line-strong)] bg-[var(--surface-subtle)] px-4 py-8 text-center text-[12.5px] text-[var(--muted)]">
-                点击左侧发送按钮，即可查看 OpenAI 兼容模拟接口的回复正文与标准 JSON 报文。
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="rounded-[8px] border border-[#c9dbf3] bg-[#f4f8fe] p-3 text-[12.5px] whitespace-pre-wrap leading-relaxed text-[var(--ink)]">
-                  {mockResult.choices[0]?.message.content}
-                </div>
-                <div className="flex flex-wrap gap-2 text-[11.5px] text-[var(--muted)]">
-                  <StatusTag tone="blue">model: {mockResult.model}</StatusTag>
-                  <StatusTag tone="neutral">
-                    tokens: {mockResult.usage.prompt_tokens} in /{' '}
-                    {mockResult.usage.completion_tokens} out
-                  </StatusTag>
-                  <StatusTag tone="green">simulated: {String(mockResult.simulated)}</StatusTag>
-                </div>
-                <pre className="max-h-[220px] overflow-auto rounded-[8px] bg-[#0f172a] p-3 font-mono text-[11px] text-[#e2e8f0]">
-                  {JSON.stringify(mockResult, null, 2)}
-                </pre>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

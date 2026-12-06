@@ -865,6 +865,10 @@ func (p *PlanningManager) IdeateProjects(ctx context.Context, traceID string, in
 		}
 	}
 
+	if p.Cfg.Profile == "production" {
+		return IdeateProjectsResult{}, UpstreamUnavailable("未能生成课题方案，请检查模型服务后重试")
+	}
+
 	fallback := buildFallbackProjectProposals(input, count)
 	return IdeateProjectsResult{
 		Proposals: fallback,
@@ -1314,6 +1318,9 @@ func (p *PlanningManager) GenerateCandidates(ctx context.Context, projectID, tra
 			meta.TokensOut = &out
 		}
 	} else {
+		if p.Cfg.Profile == "production" {
+			return GenerateCandidatesResult{}, UpstreamUnavailable("未能生成候选方向，请检查模型服务后重试")
+		}
 		rawItems = buildFallbackGeneratedCandidates(pctx, userPrompt, mode, count, isMethodMode, lockedTopic)
 		meta.Source = "fallback"
 		meta.ModelName = "local-template"
@@ -1752,6 +1759,9 @@ func (p *PlanningManager) AnalyzeFixedTopic(ctx context.Context, projectID, trac
 	}
 
 	if !parsedOK {
+		if p.Cfg.Profile == "production" {
+			return FixedTopicAnalysisResult{}, UpstreamUnavailable("未能分析课题，请检查模型服务后重试")
+		}
 		gpu := strings.TrimSpace(pctx.Config.GPUSpec)
 		if gpu == "" {
 			gpu = "当前实验显卡"
@@ -2169,7 +2179,10 @@ func (p *PlanningManager) GenerateStageDrafts(ctx context.Context, projectID, tr
 		}
 	}
 
-	drafts := p.generateStageDrafts(ctx, projectID, traceID, input, pctx, userPrompt)
+	drafts, err := p.generateStageDrafts(ctx, projectID, traceID, input, pctx, userPrompt)
+	if err != nil {
+		return nil, err
+	}
 	stagesByCode := make(map[string]model.PlanStage, len(pctx.Stages))
 	for _, stage := range pctx.Stages {
 		if previous, exists := stagesByCode[stage.TaskCode]; !exists || previous.Status != "done" {
@@ -2198,7 +2211,7 @@ func (p *PlanningManager) GenerateStageDrafts(ctx context.Context, projectID, tr
 	return drafts, nil
 }
 
-func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, traceID string, input GenerateStagesInput, pctx projectPlanningContext, userPrompt string) []PlanningStageDraftDTO {
+func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, traceID string, input GenerateStagesInput, pctx projectPlanningContext, userPrompt string) ([]PlanningStageDraftDTO, error) {
 	// Fast path for initial page load when the project already has stages and the user didn't request AI regeneration.
 	if !input.ForceRegenerate && !input.ResetLocked && userPrompt == "" && input.StageCount == 0 && input.TotalWeeks == 0 && len(pctx.Stages) > 0 {
 		existingDrafts := buildTemplateStageDrafts(pctx.Project, pctx.Config, pctx.SelectedTitle, pctx.Stages)
@@ -2209,7 +2222,10 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 				existingDrafts[i].AcceptanceCriteria = inheritStageAcceptanceCriteria(existingDrafts[i], pctx, i)
 			}
 		}
-		return existingDrafts
+		return existingDrafts, nil
+	}
+	if p.Cfg.Profile == "production" && !input.ForceRegenerate && !input.ResetLocked && userPrompt == "" && input.StageCount == 0 && input.TotalWeeks == 0 {
+		return []PlanningStageDraftDTO{}, nil
 	}
 
 	totalWeeks := input.TotalWeeks
@@ -2421,8 +2437,11 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 				}
 				drafts[i].AcceptanceCriteria = inheritStageAcceptanceCriteria(drafts[i], pctx, i)
 			}
-			return drafts
+			return drafts, nil
 		}
+	}
+	if p.Cfg.Profile == "production" {
+		return nil, UpstreamUnavailable("未能生成阶段计划，请检查模型服务后重试")
 	}
 
 	notice := formatFallbackReason(p.Cfg.Router.Mode, llmErr)
@@ -2436,11 +2455,11 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 			fallback[i].ContextSummary = pctx.ContextSummary
 			fallback[i].AcceptanceCriteria = inheritStageAcceptanceCriteria(fallback[i], pctx, i)
 		}
-		return fallback
+		return fallback, nil
 	}
 	customFallback := buildCustomizedFallbackStageDrafts(pctx, input, notice)
 	ensureNonOverlappingDraftWeeks(customFallback)
-	return customFallback
+	return customFallback, nil
 }
 
 var draftWeekNumRe = regexp.MustCompile(`\d+`)

@@ -20,8 +20,7 @@ export function abortAllActiveQaStreams(): void {
 }
 
 export function useProjectId(): string {
-  const { projectId } = useParams<{ projectId?: string }>();
-  const currentProjectId = projectId || 'proj-a';
+  const { projectId: currentProjectId = '' } = useParams<{ projectId: string }>();
   const queryClient = useQueryClient();
   const prevProjectIdRef = useRef<string | null>(null);
   const closeQuickQa = useUiStore((s) => s.closeQuickQa);
@@ -29,7 +28,7 @@ export function useProjectId(): string {
   const setRagDegraded = useUiStore((s) => s.setRagDegraded);
 
   useEffect(() => {
-    setLastProjectId(currentProjectId);
+    if (currentProjectId) setLastProjectId(currentProjectId);
 
     if (prevProjectIdRef.current && prevProjectIdRef.current !== currentProjectId) {
       abortAllActiveQaStreams();

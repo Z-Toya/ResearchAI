@@ -20,9 +20,9 @@ export function ProjectListRedirect() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
-  const [field, setField] = useState('自然语言处理 · 信息检索');
-  const [gpuSpec, setGpuSpec] = useState('RTX 4090 (24GB) × 1');
-  const [careerGoal, setCareerGoal] = useState('算法工程就业');
+  const [field, setField] = useState('');
+  const [gpuSpec, setGpuSpec] = useState('');
+  const [careerGoal, setCareerGoal] = useState('');
   const [question, setQuestion] = useState('');
 
   const forceList = searchParams.get('list') === '1';
@@ -33,9 +33,8 @@ export function ProjectListRedirect() {
   });
 
   useEffect(() => {
-    if (!forceList && projects && projects.length > 0) {
-      const target =
-        projects.find((p) => p.id === lastProjectId)?.id || projects[0]?.id || 'proj-a';
+    const target = projects?.find((p) => p.id === lastProjectId)?.id ?? projects?.[0]?.id;
+    if (!forceList && target) {
       navigate(`/student/${target}/workspace`, { replace: true });
     }
   }, [forceList, projects, lastProjectId, navigate]);
@@ -59,10 +58,10 @@ export function ProjectListRedirect() {
     if (!name.trim()) return;
     createMut.mutate({
       name: name.trim(),
-      field,
-      gpu_spec: gpuSpec,
-      career_goal: careerGoal,
-      research_question: question.trim() || '待拟定核心研究问题',
+      field: field.trim(),
+      gpu_spec: gpuSpec.trim(),
+      career_goal: careerGoal.trim(),
+      research_question: question.trim(),
     });
   };
 

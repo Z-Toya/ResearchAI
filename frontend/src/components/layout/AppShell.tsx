@@ -41,7 +41,7 @@ export function AppShell() {
       <Sidebar viewMode={viewMode} projectId={projectId} />
       <div className="app-main-area ml-[224px] flex min-w-0 flex-1 flex-col">
         <Topbar viewMode={viewMode} projectId={projectId} />
-        {viewMode === 'student' && <nav className="app-mobile-nav" aria-label="页面导航">
+        {viewMode === 'student' && projectId && <nav className="app-mobile-nav" aria-label="页面导航">
           <Link to={`/student/${projectId}/workspace`}>课题概览</Link>
           <Link to={`/student/${projectId}/literature`}>文献库</Link>
           <Link to={`/student/${projectId}/planning/materials`}>科研规划资料</Link>
@@ -72,7 +72,7 @@ export function AppShell() {
         </main>
       </div>
 
-      {viewMode === 'student' && <QuickQaDrawer projectId={projectId} />}
+      {viewMode === 'student' && projectId && <QuickQaDrawer projectId={projectId} />}
       <ToastViewport />
     </div>
   );

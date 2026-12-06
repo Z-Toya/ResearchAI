@@ -25,12 +25,10 @@ import { HiddenPlanningArchiveDialog } from '@/features/planning/LiteratureGuard
 import { ScopedCandidateReview } from '@/features/planning/ScopedCandidateReview';
 import {
   aiSourceLabel,
-  DEFAULT_AI_MODEL,
-  FALLBACK_AI_MODELS,
   inferDefaultFocusMode,
 } from '@/features/planning/modelCatalog';
 import { useProjectId } from '@/hooks/useProjectId';
-import { listAIModels } from '@/services/api/ai';
+import { useAIModelSelection } from '@/hooks/useAIModelSelection';
 import {
   analyzeFixedTopic,
   createCandidate,
@@ -51,7 +49,6 @@ import type {
   CandidateTopic,
   FixedTopicAnalysisResult,
   PlanWeightMode,
-  SelectableAIModel,
 } from '@/types/domain';
 
 export function PlanningCandidatesPage() {
@@ -62,7 +59,6 @@ export function PlanningCandidatesPage() {
 
   const [mode, setMode] = useState<PlanWeightMode>('job');
   const manualModeSwitchRef = useRef(false);
-  const [selectedModel, setSelectedModel] = useState('');
   const [scoring, setScoring] = useState<CandidateTopic>();
 
   // Dynamic missing/supplementary inputs
@@ -97,13 +93,7 @@ export function PlanningCandidatesPage() {
   const [manualMetrics, setManualMetrics] = useState('');
   const [manualQuickCheck, setManualQuickCheck] = useState('');
 
-  const { data: modelsData } = useQuery({
-    queryKey: qk.aiModels(),
-    queryFn: listAIModels,
-  });
-  const models = modelsData && modelsData.length > 0 ? modelsData : FALLBACK_AI_MODELS;
-  const activeModel: SelectableAIModel =
-    models.find((m) => m.id === selectedModel) ?? models.find((m) => m.is_default) ?? models[0] ?? DEFAULT_AI_MODEL;
+  const { models, activeModel, setSelectedModel, modelStatus } = useAIModelSelection();
 
   const { data: overview } = useQuery({
     queryKey: qk.projectOverview(projectId),
@@ -200,7 +190,7 @@ export function PlanningCandidatesPage() {
         prompt: promptInput.trim() || undefined,
         include_papers: includePapers,
         include_notes: includeNotes,
-        model: activeModel.id,
+        model: activeModel?.id,
       }),
     onSuccess: (res) => {
       setFixedResult(res);
@@ -236,7 +226,7 @@ export function PlanningCandidatesPage() {
         include_notes: includeNotes,
         replace_existing: shouldReplace,
         mode,
-        model: activeModel.id,
+        model: activeModel?.id,
       });
     },
     onSuccess: (res) => {
@@ -729,10 +719,12 @@ export function PlanningCandidatesPage() {
               <span className="text-[var(--ink-secondary)]">分析模型：</span>
               <select
                 aria-label="选择固定课题分析模型"
-                value={activeModel.id}
+                value={activeModel?.id ?? ''}
+                disabled={!activeModel}
                 onChange={(e) => setSelectedModel(e.target.value)}
                 className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px] font-medium text-[var(--navy-dark)]"
               >
+                {!activeModel && <option value="">{modelStatus}</option>}
                 {models.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.label}（{m.mode === 'live' ? '实时' : '模拟'}）
@@ -843,14 +835,14 @@ export function PlanningCandidatesPage() {
               </button>
               <button
                 type="button"
-                disabled={analyzeFixedMut.isPending || (!topicInput.trim() && !overview?.research_question)}
+                disabled={!activeModel || analyzeFixedMut.isPending || (!topicInput.trim() && !overview?.research_question)}
                 onClick={() => analyzeFixedMut.mutate()}
                 className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 {analyzeFixedMut.isPending
                   ? '正在分析实现方法与意义…'
-                  : `AI 分析实现方法与研究意义 (${activeModel.id})`}
+                  : `AI 分析实现方法与研究意义 (${activeModel?.id ?? ''})`}
               </button>
             </div>
           </div>
@@ -868,7 +860,7 @@ export function PlanningCandidatesPage() {
                   </h3>
                 </div>
                 <span className="text-[11.5px] text-[var(--muted)]">
-                  分析模型：{currentFixedAnalysis.model_used || activeModel.id}
+                  分析模型：{currentFixedAnalysis.model_used || activeModel?.id}
                   {fixedResult?.meta ? ` · ${aiSourceLabel(fixedResult.meta.source)}` : ''}
                   {currentFixedAnalysis.updated_at ? ` · 更新于 ${currentFixedAnalysis.updated_at}` : ''}
                 </span>
@@ -1216,10 +1208,12 @@ export function PlanningCandidatesPage() {
             <span className="text-[var(--ink-secondary)]">推荐模型：</span>
             <select
               aria-label="选择候选方向推荐模型"
-              value={activeModel.id}
+              value={activeModel?.id ?? ''}
+              disabled={!activeModel}
               onChange={(e) => setSelectedModel(e.target.value)}
               className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px] font-medium text-[var(--navy-dark)]"
             >
+              {!activeModel && <option value="">{modelStatus}</option>}
               {models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}（{m.mode === 'live' ? '实时' : '模拟'}）
@@ -1414,14 +1408,14 @@ export function PlanningCandidatesPage() {
             </button>
             <button
               type="button"
-              disabled={generateCandMut.isPending || scopeMissing}
+              disabled={!activeModel || generateCandMut.isPending || scopeMissing}
               onClick={() => generateCandMut.mutate()}
               className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
             >
               <Sparkles className="h-3.5 w-3.5" />
               {generateCandMut.isPending
                 ? `正在生成${activeTrackLabel}方向…`
-                : `AI 分析推荐研究方向 · ${activeTrackLabel} (${activeModel.id})`}
+                : `AI 分析推荐研究方向 · ${activeTrackLabel} (${activeModel?.id ?? ''})`}
             </button>
           </div>
         </div>

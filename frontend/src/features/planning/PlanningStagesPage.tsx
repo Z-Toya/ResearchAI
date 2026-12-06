@@ -28,11 +28,9 @@ import {
 } from '@/features/experiments/stageOrderUtils';
 import {
   aiSourceLabel,
-  DEFAULT_AI_MODEL,
-  FALLBACK_AI_MODELS,
 } from '@/features/planning/modelCatalog';
 import { useProjectId } from '@/hooks/useProjectId';
-import { listAIModels } from '@/services/api/ai';
+import { useAIModelSelection } from '@/hooks/useAIModelSelection';
 import {
   confirmPlanningStages,
   generatePlanningStages,
@@ -46,7 +44,6 @@ import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
 import type {
   PlanningStageDraft,
-  SelectableAIModel,
   TaskStatus,
 } from '@/types/domain';
 
@@ -60,7 +57,6 @@ export function PlanningStagesPage() {
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [editableDrafts, setEditableDrafts] = useState<PlanningStageDraft[]>([]);
-  const [selectedModel, setSelectedModel] = useState('');
   const [stagePrompt, setStagePrompt] = useState('');
   const [totalWeeks, setTotalWeeks] = useState(10);
   const [stageCount, setStageCount] = useState(4);
@@ -89,16 +85,7 @@ export function PlanningStagesPage() {
     setHasStructureChanges(false);
   }, [projectId]);
 
-  const { data: modelsData } = useQuery({
-    queryKey: qk.aiModels(),
-    queryFn: listAIModels,
-  });
-  const models = modelsData && modelsData.length > 0 ? modelsData : FALLBACK_AI_MODELS;
-  const activeModel: SelectableAIModel =
-    models.find((m) => m.id === selectedModel) ??
-    models.find((m) => m.is_default) ??
-    models[0] ??
-    DEFAULT_AI_MODEL;
+  const { models, activeModel, setSelectedModel, modelStatus } = useAIModelSelection();
 
   const { data: overview } = useQuery({
     queryKey: qk.projectOverview(projectId),
@@ -158,7 +145,7 @@ export function PlanningStagesPage() {
         include_papers: includePapers,
         include_notes: includeNotes,
         include_quick_validation_phase: includeQuickValPhase,
-        model: activeModel.id,
+        model: activeModel?.id,
         force_regenerate: true,
         reset_locked: opts?.resetLockedOverride ?? resetLocked,
       }),
@@ -169,7 +156,7 @@ export function PlanningStagesPage() {
         setHasStructureChanges(true);
       }
       setEditableDrafts(nextDrafts.map((d) => ({ ...d, deliverable: d.deliverable ?? '' })));
-      const usedModel = nextDrafts[0]?.ai_model || activeModel.id;
+      const usedModel = nextDrafts[0]?.ai_model || activeModel?.id;
       pushToast(
         `AI 智能体 (${usedModel}) 已结合课题方向自动生成 ${nextDrafts.length} 个阶段计划，可直接修改或确认写入排期`,
         'success',
@@ -500,10 +487,12 @@ export function PlanningStagesPage() {
             <span className="text-[var(--ink-secondary)]">规划模型：</span>
             <select
               aria-label="选择阶段计划生成模型"
-              value={activeModel.id}
+              value={activeModel?.id ?? ''}
+              disabled={!activeModel}
               onChange={(e) => setSelectedModel(e.target.value)}
               className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px] font-medium text-[var(--navy-dark)]"
             >
+              {!activeModel && <option value="">{modelStatus}</option>}
               {models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}（{m.mode === 'live' ? '实时' : '模拟'}）
@@ -582,14 +571,14 @@ export function PlanningStagesPage() {
           )}
           <button
             type="button"
-            disabled={aiGenerateMut.isPending}
+            disabled={!activeModel || aiGenerateMut.isPending}
             onClick={() => aiGenerateMut.mutate(undefined)}
             className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
           >
             <Sparkles className="h-3.5 w-3.5" />
             {aiGenerateMut.isPending
               ? 'AI 智能体生成中…'
-              : `AI 生成阶段计划 (${activeModel.id})`}
+              : `AI 生成阶段计划 (${activeModel?.id ?? ''})`}
           </button>
         </div>
 
@@ -609,7 +598,7 @@ export function PlanningStagesPage() {
 
         {firstDraft?.ai_source && firstDraft.ai_source !== 'existing' && (
           <div className="mt-2.5 text-[11.5px] text-[var(--muted)]">
-            来源：{aiSourceLabel(firstDraft.ai_source)} · 模型 {firstDraft.ai_model || activeModel.id}
+            来源：{aiSourceLabel(firstDraft.ai_source)} · 模型 {firstDraft.ai_model || activeModel?.id}
             {firstDraft.context_summary ? ` · ${firstDraft.context_summary}` : ''}
           </div>
         )}
@@ -653,7 +642,7 @@ export function PlanningStagesPage() {
             </button>
             <button
               type="button"
-              disabled={aiGenerateMut.isPending}
+              disabled={!activeModel || aiGenerateMut.isPending}
               onClick={() => aiGenerateMut.mutate(undefined)}
               className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12.5px] font-medium hover:bg-[var(--surface-hover)] disabled:opacity-50"
             >
@@ -704,7 +693,7 @@ export function PlanningStagesPage() {
                 <p>当前选定课题尚未生成阶段排期，请点击上方「AI 生成阶段计划」重新生成，或点击「新增阶段」手动编排。</p>
                 <button
                   type="button"
-                  disabled={aiGenerateMut.isPending}
+                  disabled={!activeModel || aiGenerateMut.isPending}
                   onClick={() => aiGenerateMut.mutate(undefined)}
                   className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69] disabled:opacity-50"
                 >

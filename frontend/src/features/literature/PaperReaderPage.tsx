@@ -691,7 +691,7 @@ export function PaperReaderPage() {
                 {renderHighlightedContent(activePage.content)}
               </p>
               <p className="text-[12px] text-[var(--ink-secondary)]">
-                提示：当前为演示样例纸面降级视图；上传真实 PDF 原件后将自动启用逐页 Canvas 渲染与选区摘录。
+                PDF 原件暂不可用，当前显示已解析的文本。
               </p>
             </div>
           ) : (

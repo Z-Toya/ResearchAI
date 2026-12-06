@@ -140,6 +140,7 @@ type RecommendationService struct {
 	FixtureDir    string
 	RankReasons   ReasonRanker
 	OnlineFetcher AcademicFetcher
+	OnlineOnly    bool
 	AdoptGate     *AdoptGate
 }
 
@@ -457,17 +458,63 @@ func (s RecommendationService) List(ctx context.Context, projectID string) ([]Re
 	return s.ListWithOptions(ctx, projectID, false)
 }
 
-// ListWithOptions replaces the visible feed on discovery; saved snapshots are independent.
+type RecommendationRefresh struct {
+	Items  []RecommendationView `json:"items"`
+	Status string               `json:"status"`
+	Count  int                  `json:"count"`
+}
+
+const (
+	recRefreshUpdated = "updated"
+	recRefreshEmpty   = "no_results"
+	recRefreshFailed  = "search_failed"
+)
+
+// ListWithOptions keeps the existing array response for legacy callers.
 func (s RecommendationService) ListWithOptions(ctx context.Context, projectID string, discover bool) ([]RecommendationView, error) {
-	var rows []model.Recommendation
-	if err := s.DB.WithContext(ctx).
-		Table("recommendations").
-		Where("project_id=? AND feed_visible=TRUE", projectID).
-		Order("id").
-		Find(&rows).Error; err != nil {
-		return nil, err
+	result, err := s.listRecommendationFeed(ctx, projectID, discover)
+	return result.Items, err
+}
+
+func (s RecommendationService) Refresh(ctx context.Context, projectID string) (RecommendationRefresh, error) {
+	return s.listRecommendationFeed(ctx, projectID, true)
+}
+
+// A match must come from a known seed identity or the exact stable ID of a catalog
+// fixture. Never classify by title/venue alone: the same real paper can be found online.
+func (s RecommendationService) excludeDemoFeedRows(projectID string, rows []model.Recommendation) []model.Recommendation {
+	if !s.OnlineOnly || len(rows) == 0 {
+		return rows
 	}
-	if (len(rows) == 0 && !recHasDismissed(s.DB, projectID)) || discover {
+	demoIDs := make(map[string]bool)
+	for _, f := range s.loadFixtures() {
+		if f.Key != "" {
+			demoIDs[recBuildStableID(projectID, f.Key)] = true
+		}
+	}
+	visible := rows[:0]
+	for _, row := range rows {
+		if !demoIDs[row.ID] && !model.IsSeededDemoRecommendation(row) {
+			visible = append(visible, row)
+		}
+	}
+	return visible
+}
+
+func (s RecommendationService) listRecommendationFeed(ctx context.Context, projectID string, discover bool) (RecommendationRefresh, error) {
+	var result RecommendationRefresh
+	readRows := func() ([]model.Recommendation, error) {
+		var rows []model.Recommendation
+		err := s.DB.WithContext(ctx).Table("recommendations").
+			Where("project_id=? AND feed_visible=TRUE", projectID).
+			Order("id").Find(&rows).Error
+		return s.excludeDemoFeedRows(projectID, rows), err
+	}
+	rows, err := readRows()
+	if err != nil {
+		return result, err
+	}
+	if discover || (!s.OnlineOnly && len(rows) == 0 && !recHasDismissed(s.DB, projectID)) {
 		skipTitles := make(map[string]bool, len(rows))
 		for _, r := range rows {
 			if tk := normalizeTitleKey(r.Title); tk != "" {
@@ -478,20 +525,24 @@ func (s RecommendationService) ListWithOptions(ctx context.Context, projectID st
 			skipTitles[tk] = true
 		}
 		populated, err := s.populateFromFixtures(ctx, projectID, skipTitles, discover)
-		if err != nil {
-			return nil, err
-		}
-		if len(populated) > 0 {
-			if err := s.DB.WithContext(ctx).
-				Table("recommendations").
-				Where("project_id=? AND feed_visible=TRUE", projectID).
-				Order("id").
-				Find(&rows).Error; err != nil {
-				return nil, err
+		switch {
+		case errors.Is(err, errRecommendationSearch):
+			result.Status = recRefreshFailed
+		case err != nil:
+			return result, err
+		case len(populated) == 0:
+			result.Status = recRefreshEmpty
+		default:
+			result.Status = recRefreshUpdated
+			result.Count = len(populated)
+			rows, err = readRows()
+			if err != nil {
+				return result, err
 			}
 		}
 	}
-	return s.enrichViews(ctx, projectID, rows), nil
+	result.Items = s.enrichViews(ctx, projectID, rows)
+	return result, nil
 }
 
 // Delete removes an unwanted recommendation card from the project without touching already-adopted
@@ -709,14 +760,37 @@ func (s RecommendationService) loadProjectProfile(ctx context.Context, projectID
 	return profile, true
 }
 
+var errRecommendationSearch = errors.New("academic recommendation search failed")
+
+// The optional detailed search interface preserves compatibility with simple fetchers.
+type academicDiscoverer interface {
+	Discover(context.Context, ProjectProfile) ([]RecommendationFixture, []string, error)
+}
+
 func (s RecommendationService) populateFromFixtures(ctx context.Context, projectID string, skipTitles map[string]bool, replaceFeed bool) ([]model.Recommendation, error) {
 	profile, ok := s.loadProjectProfile(ctx, projectID)
 	if !ok {
 		return nil, nil
 	}
-	fixtures := s.loadFixtures()
+	var fixtures []RecommendationFixture
+	if !s.OnlineOnly {
+		fixtures = s.loadFixtures()
+	}
+	if s.OnlineFetcher == nil && s.OnlineOnly && replaceFeed {
+		return nil, errRecommendationSearch
+	}
 	if s.OnlineFetcher != nil {
-		onlineFixtures, expandedTerms := s.OnlineFetcher.Fetch(ctx, profile)
+		var onlineFixtures []RecommendationFixture
+		var expandedTerms []string
+		if fetcher, ok := s.OnlineFetcher.(academicDiscoverer); ok && replaceFeed {
+			var err error
+			onlineFixtures, expandedTerms, err = fetcher.Discover(ctx, profile)
+			if err != nil && s.OnlineOnly {
+				return nil, errRecommendationSearch
+			}
+		} else {
+			onlineFixtures, expandedTerms = s.OnlineFetcher.Fetch(ctx, profile)
+		}
 		if len(expandedTerms) > 0 {
 			profile.ExpandedTerms = append(profile.ExpandedTerms, expandedTerms...)
 		}
