@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"researchai/internal/model"
@@ -40,6 +43,10 @@ func NewLocalFallbackRAG(primary interface {
 func isRAGConnRefused(err error) bool {
 	if err == nil {
 		return false
+	}
+	const wsaECONNREFUSED = syscall.Errno(10061) // WinSock connection refused.
+	if errors.Is(err, syscall.ECONNREFUSED) || (runtime.GOOS == "windows" && errors.Is(err, wsaECONNREFUSED)) {
+		return true
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "connection refused") ||
