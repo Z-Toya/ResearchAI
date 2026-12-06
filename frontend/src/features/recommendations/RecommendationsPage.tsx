@@ -23,6 +23,7 @@ import {
   removeFavorite,
   deleteRecommendation,
   listRecommendations,
+  refreshRecommendations,
 } from '@/services/api/recommendations';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
@@ -89,12 +90,20 @@ export function RecommendationsPage({ favoritesOnly = false }: { favoritesOnly?:
   const discoverMut = useMutation({
     mutationFn: async () => {
       await queryClient.cancelQueries({ queryKey: qk.recommendations(projectId) });
-      return listRecommendations(projectId, { discover: true });
+      return refreshRecommendations(projectId);
     },
-    onSuccess: (items) => {
+    onSuccess: ({ items, status, count }) => {
       queryClient.setQueryData(qk.recommendations(projectId), items);
-      setChannel('all'); setSearchText(''); setSelectedTag(null); setExpandedSummaries({});
-      pushToast(`已刷新全部推荐，共 ${items.length} 条资源`, 'success');
+      if (status === 'updated') {
+        setChannel('all'); setSearchText(''); setSelectedTag(null); setExpandedSummaries({});
+        pushToast(`找到 ${count} 条新推荐`, 'success');
+      } else if (status === 'no_results') {
+        pushToast('没有找到新的推荐', 'warning');
+      } else if (status === 'search_failed') {
+        pushToast('在线检索失败，请稍后重试', 'error');
+      } else {
+        pushToast('无法确认是否有新的推荐', 'warning');
+      }
     },
     onError: (err) => {
       const action = classifyApiError(err);

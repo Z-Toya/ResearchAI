@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -412,10 +413,20 @@ func cleanSpaces(s string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 }
 
-// Fetch concurrently queries enabled open academic APIs, deduplicates papers, and gracefully falls back on any error.
+// Fetch concurrently queries enabled academic APIs, falling back gracefully for offline callers.
 func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfile) ([]RecommendationFixture, []string) {
+	items, terms, _ := f.fetch(ctx, profile, false)
+	return items, terms
+}
+
+// Discover performs a fresh search and distinguishes unavailable providers from a valid empty search.
+func (f *OnlineAcademicFetcher) Discover(ctx context.Context, profile ProjectProfile) ([]RecommendationFixture, []string, error) {
+	return f.fetch(ctx, profile, true)
+}
+
+func (f *OnlineAcademicFetcher) fetch(ctx context.Context, profile ProjectProfile, fresh bool) ([]RecommendationFixture, []string, error) {
 	if f == nil || !f.cfg.Enabled() {
-		return nil, nil
+		return nil, nil, fmt.Errorf("no academic search providers enabled")
 	}
 
 	// Fast zero-cost path: extract English tokens & built-in Chinese->English academic concepts first.
@@ -428,7 +439,7 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 		}
 	}
 	if q.SearchQuery == "" {
-		return nil, q.EnglishTerms
+		return nil, q.EnglishTerms, nil
 	}
 
 	cacheKey := fmt.Sprintf("a=%t|s=%t|oa=%t|gh=%t|cd=%t|q=%s",
@@ -437,11 +448,11 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 	now := f.cfg.Now()
 
 	f.mu.RLock()
-	if entry, ok := f.cache[cacheKey]; ok && now.Before(entry.expiresAt) {
+	if entry, ok := f.cache[cacheKey]; !fresh && ok && now.Before(entry.expiresAt) {
 		itemsCopy := append([]RecommendationFixture(nil), entry.items...)
 		termsCopy := append([]string(nil), entry.terms...)
 		f.mu.RUnlock()
-		return itemsCopy, termsCopy
+		return itemsCopy, termsCopy, nil
 	}
 	f.mu.RUnlock()
 
@@ -455,6 +466,7 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 		s2Items     []RecommendationFixture
 		openAlexRes []RecommendationFixture
 		githubRes   []RecommendationFixture
+		succeeded   atomic.Bool
 	)
 
 	if f.cfg.EnableArXiv {
@@ -463,6 +475,7 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 			defer wg.Done()
 			if res, err := f.fetchArXiv(reqCtx, q, now); err == nil {
 				arxiv = res
+				succeeded.Store(true)
 			}
 		}()
 		if f.cfg.EnableCrossDomain {
@@ -479,6 +492,7 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 							res = res[:3]
 						}
 						arxivCross = res
+						succeeded.Store(true)
 					}
 				}()
 			}
@@ -490,6 +504,7 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 			defer wg.Done()
 			if res, err := f.fetchSemanticScholar(reqCtx, q, now); err == nil {
 				s2Items = res
+				succeeded.Store(true)
 			}
 		}()
 	}
@@ -499,6 +514,7 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 			defer wg.Done()
 			if res, err := f.fetchOpenAlex(reqCtx, q, now); err == nil {
 				openAlexRes = res
+				succeeded.Store(true)
 			}
 		}()
 	}
@@ -508,6 +524,7 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 			defer wg.Done()
 			if res, err := f.fetchGitHubTutorials(reqCtx, q, now); err == nil {
 				githubRes = res
+				succeeded.Store(true)
 			}
 		}()
 	}
@@ -518,6 +535,9 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 	secondaryAll := append(append(append([]RecommendationFixture(nil), arxiv...), arxivCross...), githubRes...)
 	merged := deduplicateOnlineFixtures(primaryPeers, secondaryAll)
 	expanded := buildUniqueExpandedTerms(q.Phrases, q.EnglishTerms)
+	if !succeeded.Load() {
+		return nil, expanded, fmt.Errorf("all academic search providers failed")
+	}
 	if len(merged) > 0 {
 		f.putCache(cacheKey, onlineCacheEntry{
 			expiresAt: now.Add(f.cfg.CacheTTL),
@@ -525,7 +545,7 @@ func (f *OnlineAcademicFetcher) Fetch(ctx context.Context, profile ProjectProfil
 			terms:     expanded,
 		}, now)
 	}
-	return merged, expanded
+	return merged, expanded, nil
 }
 
 func buildUniqueExpandedTerms(phrases, extraTokens []string) []string {

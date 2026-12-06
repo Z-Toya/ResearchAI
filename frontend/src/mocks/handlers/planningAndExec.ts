@@ -2577,9 +2577,14 @@ export const planningAndExecHandlers = [
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
     const recs = resolved.project.recommendations;
-    if (new URL(request.url).searchParams.get('discover') === '1' && recs.length > 1) recs.push(recs.shift()!);
+    const query = new URL(request.url).searchParams;
+    const discover = query.get('discover') === '1';
+    if (discover && recs.length > 1) recs.push(recs.shift()!);
     const favorites = getMockDb().favorites[params.id as string] ?? [];
-    return ok(recs.map((r) => ({ ...r, favorited: favorites.some((f) => f.id === r.id) })));
+    const items = recs.map((r) => ({ ...r, favorited: favorites.some((f) => f.id === r.id) }));
+    return discover && query.get('refresh_status') === '1'
+      ? ok({ items, status: items.length ? 'updated' : 'no_results', count: items.length })
+      : ok(items);
   }),
 
   http.get('/api/v1/projects/:id/favorites', ({ request, params }) => {

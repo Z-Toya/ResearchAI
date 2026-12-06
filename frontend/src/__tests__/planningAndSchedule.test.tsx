@@ -67,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   server.resetHandlers();
+  vi.unstubAllEnvs();
 });
 afterAll(() => server.close());
 
@@ -336,7 +337,9 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
     ).toBeInTheDocument();
   });
 
-  it('runs AI Studio inside Research Planning with selectable models, ideation, and candidate/stage generation using entered research prompts', async () => {
+  it('runs AI Studio ideation and candidate/stage generation in real HTTP mode with a simulated model catalog', async () => {
+    vi.stubEnv('VITE_API_MODE', 'real');
+    vi.stubEnv('VITE_AI_REQUIRE_LIVE', 'false');
     renderWithProject('/student/proj-a/planning/studio', <AiStudioPage />);
     expect(await screen.findByText('选择 AI 模型')).toBeInTheDocument();
 

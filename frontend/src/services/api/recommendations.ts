@@ -26,6 +26,22 @@ export function listRecommendations(
   );
 }
 
+export interface RecommendationRefresh {
+  items: RecommendationItem[];
+  status: 'updated' | 'no_results' | 'search_failed' | 'unknown';
+  count: number;
+}
+
+export async function refreshRecommendations(projectId: string): Promise<RecommendationRefresh> {
+  // Accept the legacy array during staggered web/backend rollouts. It cannot
+  // reliably tell us whether the cards are new, so never show a success count.
+  const result = await apiFetch<RecommendationRefresh | RecommendationItem[]>(
+    `/api/v1/projects/${projectId}/recommendations?discover=1&refresh_status=1`,
+    { projectId },
+  );
+  return Array.isArray(result) ? { items: result, status: 'unknown', count: 0 } : result;
+}
+
 export function adoptRecommendation(
   projectId: string,
   recId: string,

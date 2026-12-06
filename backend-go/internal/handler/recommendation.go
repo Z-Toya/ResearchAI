@@ -93,7 +93,17 @@ func (a *API) translateAcademicQuery(ctx context.Context, profile service.Projec
 
 func (a *API) recommendations(c *gin.Context) {
 	discover := c.Query("discover") == "1" || strings.EqualFold(c.Query("discover"), "true")
-	items, err := a.recommendationService().ListWithOptions(c.Request.Context(), c.Param("id"), discover)
+	svc := a.recommendationService()
+	if discover && c.Query("refresh_status") == "1" {
+		result, err := svc.Refresh(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			dbError(c)
+			return
+		}
+		response.OK(c, result)
+		return
+	}
+	items, err := svc.ListWithOptions(c.Request.Context(), c.Param("id"), discover)
 	if err != nil {
 		dbError(c)
 		return

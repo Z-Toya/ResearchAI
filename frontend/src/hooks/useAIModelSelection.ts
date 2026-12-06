@@ -11,7 +11,11 @@ export function useAIModelSelection() {
   });
 
   const availableModels = data ?? [];
-  const models = import.meta.env.VITE_API_MODE === 'real'
+  // Backend transport and model execution are separate: the local Go API
+  // intentionally exposes simulated models without needing provider keys.
+  const requireLiveModels = import.meta.env.VITE_AI_REQUIRE_LIVE === 'true'
+    || (import.meta.env.PROD && import.meta.env.MODE !== 'integration');
+  const models = requireLiveModels
     ? availableModels.filter((model) => model.mode === 'live')
     : availableModels;
   const activeModel = models.find((model) => model.id === selectedModel)
