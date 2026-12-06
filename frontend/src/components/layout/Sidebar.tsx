@@ -179,10 +179,10 @@ export function Sidebar({
 
         <div className="mx-1 mt-3 mb-1 rounded-[8px] border border-white/10 bg-white/[0.06] p-2.5">
           <div className="mb-1 flex items-center justify-between text-[11px] text-[#8fa6bf]">
-            <span>多模型服务</span>
-            <span className="text-[#6ee7b7]">运行中</span>
+            <span>调度开发阶段</span>
+            <span className="text-[#6ee7b7]">离线规划</span>
           </div>
-          <div className="text-[12.5px] font-semibold text-white">按任务分级路由</div>
+          <div className="text-[12.5px] font-semibold text-white">任务分流与费用参考</div>
         </div>
 
         <div className="px-2.5 pb-1 pt-3.5 text-[11px] font-semibold text-[#7891ab]">调度管理</div>
@@ -278,6 +278,7 @@ export function Sidebar({
         label="相关推荐"
         icon={<PlusCircle className="h-4 w-4" />}
       />
+      <SidebarItem to={`/student/${projectId}/favorites`} label="收藏栏" icon={<BookOpen className="h-4 w-4" />} />
 
       <div className="mt-auto flex items-center gap-2.5 border-t border-white/[0.08] px-2 pt-3">
         <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#dce8f8] text-[12.5px] font-bold text-[var(--primary-navy)]">

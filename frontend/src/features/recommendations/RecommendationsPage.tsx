@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BookOpen,
+  Bookmark,
   Compass,
   ExternalLink,
   Search,
@@ -17,7 +18,9 @@ import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag, type TagTone } from '@/components/common/StatusTag';
 import { useProjectId } from '@/hooks/useProjectId';
 import {
-  adoptRecommendation,
+  favoriteRecommendation,
+  listFavorites,
+  removeFavorite,
   deleteRecommendation,
   listRecommendations,
 } from '@/services/api/recommendations';
@@ -60,16 +63,11 @@ function matchesChannel(item: RecommendationItem, channel: ChannelFilter): boole
   return item.rec_type === 'similar' && !item.is_cross_domain;
 }
 
-export function RecommendationsPage() {
-  const projectId = useProjectId();
+export function RecommendationsPage({ favoritesOnly = false }: { favoritesOnly?: boolean }) {
   const navigate = useNavigate();
+  const projectId = useProjectId();
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
-  const openPaper = (paperId: string, target: 'literature' | 'compare') => {
-    const id = encodeURIComponent(paperId);
-    const path = target === 'compare' ? `/compare?ids=${id}` : `?paper_id=${id}`;
-    navigate(`/student/${projectId}/literature${path}`);
-  };
 
   const [channel, setChannel] = useState<ChannelFilter>('all');
   const [searchText, setSearchText] = useState('');
@@ -84,15 +82,19 @@ export function RecommendationsPage() {
     error,
     refetch,
   } = useQuery({
-    queryKey: qk.recommendations(projectId),
-    queryFn: () => listRecommendations(projectId),
+    queryKey: favoritesOnly ? qk.favorites(projectId) : qk.recommendations(projectId),
+    queryFn: () => favoritesOnly ? listFavorites(projectId) : listRecommendations(projectId),
   });
 
   const discoverMut = useMutation({
-    mutationFn: () => listRecommendations(projectId, { discover: true }),
+    mutationFn: async () => {
+      await queryClient.cancelQueries({ queryKey: qk.recommendations(projectId) });
+      return listRecommendations(projectId, { discover: true });
+    },
     onSuccess: (items) => {
       queryClient.setQueryData(qk.recommendations(projectId), items);
-      pushToast(`已发现并同步 ${items.length} 条真实出处推荐资源`, 'success');
+      setChannel('all'); setSearchText(''); setSelectedTag(null); setExpandedSummaries({});
+      pushToast(`已刷新全部推荐，共 ${items.length} 条资源`, 'success');
     },
     onError: (err) => {
       const action = classifyApiError(err);
@@ -101,29 +103,22 @@ export function RecommendationsPage() {
   });
 
   const adoptMut = useMutation({
-    mutationFn: ({ id, target }: { id: string; target: 'literature' | 'compare' | 'schedule' }) => {
+    mutationFn: ({ id }: { id: string }) => {
       setAdoptingId(id);
-      return adoptRecommendation(projectId, id, target);
+      return favoriteRecommendation(projectId, id);
     },
-    onSuccess: (updated, { target }) => {
+    onSuccess: (updated) => {
+      queryClient.setQueryData<RecommendationItem[]>(qk.recommendations(projectId), (items) =>
+        items?.map((item) => item.id === updated.id ? { ...item, favorited: true } : item),
+      );
       void queryClient.invalidateQueries({ queryKey: qk.recommendations(projectId) });
-      void queryClient.invalidateQueries({ queryKey: qk.papers(projectId) });
-      void queryClient.invalidateQueries({ queryKey: qk.schedule(projectId) });
-      void queryClient.invalidateQueries({ queryKey: qk.scheduleVersions(projectId) });
-      void queryClient.invalidateQueries({ queryKey: qk.planningStagesDraft(projectId) });
-      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
-      const destination = { schedule: '排期', literature: '文献库', compare: '对比表' }[target];
-      pushToast(`已将「${updated.title}」加入${destination}`, 'success');
-      if (target === 'compare' && updated.adopted_paper_id) {
-        openPaper(updated.adopted_paper_id, target);
-      }
+      void queryClient.invalidateQueries({ queryKey: qk.favorites(projectId) });
+      pushToast(`已收藏「${updated.title}」`, 'success');
     },
     onError: (err) => {
       const action = classifyApiError(err);
       pushToast(
-        action.kind === 'error_state' || action.kind === 'toast' || action.kind === 'not_implemented'
-          ? action.message
-          : '该条目正在处理或采纳失败，请稍后重试',
+        action.kind === 'error_state' ? action.message : '收藏失败，请稍后重试',
         'error',
       );
     },
@@ -135,15 +130,16 @@ export function RecommendationsPage() {
   const deleteMut = useMutation({
     mutationFn: ({ id }: { id: string; title: string }) => {
       setDeletingId(id);
-      return deleteRecommendation(projectId, id);
+      return favoritesOnly ? removeFavorite(projectId, id) : deleteRecommendation(projectId, id);
     },
     onSuccess: (_res, vars) => {
       queryClient.setQueryData<RecommendationItem[]>(
-        qk.recommendations(projectId),
+        favoritesOnly ? qk.favorites(projectId) : qk.recommendations(projectId),
         (prev) => (prev ?? []).filter((item) => item.id !== vars.id),
       );
       void queryClient.invalidateQueries({ queryKey: qk.recommendations(projectId) });
-      pushToast(`已删除推荐「${vars.title}」`, 'success');
+      void queryClient.invalidateQueries({ queryKey: qk.favorites(projectId) });
+      pushToast(`${favoritesOnly ? '已取消收藏' : '已移出推荐'}「${vars.title}」`, 'success');
     },
     onError: (err) => {
       const action = classifyApiError(err);
@@ -233,13 +229,18 @@ export function RecommendationsPage() {
       <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">
-            学术分享与相关推荐
+            {favoritesOnly ? '我的收藏' : '学术分享与相关推荐'}
           </h1>
           <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
-            围绕当前课题汇聚前沿论文、跨领域同技术借鉴文献与科研绘图/调优官方教程，支持直达原文与一键采纳
+            {favoritesOnly ? '保存喜欢的论文与教程，推荐刷新后仍可在此查看。' : '围绕当前课题发现真实论文与技术教程，点击收藏即可保存至收藏栏。'}
           </p>
         </div>
-        <button
+        <div className="flex items-center gap-2">
+        <button type="button" onClick={() => { setChannel('all'); setSearchText(''); setSelectedTag(null); navigate(`/student/${projectId}/${favoritesOnly ? 'recommendations' : 'favorites'}`); }}
+          className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-2 text-[12.5px]">
+          <Bookmark className="h-4 w-4" />{favoritesOnly ? '返回推荐' : '收藏栏'}
+        </button>
+        {!favoritesOnly && <button
           type="button"
           disabled={discoverMut.isPending}
           onClick={() => discoverMut.mutate()}
@@ -247,7 +248,8 @@ export function RecommendationsPage() {
         >
           <Sparkles className="h-3.5 w-3.5" />
           {discoverMut.isPending ? '正在检索真实文献与教程…' : '发现更多真实资源'}
-        </button>
+        </button>}
+        </div>
       </div>
 
       {/* 真实出处保障提示条 */}
@@ -259,7 +261,7 @@ export function RecommendationsPage() {
             所有论文标题、出处、日期与原文/教程链接均严格源自 arXiv / Semantic Scholar / 官方文档，绝不编造。
           </span>
         </div>
-        {hasUnlinkedSeedItems && (
+        {hasUnlinkedSeedItems && !favoritesOnly && (
           <button
             type="button"
             disabled={discoverMut.isPending}
@@ -331,15 +333,13 @@ export function RecommendationsPage() {
       {/* 分享流卡片列表 */}
       {filteredRecs.length === 0 ? (
         <EmptyState
-          title="当前筛选条件下暂无推荐条目"
-          description="可切换上方频道、清空搜索词，或点击右上角「发现更多真实资源」拉取最新真实论文与技术教程。"
+          title={favoritesOnly ? '暂无符合条件的收藏' : '当前筛选条件下暂无推荐条目'}
+          description={favoritesOnly ? '在相关推荐中点击「收藏」，喜欢的论文和教程就会保存在这里。' : '可切换频道、清空搜索词，或点击「发现更多真实资源」刷新全部推荐。'}
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {filteredRecs.map((r) => {
             const meta = resolveCardMeta(r);
-            const paperId = r.adopted_paper_id;
-            const paperTarget = r.adopt_target === 'compare' ? 'compare' : 'literature';
             const hasLink = isSafeExternalUrl(r.source_url);
             const summaryText = r.summary?.trim() ?? '';
             const isLongSummary = summaryText.length > 120;
@@ -434,7 +434,7 @@ export function RecommendationsPage() {
                   )}
                 </div>
 
-                {/* 底部操作栏：真实原文/教程外链 + 一键采纳 */}
+                {/* 底部操作栏：原文/教程链接与收藏 */}
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] pt-3">
                   {hasLink ? (
                     <a
@@ -448,7 +448,7 @@ export function RecommendationsPage() {
                     </a>
                   ) : (
                     <span className="text-[11.5px] text-[var(--muted)]">
-                      内置演示条目 · 需手动确认采纳
+                      内置演示条目
                     </span>
                   )}
 
@@ -456,29 +456,26 @@ export function RecommendationsPage() {
                     <button
                       type="button"
                       disabled={isThisAdopting || isThisDeleting}
-                      title="删除这条不想要的推荐（不会删除已加入课题的文献或排期）"
+                      title={favoritesOnly ? '取消收藏这条资源' : '移出当前推荐列表'}
                       onClick={() => deleteMut.mutate({ id: r.id, title: r.title })}
                       className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px] text-[var(--muted)] transition-colors hover:border-[#e5b4b4] hover:bg-[#fdf2f2] hover:text-[var(--crimson)] disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      <span>{isThisDeleting ? '删除中…' : '删除'}</span>
+                      <span>{isThisDeleting ? '处理中…' : favoritesOnly ? '取消收藏' : '移出推荐'}</span>
                     </button>
 
-                    <button
+                    {!favoritesOnly && <button
                       type="button"
-                      disabled={(r.adopted && !paperId) || isThisAdopting || isThisDeleting}
-                      onClick={() => {
-                        if (paperId) openPaper(paperId, paperTarget);
-                        else adoptMut.mutate({ id: r.id, target: r.adopt_target });
-                      }}
+                      disabled={r.favorited || isThisAdopting || isThisDeleting}
+                      onClick={() => adoptMut.mutate({ id: r.id })}
                       className={`rounded-[6px] border px-3 py-1 text-[12px] font-medium ${
-                        r.adopted
+                        r.favorited
                           ? 'border-[var(--line-strong)] bg-white text-[var(--ink)]'
                           : 'border-[var(--primary-navy)] bg-[var(--primary-navy)] text-white hover:bg-[#163a69] disabled:opacity-60'
                       }`}
                     >
-                      {paperId ? (paperTarget === 'compare' ? '查看对比表' : '在文献库查看') : r.adopted ? '已加入课题' : isThisAdopting ? '正在加入…' : r.action_label}
-                    </button>
+                      {r.favorited ? '已收藏' : isThisAdopting ? '收藏中…' : '收藏'}
+                    </button>}
                   </div>
                 </div>
               </article>

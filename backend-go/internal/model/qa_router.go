@@ -1,15 +1,18 @@
 package model
 
 type QASession struct {
-	ID        string `gorm:"column:id;primaryKey" json:"id"`
-	ProjectID string `gorm:"column:project_id" json:"project_id"`
-	Title     string `gorm:"column:title" json:"title"`
-	UpdatedAt string `gorm:"column:updated_at" json:"updated_at"`
+	Archived  bool    `gorm:"column:archived" json:"archived"`
+	DeletedAt *string `gorm:"column:deleted_at" json:"-"`
+	ID        string  `gorm:"column:id;primaryKey" json:"id"`
+	ProjectID string  `gorm:"column:project_id" json:"project_id"`
+	Title     string  `gorm:"column:title" json:"title"`
+	UpdatedAt string  `gorm:"column:updated_at" json:"updated_at"`
 }
 
 func (QASession) TableName() string { return "qa_sessions" }
 
 type QAMessage struct {
+	ErrorMessage    string   `gorm:"column:error_message" json:"error_message"`
 	ID              string   `gorm:"column:id;primaryKey" json:"id"`
 	ProjectID       string   `gorm:"column:project_id" json:"project_id"`
 	SessionID       string   `gorm:"column:session_id" json:"session_id"`

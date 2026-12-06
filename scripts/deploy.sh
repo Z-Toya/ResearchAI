@@ -6,7 +6,8 @@
 #   scripts/deploy.sh --fast          # 跳过类型检查，只构建
 #   scripts/deploy.sh --skip-frontend # 只更新后端与 RAG 镜像
 #   scripts/deploy.sh --skip-backup   # 不备份（不建议：部署前是数据最脆弱的时刻）
-#   scripts/deploy.sh --rollback      # 回滚到上一次部署前的镜像
+#   scripts/deploy.sh --rollback      # 恢复部署前数据库备份、镜像与前端（停服操作）
+#   scripts/deploy.sh --rollback --data-backup <归档> # 为旧部署记录显式指定部署前备份
 #
 # 退出码：0 成功；1 前置检查失败；2 构建失败；3 健康检查失败（已打印回滚命令）。
 
@@ -23,6 +24,7 @@ DO_FRONTEND=1
 DO_BACKUP=1
 FAST=0
 ROLLBACK=0
+DATA_BACKUP=""
 
 die() { printf '[FAIL] %s\n' "$*" >&2; exit "${2:-1}"; }
 info() { printf '[ .. ] %s\n' "$*"; }
@@ -56,6 +58,7 @@ while [ $# -gt 0 ]; do
 	--skip-frontend) DO_FRONTEND=0 ;;
 	--skip-backup) DO_BACKUP=0 ;;
 	--rollback) ROLLBACK=1 ;;
+	--data-backup) DATA_BACKUP=${2:?需要部署前归档路径}; shift ;;
 	--health-timeout) HEALTH_TIMEOUT=${2:?需要秒数}; shift ;;
 	-h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	*) die "未知参数：$1" ;;
@@ -90,6 +93,21 @@ if [ "$ROLLBACK" = "1" ]; then
 	PREV_RAG=$(sed -n 's/^prev_rag_image=//p' "$STATE")
 	[ -n "$PREV_GO" ] || die "部署记录里没有上一版 go 镜像"
 	command -v docker >/dev/null 2>&1 || die "找不到 docker"
+	if [ -z "$DATA_BACKUP" ]; then
+		DATA_BACKUP=$(sed -n 's/^prev_data_backup=//p' "$STATE")
+		[ -z "$DATA_BACKUP" ] || DATA_BACKUP="$ROOT/$DATA_BACKUP"
+	fi
+	[ -n "$DATA_BACKUP" ] && [ -f "$DATA_BACKUP" ] ||
+		die "缺少部署前数据备份，拒绝仅回滚程序；请用 --data-backup 指定旧版归档（v10库不能交给v9程序）"
+	docker image inspect "$PREV_GO" >/dev/null 2>&1 || die "旧程序镜像不存在，拒绝恢复数据" 2
+	if [ -n "$PREV_RAG" ]; then
+		docker image inspect "$PREV_RAG" >/dev/null 2>&1 || die "旧RAG镜像不存在，拒绝恢复数据" 2
+	fi
+	# Validate the archive, back up current data, stop writers and restore data first.
+	# No old application may be started against the newer schema.
+	info "恢复部署前数据；升级后的新增数据将保存在恢复前安全备份中"
+	"$ROOT/scripts/restore.sh" "$DATA_BACKUP" --no-start ||
+		die "数据恢复失败，拒绝启动旧程序；请检查恢复输出与安全备份" 2
 	info "回滚 go 镜像：$PREV_GO -> $GO_IMAGE"
 	docker tag "$PREV_GO" "$GO_IMAGE" || die "回滚失败：镜像 $PREV_GO 已不存在" 2
 	if [ -n "$PREV_RAG" ]; then
@@ -108,7 +126,7 @@ if [ "$ROLLBACK" = "1" ]; then
 	fi
 	compose up -d --no-build || die "容器重启失败" 2
 	wait_healthy || exit 3
-	ok "已回滚到上一次部署前的镜像与前端产物"
+	ok "已恢复部署前数据库、镜像与前端产物"
 	exit 0
 fi
 
@@ -152,7 +170,15 @@ EOF
 # ---------- 备份 ----------
 if [ "$DO_BACKUP" = "1" ]; then
 	info "部署前备份…"
-	"$ROOT/scripts/backup.sh" || die "备份失败，已中止部署（确认可丢弃备份后加 --skip-backup）" 2
+	BACKUP_PATH_FILE="$ROOT/.runtime/deploy-backup-path"
+	"$ROOT/scripts/backup.sh" --path-file "$BACKUP_PATH_FILE" || die "备份失败，已中止部署" 2
+	PRE_DEPLOY_ARCHIVE=$(cat "$BACKUP_PATH_FILE")
+	[ -f "$PRE_DEPLOY_ARCHIVE" ] || die "备份结果不存在，已中止部署" 2
+	# Pin the rollback archive outside the rotating backup directory.
+	PINNED_BACKUP=".runtime/rollback-data/$(basename "$PRE_DEPLOY_ARCHIVE")"
+	mkdir -p "$ROOT/.runtime/rollback-data"
+	( umask 077; cp "$PRE_DEPLOY_ARCHIVE" "$ROOT/$PINNED_BACKUP" ) || die "固定回滚备份失败" 2
+	printf 'prev_data_backup=%s\n' "$PINNED_BACKUP" >>"$STATE"
 else
 	warn "已跳过部署前备份"
 fi

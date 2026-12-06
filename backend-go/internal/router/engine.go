@@ -51,17 +51,17 @@ type AttemptLog struct {
 
 // DispatchResult aggregates all attempts of a single call (primary + optional backup).
 type DispatchResult struct {
-	Text          string
-	Tier          string
-	UsedFallback  bool
-	IsMock        bool
-	TokensIn      *int
-	TokensOut     *int
-	CostCNY       *float64
-	CostComplete  bool
-	LatencyMS     int64
-	Attempts      []AttemptLog
-	Err           error
+	Text         string
+	Tier         string
+	UsedFallback bool
+	IsMock       bool
+	TokensIn     *int
+	TokensOut    *int
+	CostCNY      *float64
+	CostComplete bool
+	LatencyMS    int64
+	Attempts     []AttemptLog
+	Err          error
 }
 
 // Engine coordinates classification, primary/backup failover, and per-attempt cost logging.
@@ -352,6 +352,7 @@ type SimulateStep struct {
 }
 
 type SimulateResponse struct {
+	Analysis        *RouteAnalysis `json:"analysis,omitempty"`
 	Scenario        string         `json:"scenario"`
 	Title           string         `json:"title"`
 	LevelLabel      string         `json:"level_label"`

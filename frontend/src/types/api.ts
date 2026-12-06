@@ -62,6 +62,8 @@ export interface QaStreamRequest {
 export type TraceStepStatus = 'running' | 'done' | 'fallback';
 
 export interface QaTraceEvent {
+  session_id?: string;
+  message_id?: string;
   step: 1 | 2 | 3 | 4;
   name: string;
   status: TraceStepStatus;
@@ -80,6 +82,7 @@ export interface QaCitationsEvent {
 }
 
 export interface QaDoneEvent {
+  error_message?: string;
   status: QaDoneStatus;
   code?: number;
   session_id: string;

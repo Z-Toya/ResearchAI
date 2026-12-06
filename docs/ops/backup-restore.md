@@ -159,6 +159,32 @@ python tests/ops/test_ops.py        # 16 条断言，约 1 分钟，不需要 do
 
 ## 七、常见故障
 
+### v9 → v10 升级后的完整回滚
+
+数据库升级到v10后，v9程序会因 `unsupported schema version` 拒绝启动。因此回滚必须恢复**升级前的数据库与配套文件**，不能只换旧镜像、旧页面或手工调低 `schema_migrations`。恢复会撤回升级后的业务写入，应先安排维护窗口，保留这些写入的安全备份。
+
+正常执行 `scripts/deploy.sh` 时，脚本将部署前归档固定保存在 `.runtime/rollback-data/`，并在 `.runtime/deploy-state` 记录 `prev_data_backup`；这份归档不受普通备份目录轮转影响。该目录含私有数据与配置，应限制访问并与镜像回滚点一起保管。使用 `--skip-backup` 的部署没有自动数据回滚点。
+
+```bash
+# 正常部署：保存部署前数据库、原件、索引、配置、旧镜像与页面
+scripts/deploy.sh
+
+# 维护窗口执行：校验备份、备份当前数据、停服恢复旧数据、恢复旧程序与页面、健康检查
+scripts/deploy.sh --rollback
+
+# 旧部署记录没有prev_data_backup时，显式提供确定属于升级前的归档
+scripts/deploy.sh --rollback --data-backup <pre_upgrade_archive.tar.gz>
+
+# 合并/部署前，先在独立空目录做数据恢复演练，不停任何现有服务
+scripts/restore.sh <pre_upgrade_archive.tar.gz> --target <isolated_restore_directory>
+```
+
+回滚流程只使用已有SQLite备份恢复能力，不提供PostgreSQL自动降级。缺少备份、旧镜像不存在、归档校验失败、安全备份或停服失败时，脚本非零退出；数据恢复失败后不会启动旧程序。镜像、数据库、前端和配置必须作为同一回滚点核对；`.env`快照及数据目录外的私有节点文件不会自动覆盖，应人工比对。
+
+隔离演练应检查：恢复后最大迁移版本为9，v10新增字段/收藏表不存在，旧课题/消息和原件仍在；v10期间的新写入能在恢复前安全备份中找到。然后用真实旧版程序检查启动、会话读取与引用回跳。`tests/ops/test_ops.py` 使用真实001～010迁移SQL与SQLite文件演练v9备份→v10→恢复v9，同时验证停服先于旧程序启动、旧PDF/页面恢复、缺归档拒绝回滚；Docker/健康服务使用测试桩，此测试不等同于已在部署主机完成真实容器恢复验收。
+
+### 常见故障表
+
 | 现象 | 排查 |
 | --- | --- |
 | `backup.sh` 报 `DATA_ROOT 未设置` | 先 `make init-local`，或显式 `DATA_ROOT=<数据根目录> scripts/backup.sh` |

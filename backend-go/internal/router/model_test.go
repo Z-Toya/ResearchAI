@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"researchai/internal/config"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,10 @@ func TestOpenAIStream(t *testing.T) {
 		{"reasoner_thinking", "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking...\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n", 200, true, false},
 		{"unreported", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n", 200, false, false},
 		{"interrupted", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n", 200, false, true},
+		{"null error", "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n", 200, false, false},
+		{"stop without sentinel", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\n", 200, true, false},
+		{"empty heartbeat", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: \n\ndata: [DONE]\n\n", 200, false, false},
+		{"malformed after content", "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: {bad}\n\n", 200, false, true},
 		{"throttled", "", 429, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -45,6 +50,42 @@ func TestOpenAIStream(t *testing.T) {
 				t.Fatal(text)
 			}
 		})
+	}
+}
+
+func TestTruncatedStreamDrainsUsageWithoutCompletingOrAppending(t *testing.T) {
+	for _, reason := range []string{"length", "content_filter"} {
+		for _, tail := range []string{"usage_done", "usage_eof", "no_usage", "malformed_tail"} {
+			t.Run(reason+"/"+tail, func(t *testing.T) {
+				body := `data: {"choices":[{"delta":{"content":"partial"}}]}` + "\n\n" +
+					`data: {"choices":[{"delta":{},"finish_reason":"` + reason + `"}]}` + "\n\n"
+				if strings.HasPrefix(tail, "usage_") {
+					body += `data: {"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":7}}` + "\n\n"
+					body += `data: {"choices":[{"delta":{"content":"must not append"},"finish_reason":"stop"}]}` + "\n\n"
+				}
+				if tail == "usage_done" || tail == "no_usage" {
+					body += "data: [DONE]\n\n"
+				}
+				if tail == "malformed_tail" {
+					body += "data: {bad}\n\n"
+				}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
+				defer srv.Close()
+				ch := Channel{HTTP: srv.Client()}
+				text := ""
+				usage, err := ch.streamEndpoint(context.Background(), config.Endpoint{BaseURL: srv.URL, Model: "fixture", Key: "test"}, "primary", "", "test", func(s string) error { text += s; return nil })
+				if err == nil || !strings.Contains(err.Error(), reason) || errors.Is(err, ErrTemporary) || text != "partial" {
+					t.Fatalf("text=%q usage=%+v err=%v", text, usage, err)
+				}
+				if strings.HasPrefix(tail, "usage_") {
+					if usage == nil || usage.In != 42 || usage.Out != 7 {
+						t.Fatalf("usage=%+v", usage)
+					}
+				} else if usage != nil {
+					t.Fatalf("invented usage: %+v", usage)
+				}
+			})
+		}
 	}
 }
 

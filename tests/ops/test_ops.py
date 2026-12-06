@@ -32,6 +32,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tarfile
+from contextlib import closing
 import threading
 import time
 from pathlib import Path
@@ -61,6 +63,9 @@ def run(cmd, env=None, cwd=None):
     merged = os.environ.copy()
     merged.update(env or {})
     merged.setdefault("PYTHONIOENCODING", "utf-8")
+    # Windows searches System32 before a child-only PATH and can accidentally
+    # launch WSL's bash.exe. Resolve the intended executable explicitly.
+    cmd = [shutil.which(cmd[0], path=merged.get("PATH")) or cmd[0]] + list(cmd[1:])
     proc = subprocess.run(cmd, env=merged, cwd=cwd, capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
     output = (proc.stdout or "") + (proc.stderr or "")
@@ -259,16 +264,16 @@ class Sandbox(object):
         )
 
         docker = self.bin / "docker"
-        docker.write_text(DOCKER_STUB, encoding="utf-8")
+        docker.write_bytes(DOCKER_STUB.encode("utf-8"))
         docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
         npm = self.bin / "npm"
-        npm.write_text(NPM_STUB, encoding="utf-8")
+        npm.write_bytes(NPM_STUB.encode("utf-8"))
         npm.chmod(npm.stat().st_mode | stat.S_IEXEC)
 
     def env(self, **extra):
         self.docker_log.write_text("", encoding="utf-8")
         base = {
-            "PATH": "{}:{}".format(self.bin, os.environ.get("PATH", "")),
+            "PATH": "{}{}{}".format(self.bin, os.pathsep, os.environ.get("PATH", "")),
             "PYTHON": sys.executable,
             "TMPDIR": str(self.dir / "tmp"),
             "STUB_DOCKER_LOG": str(self.docker_log),
@@ -611,6 +616,14 @@ def test_drill_sse(box, state):
 
 def test_deploy_port_and_dist_rollback(box, state):
     box.reset()
+    db_path = box.data / "db" / "research_ai.db"
+    db_path.unlink()
+    with closing(sqlite3.connect(str(db_path))) as db:
+        for migration in sorted((SCRIPTS.parent / "backend-go" / "migrations").glob("*.sql")):
+            if int(migration.name.split("_", 1)[0]) <= 9:
+                db.executescript(migration.read_text(encoding="utf-8"))
+        db.executescript("INSERT INTO users(id,login_name,name,role) VALUES('u1','u1','student','student'); INSERT INTO projects(id,code,student_id,name) VALUES('p1','P1','u1','project')")
+        db.executescript("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY); INSERT INTO schema_migrations VALUES(9)")
     (box.repo / "frontend" / "dist" / "index.html").write_text("v1", encoding="utf-8")
     (box.repo / ".env").write_text(
         "DATA_ROOT={}\nSQLITE_PATH={}\nDB_NAME=research_ai.db\nBACKUP_DIR={}\nHTTP_PORT={}\nHTTP_BIND=127.0.0.1\n".format(
@@ -625,11 +638,48 @@ def test_deploy_port_and_dist_rollback(box, state):
            "rc={} hits={}\n{}".format(rc, state.health_hits, out))
     report("D1 部署后页面为新版本", page == "v2", "page={}".format(page))
 
+    # Simulate the new release's migration and new writes. Rollback must restore the
+    # pre-deployment archive, rather than merely lower the recorded schema version.
+    with closing(sqlite3.connect(str(db_path))) as db:
+        db.executescript((SCRIPTS.parent / "backend-go" / "migrations" / "010_sessions_favorites.sql").read_text(encoding="utf-8"))
+        db.executescript("INSERT INTO schema_migrations VALUES(10); CREATE TABLE v10_only(id TEXT); INSERT INTO v10_only VALUES('new-data')")
+    (box.data / "uploads" / "proj-0" / "paper-0.pdf").write_bytes(b"new-version-pdf")
+
     rc, out = run(["bash", str(box.repo / "scripts" / "deploy.sh"), "--rollback",
                    "--skip-frontend"], box.env(**env))
     page = (box.repo / "frontend" / "dist" / "index.html").read_text(encoding="utf-8")
     report("D2 --rollback 同时恢复前端产物", rc == 0 and page == "v1",
            "rc={} page={}\n{}".format(rc, page, out))
+    with closing(sqlite3.connect(str(db_path))) as db:
+        version = db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+        new_table = db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='v10_only'").fetchone()[0]
+    calls = box.docker_calls()
+    report("D3 --rollback 真实恢复v9旧库，移除v10新增表与新增数据", rc == 0 and version == 9 and new_table == 0, out)
+    report("D4 数据恢复后才启动旧程序", any(x.startswith("compose stop ") for x in calls) and
+           calls.index(next(x for x in calls if x.startswith("compose stop "))) < calls.index("compose up -d --no-build"), str(calls))
+    report("D5 同时恢复旧版PDF", (box.data / "uploads" / "proj-0" / "paper-0.pdf").read_bytes() == b"%PDF-1.4 seed", out)
+
+    # Safety backups must preserve writes made after migration for later recovery.
+    found_v10_backup = False
+    for archive in box.backups.glob("researchai-*.tar.gz"):
+        with tarfile.open(str(archive)) as tf:
+            member = next((m for m in tf.getmembers() if m.name.endswith("/db/research_ai.db")), None)
+            if member:
+                temp_db = box.dir / "safety-check.db"
+                temp_db.write_bytes(tf.extractfile(member).read())
+                with closing(sqlite3.connect(str(temp_db))) as db:
+                    found_v10_backup |= db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 10
+    report("D6 恢复前安全备份保留v10新增数据", found_v10_backup)
+
+
+def test_rollback_requires_database_archive(box):
+    box.reset()
+    state_file = box.repo / ".runtime" / "deploy-state"
+    state_file.parent.mkdir(exist_ok=True)
+    state_file.write_text("prev_go_image=old-go\nprev_rag_image=old-rag\n", encoding="utf-8")
+    before = box.snapshot()
+    rc, out = run(["bash", str(box.repo / "scripts" / "deploy.sh"), "--rollback"], box.env())
+    report("D7 缺少旧库备份时拒绝只回滚镜像", rc != 0 and before == box.snapshot() and not box.docker_calls(), out)
 
 
 def main():
@@ -656,6 +706,7 @@ def main():
         test_restore_live_no_start_keeps_services_down(box, state)
         test_drill_sse(box, state)
         test_deploy_port_and_dist_rollback(box, state)
+        test_rollback_requires_database_archive(box)
     finally:
         server.shutdown()
         if not VERBOSE:

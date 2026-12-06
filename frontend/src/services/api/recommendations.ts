@@ -1,6 +1,18 @@
 import { apiFetch } from '@/services/http';
 import type { RecommendationItem } from '@/types/domain';
 
+export function listFavorites(projectId: string): Promise<RecommendationItem[]> {
+  return apiFetch(`/api/v1/projects/${projectId}/favorites`, { projectId });
+}
+
+export function favoriteRecommendation(projectId: string, recId: string): Promise<RecommendationItem> {
+  return apiFetch(`/api/v1/projects/${projectId}/recommendations/${recId}/favorite`, { method: 'POST', projectId });
+}
+
+export function removeFavorite(projectId: string, recId: string) {
+  return apiFetch(`/api/v1/projects/${projectId}/favorites/${recId}`, { method: 'DELETE', projectId });
+}
+
 export function listRecommendations(
   projectId: string,
   options?: { discover?: boolean },

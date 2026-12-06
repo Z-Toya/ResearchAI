@@ -30,6 +30,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PYTHON=${PYTHON:-python3}
 KEEP=7
 DRY_RUN=0
+PATH_FILE=""
 SKIP_INDEXES=${SKIP_INDEXES:-0}
 
 die() { printf '[FAIL] %s\n' "$*" >&2; exit "${2:-1}"; }
@@ -40,6 +41,7 @@ warn() { printf '[WARN] %s\n' "$*"; }
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--dry-run) DRY_RUN=1 ;;
+	--path-file) PATH_FILE=${2:?--path-file 需要文件路径}; shift ;;
 	--keep) KEEP=${2:?--keep 需要数字}; shift ;;
 	--skip-indexes) SKIP_INDEXES=1 ;;
 	-h | --help)
@@ -225,12 +227,17 @@ info "写入临时归档…"
 ( cd "$BACKUP_DIR" && tar -tzf "$PART_NAME" >/dev/null 2>&1 ) ||
 	die "归档自检失败（gzip/tar 损坏），已保留原数据不动" 2
 # 目录在 tar 列表里带尾部斜杠（./db/），文件不带，所以分开匹配。
-member() { ( cd "$BACKUP_DIR" && tar -tzf "$PART_NAME" ) | grep -qE "$1"; }
+# Consume the complete listing: grep -q can close the pipe early and cause tar
+# to fail with SIGPIPE under pipefail even when the requested member exists.
+member() { ( cd "$BACKUP_DIR" && tar -tzf "$PART_NAME" ) | grep -E "$1" >/dev/null; }
 member '^\./db/?$' || die "归档缺少 db 目录，拒绝发布" 2
 member '^\./SHA256SUMS$' || die "归档缺少校验和清单，拒绝发布" 2
 member '^\./MANIFEST$' || die "归档缺少 MANIFEST，拒绝发布" 2
 
 mv "$BACKUP_DIR/$PART_NAME" "$BACKUP_DIR/$ARCH_NAME"
+if [ -n "$PATH_FILE" ]; then
+	( umask 077; printf '%s\n' "$ARCHIVE" >"$PATH_FILE" )
+fi
 ( cd "$BACKUP_DIR" && chmod 600 "$ARCH_NAME" 2>/dev/null || true )
 ok "归档已生成：${ARCHIVE}（$(du -h "$ARCHIVE" | cut -f1)）"
 

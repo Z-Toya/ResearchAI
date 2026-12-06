@@ -53,6 +53,8 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
   const unregisterRef = useRef<(() => void) | null>(null);
   const textBufferRef = useRef('');
   const rafIdRef = useRef<number | null>(null);
+  const resolvedSessionRef = useRef<string | null>(null);
+  const contextRef = useRef({ projectId, sessionId });
 
   const flushBufferedText = useCallback(() => {
     rafIdRef.current = null;
@@ -76,10 +78,21 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
     }
     setStreamState((prev) =>
       prev.status === 'streaming'
-        ? { ...prev, status: 'cancelled', error_message: '已取消本次生成' }
+        ? { ...prev, content: textBufferRef.current, status: 'cancelled', error_message: '已取消本次生成' }
         : prev,
     );
   }, []);
+
+  useEffect(() => {
+    const previous = contextRef.current;
+    if (previous.projectId !== projectId || (previous.sessionId !== sessionId && resolvedSessionRef.current !== (sessionId ?? null))) {
+      cancel();
+      textBufferRef.current = '';
+      setStreamState(INITIAL_STATE);
+    }
+    contextRef.current = { projectId, sessionId };
+    resolvedSessionRef.current = sessionId ?? null;
+  }, [cancel, projectId, sessionId]);
 
   useEffect(() => {
     return () => {
@@ -118,7 +131,7 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
       setStreamState({
         status: 'streaming',
         client_request_id: clientRequestId,
-        session_id: sessionId ?? null,
+        session_id: resolvedSessionRef.current,
         query: trimmed,
         scope: opts.scope,
         model_tier_override: opts.model_tier_override,
@@ -137,10 +150,12 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
             scope: opts.scope,
             model_tier_override: opts.model_tier_override,
             client_request_id: clientRequestId,
-            session_id: sessionId ?? undefined,
+            session_id: resolvedSessionRef.current ?? undefined,
           },
           {
             onTrace: (traceEvent) => {
+              if (controller.signal.aborted || abortRef.current !== controller) return;
+              if (traceEvent.session_id) resolvedSessionRef.current = traceEvent.session_id;
               setStreamState((prev) => {
                 const idx = prev.trace.findIndex((t) => t.step === traceEvent.step);
                 const nextTrace = [...prev.trace];
@@ -150,10 +165,11 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
                   nextTrace.push(traceEvent);
                   nextTrace.sort((a, b) => a.step - b.step);
                 }
-                return { ...prev, trace: nextTrace };
+                return { ...prev, session_id: traceEvent.session_id || prev.session_id, trace: nextTrace };
               });
             },
             onDelta: ({ text }) => {
+              if (controller.signal.aborted || abortRef.current !== controller) return;
               textBufferRef.current += text;
               if (rafIdRef.current === null && typeof requestAnimationFrame !== 'undefined') {
                 rafIdRef.current = requestAnimationFrame(flushBufferedText);
@@ -162,12 +178,15 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
               }
             },
             onCitations: ({ citations }) => {
+              if (controller.signal.aborted || abortRef.current !== controller) return;
               setStreamState((prev) => ({
                 ...prev,
                 citations,
               }));
             },
             onDone: (doneEvent) => {
+              if (controller.signal.aborted || abortRef.current !== controller) return;
+              resolvedSessionRef.current = doneEvent.session_id;
               if (rafIdRef.current !== null) {
                 cancelAnimationFrame(rafIdRef.current);
                 rafIdRef.current = null;
@@ -188,7 +207,7 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
                 done_meta: doneEvent,
                 error_message:
                   nextStatus === 'interrupted'
-                    ? `回答中断（错误码 ${doneEvent.code ?? 50301}）`
+                    ? doneEvent.error_message || `回答中断（错误码 ${doneEvent.code ?? 50301}）`
                     : null,
               }));
 
@@ -200,6 +219,7 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
               }
             },
             onInterrupted: (reason) => {
+              if (controller.signal.aborted || abortRef.current !== controller) return;
               if (rafIdRef.current !== null) {
                 cancelAnimationFrame(rafIdRef.current);
                 rafIdRef.current = null;
@@ -238,14 +258,14 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
           }));
         }
       } finally {
-        unregisterRef.current?.();
-        unregisterRef.current = null;
         if (abortRef.current === controller) {
+          unregisterRef.current?.();
+          unregisterRef.current = null;
           abortRef.current = null;
         }
       }
     },
-    [projectId, sessionId, flushBufferedText, pushToast, queryClient],
+    [projectId, flushBufferedText, pushToast, queryClient],
   );
 
   const regenerate = useCallback(() => {
@@ -260,9 +280,10 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
 
   const reset = useCallback(() => {
     cancel();
+    resolvedSessionRef.current = sessionId ?? null;
     textBufferRef.current = '';
     setStreamState(INITIAL_STATE);
-  }, [cancel]);
+  }, [cancel, sessionId]);
 
   return {
     streamState,

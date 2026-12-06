@@ -17,7 +17,10 @@ type ConvertedQATask struct {
 
 func readCompletedQATurn(ctx context.Context, db *gorm.DB, projectID, messageID string) (model.QAMessage, string, error) {
 	var message model.QAMessage
-	if err := db.WithContext(ctx).Where("project_id = ? AND id = ?", projectID, messageID).Take(&message).Error; err != nil {
+	if err := db.WithContext(ctx).Model(&model.QAMessage{}).
+		Joins("JOIN qa_sessions s ON s.id=qa_messages.session_id AND s.project_id=qa_messages.project_id").
+		Where("qa_messages.project_id = ? AND qa_messages.id = ? AND s.deleted_at IS NULL", projectID, messageID).
+		Select("qa_messages.*").Take(&message).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			err = NotFound("问答消息不存在")
 		}
