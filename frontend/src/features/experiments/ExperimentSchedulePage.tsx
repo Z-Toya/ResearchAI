@@ -33,9 +33,8 @@ import {
   resequenceScheduleStages,
   updateScheduleStageWeekBounds,
 } from '@/features/experiments/stageOrderUtils';
-import { DEFAULT_AI_MODEL, FALLBACK_AI_MODELS } from '@/features/planning/modelCatalog';
 import { useProjectId } from '@/hooks/useProjectId';
-import { listAIModels } from '@/services/api/ai';
+import { useAIModelSelection } from '@/hooks/useAIModelSelection';
 import { confirmFeedback, listFeedbacks } from '@/services/api/mentor';
 import { generatePlanningStages, getPlanningConfig } from '@/services/api/planning';
 import { getProjectOverview } from '@/services/api/projects';
@@ -54,7 +53,6 @@ import type {
   MentorFeedback,
   PlanStageItem,
   ScheduleResponse,
-  SelectableAIModel,
   TaskStatus,
 } from '@/types/domain';
 
@@ -104,7 +102,6 @@ export function ExperimentSchedulePage() {
   const [newProgressNote, setNewProgressNote] = useState('待开展');
   const [newQuickValidation, setNewQuickValidation] = useState('');
   const [newDetailedWork, setNewDetailedWork] = useState('');
-  const [selectedModel, setSelectedModel] = useState('');
   const [detailStageId, setDetailStageId] = useState<string | null>(null);
 
   // Mentor feedback confirmation & student position selection state
@@ -118,16 +115,7 @@ export function ExperimentSchedulePage() {
   const [fbCustomWeek, setFbCustomWeek] = useState('第5—6周');
   const [fbCustomDeliverable, setFbCustomDeliverable] = useState('');
 
-  const { data: modelsData } = useQuery({
-    queryKey: qk.aiModels(),
-    queryFn: listAIModels,
-  });
-  const models = modelsData && modelsData.length > 0 ? modelsData : FALLBACK_AI_MODELS;
-  const activeModel: SelectableAIModel =
-    models.find((m) => m.id === selectedModel) ??
-    models.find((m) => m.is_default) ??
-    models[0] ??
-    DEFAULT_AI_MODEL;
+  const { models, activeModel, setSelectedModel, modelStatus } = useAIModelSelection();
 
   const { data: planningConfig } = useQuery({
     queryKey: qk.planningConfig(projectId),
@@ -236,7 +224,7 @@ export function ExperimentSchedulePage() {
         total_weeks: 10,
         include_papers: true,
         include_notes: true,
-        model: activeModel.id,
+        model: activeModel?.id,
       }),
     onSuccess: (generatedDrafts) => {
       setDraft((prev) => {
@@ -282,7 +270,7 @@ export function ExperimentSchedulePage() {
       });
       setChangeSummary('结合科研规划细化排期进程与快速可行性验证方案');
       pushToast(
-        `已结合科研规划由 ${generatedDrafts[0]?.ai_model || activeModel.id} 细化各阶段工作进程、快速可行性验证与详细内容，确认无误请点「保存排期修订」`,
+        `已结合科研规划由 ${generatedDrafts[0]?.ai_model || activeModel?.id} 细化各阶段工作进程、快速可行性验证与详细内容，确认无误请点「保存排期修订」`,
         'success',
       );
     },
@@ -649,10 +637,12 @@ export function ExperimentSchedulePage() {
             <Cpu className="h-3.5 w-3.5 text-[var(--primary-navy)]" />
             <select
               aria-label="排期细化模型"
-              value={activeModel.id}
+              value={activeModel?.id ?? ''}
+              disabled={!activeModel}
               onChange={(e) => setSelectedModel(e.target.value)}
               className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px] font-medium text-[var(--navy-dark)]"
             >
+              {!activeModel && <option value="">{modelStatus}</option>}
               {models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}（{m.mode === 'live' ? '实时' : '模拟'}）
@@ -661,7 +651,7 @@ export function ExperimentSchedulePage() {
             </select>
             <button
               type="button"
-              disabled={aiRefineScheduleMut.isPending}
+              disabled={!activeModel || aiRefineScheduleMut.isPending}
               onClick={() => aiRefineScheduleMut.mutate()}
               className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
             >

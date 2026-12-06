@@ -12,7 +12,7 @@ export function LoginPage() {
   const pushToast = useUiStore((s) => s.pushToast);
   const setViewMode = useUiStore((s) => s.setViewMode);
 
-  const [loginName, setLoginName] = useState('student_lin');
+  const [loginName, setLoginName] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const showPresets = import.meta.env.VITE_API_MODE !== 'real' || import.meta.env.VITE_DEMO_QUICK_SWITCH === 'true';
@@ -32,7 +32,7 @@ export function LoginPage() {
         navigate('/router/pipeline');
       } else {
         setViewMode('student');
-        navigate(res.user.login_name === 'student_lin' ? '/student/proj-a/workspace' : '/student');
+        navigate('/student');
       }
     } catch {
       pushToast('登录失败，请检查账号或密码', 'error');
@@ -55,7 +55,7 @@ export function LoginPage() {
         navigate('/router/pipeline');
       } else {
         setViewMode('student');
-        navigate('/student/proj-a/workspace');
+        navigate('/student');
       }
     } catch {
       pushToast('演示账号切换失败', 'error');

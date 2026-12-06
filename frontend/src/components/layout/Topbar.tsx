@@ -108,7 +108,7 @@ export function Topbar({
   const handleOpenStudentFeedback = (fb: MentorFeedback) => {
     dismissStudentFeedbackPopup(fb.id);
     setStudentFbMenuOpen(false);
-    navigate(`/student/${projectId || 'proj-a'}/experiments/schedule?feedback=${fb.id}`);
+    if (projectId) navigate(`/student/${projectId}/experiments/schedule?feedback=${fb.id}`);
   };
 
   const handleOpenNotice = (notice: MentorSubmissionNotification) => {
@@ -141,7 +141,7 @@ export function Topbar({
     } else if (nextMode === 'router') {
       navigate('/router/pipeline');
     } else {
-      navigate(isRealMode ? '/student' : `/student/${projectId || 'proj-a'}/workspace`);
+      navigate('/student');
     }
   };
 
@@ -305,6 +305,7 @@ export function Topbar({
               </div>
               <button
                 type="button"
+                disabled={!projectId}
                 onClick={() => openQuickQa(null)}
                 className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-3 py-1 text-[12px] font-medium text-white hover:bg-[#163a69]"
               >
@@ -411,7 +412,7 @@ export function Topbar({
               </div>
             </>
           ) : (
-            <span>离线规则分析 · 费用仅作参考</span>
+            <span>调度策略：按任务选用对应模型 · 已读章节自动缓存</span>
           )}
           {isRealMode && (
             <button

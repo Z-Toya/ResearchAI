@@ -76,7 +76,19 @@ func (a *API) simulateRouter(c *gin.Context) {
 		response.OK(c, plan)
 		return
 	}
+	if a.Cfg.Profile == "production" && (dryRun || strings.TrimSpace(body.Prompt) == "") {
+		response.Fail(c, 400, 40001, "请输入实际测试任务并发起真实模型调用")
+		return
+	}
 	simResp, promptToRun := engine.BuildSimulation(scenario, body.Prompt, dryRun)
+	if a.Cfg.Profile == "production" {
+		classification, modelSelection := simResp.Steps[1], simResp.Steps[3]
+		classification.Tag = "任务识别"
+		modelSelection.Tag = "模型通道"
+		simResp.Steps = []router.SimulateStep{classification, modelSelection}
+		simResp.SpeedLabel = ""
+		simResp.Description = ""
+	}
 
 	if dryRun {
 		response.OK(c, simResp)

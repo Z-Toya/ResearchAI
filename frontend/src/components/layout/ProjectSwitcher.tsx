@@ -16,7 +16,7 @@ export function ProjectSwitcher({ projectId }: { projectId: string }) {
   const [createOpen, setCreateOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newField, setNewField] = useState('自然语言处理 · 信息检索');
+  const [newField, setNewField] = useState('');
   const [newQuestion, setNewQuestion] = useState('');
 
   const { data: projects = [] } = useQuery({
@@ -30,9 +30,9 @@ export function ProjectSwitcher({ projectId }: { projectId: string }) {
     mutationFn: () =>
       createProject({
         name: newName.trim(),
-        field: newField.trim() || '人工智能 · 研究生课题',
-        gpu_spec: 'RTX 4090 (24GB) × 1',
-        career_goal: '算法工程就业',
+        field: newField.trim(),
+        gpu_spec: '',
+        career_goal: '',
         research_question: newQuestion.trim(),
       }),
     onSuccess: (created) => {
@@ -40,6 +40,7 @@ export function ProjectSwitcher({ projectId }: { projectId: string }) {
       void queryClient.invalidateQueries({ queryKey: qk.mentorOverview() });
       setCreateOpen(false);
       setNewName('');
+      setNewField('');
       setNewQuestion('');
       pushToast(`已新增课题「${created.name}」，导师端将同步更新`, 'success');
       navigate(`/student/${created.id}/workspace`);
@@ -84,7 +85,7 @@ export function ProjectSwitcher({ projectId }: { projectId: string }) {
       </div>
       <select
         aria-label="切换课题"
-        value={projectId}
+        value={current?.id ?? ''}
         onChange={(e) => {
           const nextId = e.target.value;
           const nextProj = projects.find((p) => p.id === nextId);
@@ -93,6 +94,7 @@ export function ProjectSwitcher({ projectId }: { projectId: string }) {
         }}
         className="w-full rounded-[6px] border border-white/15 bg-[#091424]/60 px-2 py-1.5 text-[12px] font-semibold text-white outline-none focus:border-[#56b4d3]"
       >
+        {!current && <option disabled value="">选择课题</option>}
         {projects.map((pr) => (
           <option key={pr.id} value={pr.id} className="bg-[#0f243c] text-white">
             {pr.name}
@@ -109,7 +111,7 @@ export function ProjectSwitcher({ projectId }: { projectId: string }) {
           <Plus className="h-3 w-3" />
           新建课题
         </button>
-        {projects.length > 0 && (
+        {current && (
           <button
             type="button"
             aria-label="删除当前课题"

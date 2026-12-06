@@ -26,17 +26,15 @@ const MODE_LABELS: Record<MentorMode, string> = {
 };
 
 export function MentorGuidancePage() {
-  const { projectId = 'proj-a' } = useParams<{ projectId: string }>();
+  const { projectId = '' } = useParams<{ projectId: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const pushToast = useUiStore((s) => s.pushToast);
 
-  const [targetRef, setTargetRef] = useState('实验 E02 v2.1');
+  const [targetRef, setTargetRef] = useState('');
   const [category, setCategory] = useState('实验设计');
-  const [content, setContent] = useState(
-    '请在 E03 中按单跳事实题与多跳复杂题分别统计单次响应耗时，并补充统计显著性检验。',
-  );
+  const [content, setContent] = useState('');
 
   const { data: overview } = useQuery({
     queryKey: qk.mentorOverview(),
@@ -110,9 +108,6 @@ export function MentorGuidancePage() {
         items.push(rep.title);
       }
     }
-    if (items.length === 0) {
-      return ['选题方向与开题方案', '实验 E02 v2.1', '阶段研究报告', '计划任务 E03'];
-    }
     return Array.from(new Set(items));
   }, [inspect]);
 
@@ -121,13 +116,11 @@ export function MentorGuidancePage() {
     const paramCategory = searchParams.get('category');
     if (paramTarget) {
       setTargetRef(paramTarget);
-    } else if (targetOptions[0]) {
-      setTargetRef((prev) => (prev ? prev : targetOptions[0] ?? '选题方向与开题方案'));
     }
     if (paramCategory) {
       setCategory(paramCategory);
     }
-  }, [searchParams, targetOptions]);
+  }, [searchParams]);
 
   const {
     data: feedbacks = [],
@@ -167,28 +160,8 @@ export function MentorGuidancePage() {
   };
 
   const studentOptions = useMemo(() => {
-    const raw =
-      overview && overview.students.length > 0
-        ? overview.students
-        : [
-            {
-              student_id: 'stu-lin',
-              project_id: 'proj-a',
-              student_name: '林同学',
-              project_name: '低资源场景下的检索增强问答研究',
-              related_projects: [
-                {
-                  project_id: 'proj-a',
-                  project_name: '低资源场景下的检索增强问答研究',
-                  selected_topic_title: '查询重写与轻量重排序的低算力组合优化',
-                  completion_pct: 62,
-                  is_primary: true,
-                },
-              ],
-            },
-          ];
     const seen = new Set<string>();
-    return raw.filter((item) => {
+    return (overview?.students ?? []).filter((item) => {
       const k = item.student_id || item.student_name;
       if (seen.has(k)) return false;
       seen.add(k);

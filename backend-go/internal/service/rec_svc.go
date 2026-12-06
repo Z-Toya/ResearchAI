@@ -140,6 +140,7 @@ type RecommendationService struct {
 	FixtureDir    string
 	RankReasons   ReasonRanker
 	OnlineFetcher AcademicFetcher
+	OnlineOnly    bool
 	AdoptGate     *AdoptGate
 }
 
@@ -467,7 +468,7 @@ func (s RecommendationService) ListWithOptions(ctx context.Context, projectID st
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	if (len(rows) == 0 && !recHasDismissed(s.DB, projectID)) || discover {
+	if discover || (!s.OnlineOnly && len(rows) == 0 && !recHasDismissed(s.DB, projectID)) {
 		skipTitles := make(map[string]bool, len(rows))
 		for _, r := range rows {
 			if tk := normalizeTitleKey(r.Title); tk != "" {
@@ -714,7 +715,10 @@ func (s RecommendationService) populateFromFixtures(ctx context.Context, project
 	if !ok {
 		return nil, nil
 	}
-	fixtures := s.loadFixtures()
+	var fixtures []RecommendationFixture
+	if !s.OnlineOnly {
+		fixtures = s.loadFixtures()
+	}
 	if s.OnlineFetcher != nil {
 		onlineFixtures, expandedTerms := s.OnlineFetcher.Fetch(ctx, profile)
 		if len(expandedTerms) > 0 {

@@ -16,7 +16,7 @@ import type { LiteratureGuardReport } from '@/types/domain';
 
 interface LiteratureGuardCardProps {
   guard: LiteratureGuardReport;
-  projectId?: string;
+  projectId: string;
   mode?: 'student' | 'mentor';
 }
 
@@ -28,7 +28,7 @@ interface LiteratureGuardCardProps {
  */
 export function LiteratureGuardCard({
   guard,
-  projectId = 'proj-a',
+  projectId,
   mode = 'student',
 }: LiteratureGuardCardProps) {
   const pagesRead = guard.library_pages_read_count ?? 0;

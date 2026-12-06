@@ -56,7 +56,7 @@ function statusBadge(status: TaskStatus): { label: string; tone: 'green' | 'blue
 }
 
 export function MentorInspectPage() {
-  const { projectId = 'proj-a', experimentId } = useParams<{
+  const { projectId = '', experimentId } = useParams<{
     projectId: string;
     experimentId?: string;
   }>();

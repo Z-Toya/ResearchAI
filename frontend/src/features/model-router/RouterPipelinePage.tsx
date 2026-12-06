@@ -22,13 +22,15 @@ const STEPS = [
 export function RouterPipelinePage() {
   const navigate = useNavigate();
   const [scenario, setScenario] = useState<RouterSimulateRequest['scenario']>('case-reasoning');
-  const [prompt, setPrompt] = useState(SCENARIOS[2]!.prompt);
+  const isRealMode = import.meta.env.VITE_API_MODE === 'real';
+  const [prompt, setPrompt] = useState(isRealMode ? '' : SCENARIOS[2]!.prompt);
   const simMut = useMutation({ mutationFn: simulateRouter });
   const result = simMut.data;
   const errorAction = simMut.isError ? classifyApiError(simMut.error) : null;
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    simMut.mutate({ scenario, prompt, dry_run: true, planning: { context_tokens: 0, output_tokens: 512, context_window: 8192 } });
+    if (!prompt.trim()) return;
+    simMut.mutate({ scenario, prompt: prompt.trim(), dry_run: true, planning: { context_tokens: 0, output_tokens: 512, context_window: 8192 } });
   };
 
   return (
@@ -53,7 +55,7 @@ export function RouterPipelinePage() {
         <fieldset disabled={simMut.isPending}>
           <legend className="mb-3 text-[14px] font-bold text-[var(--navy-dark)]">试一试任务分流</legend>
           <div className="mb-4 grid grid-cols-2 gap-3 xl:grid-cols-4">{SCENARIOS.map((item) => (
-            <button key={item.key} type="button" onClick={() => { setScenario(item.key); setPrompt(item.prompt); simMut.reset(); }}
+            <button key={item.key} type="button" onClick={() => { setScenario(item.key); if (!isRealMode) setPrompt(item.prompt); simMut.reset(); }}
               className={`rounded-lg border p-3 text-left text-[12px] ${scenario === item.key ? 'border-[#93b4dc] bg-[var(--primary-soft)]' : 'border-[var(--line)] bg-[var(--surface-subtle)]'}`}>{item.title}</button>
           ))}</div>
           <label className="mb-3 block text-[12px] font-semibold text-[var(--ink-secondary)]">待分析任务
@@ -64,7 +66,7 @@ export function RouterPipelinePage() {
             <button type="submit" className="inline-flex items-center gap-2 rounded-lg bg-[var(--primary-navy)] px-4 py-2 text-[13px] font-medium text-white disabled:opacity-60">
               {simMut.isPending && <Loader2 className="h-4 w-4 animate-spin" />}{simMut.isPending ? '分析中…' : '查看推荐通道'}
             </button>
-            <span className="text-[12px] text-[var(--muted)]">当前仅演示分流，不调用真实模型。</span>
+            <span className="text-[12px] text-[var(--muted)]">根据输入分析任务类型，结果可用于选择模型通道。</span>
           </div>
         </fieldset>
         {simMut.isError && <p role="alert" className="mt-3 text-[12px] text-[var(--crimson)]">{errorAction && 'message' in errorAction ? errorAction.message : '分析失败，请重试。'}</p>}
@@ -74,7 +76,7 @@ export function RouterPipelinePage() {
             ? `根据“${result.analysis.matched_hits.slice(0, 3).join('、')}”等任务特征，建议使用${TIERS[result.active_tier]}通道。`
             : `建议先使用${TIERS[result.active_tier]}通道处理此任务。`}</p>
           {result.analysis?.ambiguous && <p className="mt-1 text-[12px] text-[var(--amber)]">任务类型不够明确，可补充具体目标后再试。</p>}
-          {result.is_mock && <div className="mt-2"><StatusTag tone="neutral">演示示例</StatusTag></div>}
+          {!isRealMode && result.is_mock && <div className="mt-2"><StatusTag tone="neutral">演示示例</StatusTag></div>}
         </div>}
       </form>
     </div>

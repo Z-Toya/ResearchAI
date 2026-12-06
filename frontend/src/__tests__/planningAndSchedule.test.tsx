@@ -336,29 +336,27 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
     ).toBeInTheDocument();
   });
 
-  it('runs AI Studio inside Research Planning with selectable models, ideation, candidate/stage generation, and mock chat micro-endpoint', async () => {
+  it('runs AI Studio inside Research Planning with selectable models, ideation, and candidate/stage generation using entered research prompts', async () => {
     renderWithProject('/student/proj-a/planning/studio', <AiStudioPage />);
     expect(await screen.findByText('选择 AI 模型')).toBeInTheDocument();
 
     fireEvent.click(await screen.findByText('通义千问 Long · 文献综述'));
 
-    fireEvent.click(screen.getByRole('button', { name: '示例 1' }));
+    fireEvent.change(screen.getByPlaceholderText(/输入研究兴趣/), { target: { value: '面向中文论文的低延迟证据检索' } });
     fireEvent.click(screen.getByRole('button', { name: /使用 qwen-long 生成课题方案/ }));
     expect(await screen.findByText('已选用')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '智能生成候选方向' }));
-    fireEvent.click(screen.getByRole('button', { name: '偏单卡工程落地' }));
+    fireEvent.change(screen.getByPlaceholderText(/输入你的研究想法/), { target: { value: '根据文献发现选择可验证的方向' } });
     fireEvent.click(screen.getByRole('button', { name: /使用 qwen-long 生成候选方向/ }));
     expect(await screen.findByText(/本地模拟 AI 模型接口（qwen-long）/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '定制阶段内容规划' }));
-    fireEvent.click(screen.getByRole('button', { name: '强化消融与显著性' }));
+    fireEvent.change(screen.getByPlaceholderText(/输入你的个性化规划要求/), { target: { value: '先完成数据准备，再执行基线实验' } });
     fireEvent.click(screen.getByRole('button', { name: /使用 qwen-long 生成阶段规划/ }));
     expect(await screen.findByText(/生成结果预览与微调/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '模拟 AI 接口测试台' }));
-    fireEvent.click(screen.getByRole('button', { name: /发送至模拟接口 \(qwen-long\)/ }));
-    expect((await screen.findAllByText(/模拟模型 qwen-long 响应/)).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole('button', { name: '模拟 AI 接口测试台' })).not.toBeInTheDocument();
   });
 
   it('starts a new schedule without mentor feedback or finished work', async () => {

@@ -100,7 +100,7 @@ export function MentorOverviewPage() {
     });
   })();
 
-  const firstProjectId = uniqueStudents[0]?.project_id || 'proj-a';
+  const firstProjectId = uniqueStudents[0]?.project_id;
   const allNotices = overview.notifications ?? [];
   const unreadNotices = allNotices.filter((n) => isMentorNoticeUnread(n, readNoticeIds));
 
@@ -150,6 +150,7 @@ export function MentorOverviewPage() {
         </div>
         <button
           type="button"
+          disabled={!firstProjectId}
           onClick={() => navigate(`/mentor/projects/${firstProjectId}/guidance`)}
           className="rounded-[7px] bg-[var(--crimson)] px-[13px] py-[6.5px] text-[12.5px] font-medium text-white hover:bg-[#9e312e]"
         >

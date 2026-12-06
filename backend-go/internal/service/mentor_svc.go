@@ -644,8 +644,7 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 	})
 
 	return MentorOverviewDTO{
-		GroupName:               "智能信息处理课题组",
-		Term:                    "2026秋",
+		GroupName:               "课题组",
 		TotalStudents:           len(students),
 		NormalCount:             normalCount,
 		AttentionCount:          attentionCount,

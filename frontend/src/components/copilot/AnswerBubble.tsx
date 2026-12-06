@@ -100,7 +100,7 @@ export function AnswerBubble({
           compact ? '' : 'ml-[52px]'
         }`}
       >
-        <div className="mb-1 text-[11px] opacity-80">林同学 {created_at ? `· ${created_at}` : ''}</div>
+        <div className="mb-1 text-[11px] opacity-80">你 {created_at ? `· ${created_at}` : ''}</div>
         <div className="text-[13px]">{content}</div>
       </div>
     );

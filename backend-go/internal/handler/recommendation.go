@@ -56,6 +56,7 @@ func (a *API) recommendationService() service.RecommendationService {
 		FixtureDir:    a.RecFixtureDir,
 		RankReasons:   ranker,
 		OnlineFetcher: a.RecOnline,
+		OnlineOnly:    a.Cfg.Profile == "production",
 		AdoptGate:     a.RecAdoptGate,
 	}
 }
