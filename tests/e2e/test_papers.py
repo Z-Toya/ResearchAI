@@ -102,7 +102,8 @@ def test_paper_http_lifecycle(tmp_path):
                 page.insert_text((50, 125), "Our dataset is MS MARCO benchmark.")
                 page.insert_text((50, 150), "Experiments use a single RTX 4090 GPU.")
                 pdf.new_page().insert_text((50, 100), "Limitation: high compute overhead affects latency.")
-                data = pdf.tobytes()
+                # Exercise multipart disk spooling as in a roughly 13.30 MiB upload.
+                data = pdf.tobytes() + b" " * (13 * 1024 * 1024 + 307 * 1024)
 
             def upload(project):
                 return api.post(f"/api/v1/projects/{project}/papers", files={"file": ("paper.pdf", data, "application/pdf")})

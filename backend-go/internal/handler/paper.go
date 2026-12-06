@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -140,8 +141,13 @@ func (a *API) uploadPaper(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.MaxPaperRequestBytes)
 	if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
 		var tooLarge *http.MaxBytesError
+		var storageError *os.PathError
 		if errors.As(err, &tooLarge) {
 			paperError(c, err)
+		} else if errors.As(err, &storageError) {
+			slog.ErrorContext(c.Request.Context(), "multipart temporary storage failed",
+				"trace", c.GetString("trace_id"), "error", err)
+			response.Fail(c, 500, 50001, "服务器上传临时存储不可用，请联系管理员检查临时目录和磁盘空间")
 		} else {
 			response.Fail(c, 400, 40001, "请使用 multipart/form-data 上传 PDF 文件")
 		}

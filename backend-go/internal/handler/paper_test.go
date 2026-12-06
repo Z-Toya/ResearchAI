@@ -406,6 +406,43 @@ func TestPaperUploadValidationAndAuthorization(t *testing.T) {
 	}
 }
 
+func TestLargePDFUploadTemporaryStorage(t *testing.T) {
+	f := newPaperFixture(t)
+	root := t.TempDir()
+	missing := filepath.Join(root, "missing-tmp")
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, missing)
+	}
+	pdf := append(samplePDF("large PDF"), bytes.Repeat([]byte(" "), 13*1024*1024+307*1024)...)
+	upload := func() *httptest.ResponseRecorder {
+		return f.serve(paperMultipart(t, "proj-a", "大文件.pdf", "application/pdf", pdf, nil, 1), "student")
+	}
+	// Model the scratch image: files above the 1 MiB memory budget need a temp directory.
+	paperEnvelope(t, upload(), 500, 50001, nil)
+	var count int64
+	f.api.DB.Table("papers").Count(&count)
+	if count != 0 {
+		t.Fatal("failed multipart parse created a paper")
+	}
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, root)
+	}
+	var accepted acceptedPaper
+	paperEnvelope(t, upload(), 202, 0, &accepted)
+	var stored model.Paper
+	if err := f.api.DB.Where("id=?", accepted.PaperID).Take(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(f.api.Cfg.Server.Upload, filepath.FromSlash(*stored.FilePath)))
+	if err != nil || !bytes.Equal(data, pdf) {
+		t.Fatalf("large PDF bytes changed: %v", err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("multipart temporary files leaked: %v %v", entries, err)
+	}
+}
+
 func TestPaperUploadSizeLimit(t *testing.T) {
 	for _, test := range []struct {
 		name   string
