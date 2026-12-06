@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 更新日期 | 2026-12-06 |
-| 实现依据 | `ffdbdd1`及其前置提交，接口文档v1.1.2 |
+| 实现依据 | `ffdbdd1`基础及停写屏障修复`08eb502`（PR #17），接口文档v1.1.2 |
 | 实现交付 | `feat/m5-sessions-favorites`已合入`dev`；本次文档分支`feat/m5-technical-notes` |
 | 合并请求 | [PR #13](https://github.com/Z-Toya/ResearchAI/pull/13) |
 | 本轮范围 | 组长审查提出的数据库回滚、首答停止后重试分会话、截断后用量漏记 |
@@ -101,7 +101,7 @@ Mock首个trace同步传递会话标识。新增测试在没有done的条件下�
 ### 4.3 回滚顺序与失败策略
 
 1. 检查部署记录、旧镜像和部署前数据归档是否存在；缺少旧库备份时拒绝仅回滚程序。
-2. 调用`restore.sh <归档> --no-start`，先校验归档，在覆盖前为当前数据生成安全备份，再停止写入服务并恢复旧数据库及配套文件。
+2. 调用`restore.sh <归档> --no-start`，先校验归档，成功停止go-server、rag-python与migrate并等待在途写入结束，再生成最终安全备份，最后恢复旧数据库及配套文件。
 3. 数据恢复成功后，才切换旧镜像与旧前端，并执行`compose up -d --no-build`和健康检查。
 4. 归档、安全备份、停服或恢复失败时非零退出，不启动旧程序；不能把未通过健康检查的结果报告为成功。
 
@@ -137,7 +137,7 @@ scripts/restore.sh <pre_upgrade_archive.tar.gz> --target <isolated_restore_direc
 | 前端类型检查、lint、构建 | 通过 | `npm run typecheck`、`npm run lint`、`npm run build` |
 | 前端完整单测 | 11个文件、63项通过 | `npm run test -- --maxWorkers=1` |
 | 浏览器回归 | 2项通过，Chrome与Mock | `frontend/e2e/sessions-favorites.spec.ts` |
-| 运维完整回归 | 27项通过、0失败 | `python tests/ops/test_ops.py`，真实SQL/SQLite、模拟容器 |
+| 运维完整回归 | 停写屏障修复分支32项通过、0失败（原实现为27项） | `python tests/ops/test_ops.py`，真实SQL/SQLite、模拟容器 |
 | 契约与文档脱敏 | 通过；84条路由、7帧SSE | `python scripts/check_contracts.py`、`python scripts/check_docs_sanitize.py` |
 
 首答取消重试通过Hook测试直接验证，2项浏览器回归验证普通会话生命周期与原地收藏；不把它们混称为浏览器已覆盖所有截断或停止时序。截断后的usage由本地HTTP模拟上游测试，未访问真实供应商。
@@ -158,3 +158,13 @@ Windows运维测试修正了PATH分隔符、显式解析Bash以避免误启动WS
 | `ffdbdd1` | 真实数据恢复的部署回滚与隔离运维回归 |
 
 剩余验收：由部署负责人在隔离环境使用真实旧镜像与确定属于升级前的备份，检查恢复后启动、会话读取、文献原件及引用回跳；全员合并后再进行真实模型池联调和可复现质量/费用评测。PR是否已通过CI或已合并，应查看GitHub当前状态，不能用本文本地测试结果代替。
+
+## 7. 回滚停写屏障复审（2026-12-06）
+
+原实现仍有“安全备份结束到停服完成”的写入窗口。独立SQLite回归在模拟优雅停服完成前提交一条记录，旧代码虽然返回成功，但记录不在恢复后的旧库或安全备份中（`rc=0, captured=False`）。因此备份成功不能替代停写屏障。
+
+[PR #17](https://github.com/Z-Toya/ResearchAI/pull/17)（`08eb502`）把流程改成：校验旧归档→成功停止全部受管写入者→最终安全备份→恢复旧数据→旧程序启动。缺少Docker或停服失败时不备份、不替换；最终备份失败时保留当前数据、保持已停服务停止，不自动重启。`--no-safety`也不能跳过线上停写；部署回滚不会传入该跳过备份选项。
+
+新增5项检查：最后写入保全、包含migrate的停服且no-start不重启、备份失败保持停止、停服失败不执行备份、无Docker拒绝继续。完整运维32项通过，旧脚本对照复现失败；无Docker测试使用隔离Bash环境，避免误调用CI主机真实Docker。真实容器与外部写入者管控仍需部署环境验收。
+
+维护窗口必须停止非Compose管理的写入进程，并防止并行部署或自动拉起服务。离线恢复仍不操作现有服务，目标目录无写入需由操作者确保。修复的合并状态以PR #17页面为准，不能把该补丁已通过本地测试等同于已经部署。
