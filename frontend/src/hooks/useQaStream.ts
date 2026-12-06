@@ -131,7 +131,7 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
       setStreamState({
         status: 'streaming',
         client_request_id: clientRequestId,
-        session_id: sessionId ?? null,
+        session_id: resolvedSessionRef.current,
         query: trimmed,
         scope: opts.scope,
         model_tier_override: opts.model_tier_override,
@@ -155,6 +155,7 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
           {
             onTrace: (traceEvent) => {
               if (controller.signal.aborted || abortRef.current !== controller) return;
+              if (traceEvent.session_id) resolvedSessionRef.current = traceEvent.session_id;
               setStreamState((prev) => {
                 const idx = prev.trace.findIndex((t) => t.step === traceEvent.step);
                 const nextTrace = [...prev.trace];
@@ -164,7 +165,7 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
                   nextTrace.push(traceEvent);
                   nextTrace.sort((a, b) => a.step - b.step);
                 }
-                return { ...prev, trace: nextTrace };
+                return { ...prev, session_id: traceEvent.session_id || prev.session_id, trace: nextTrace };
               });
             },
             onDelta: ({ text }) => {
@@ -264,7 +265,7 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
         }
       }
     },
-    [projectId, sessionId, flushBufferedText, pushToast, queryClient],
+    [projectId, flushBufferedText, pushToast, queryClient],
   );
 
   const regenerate = useCallback(() => {

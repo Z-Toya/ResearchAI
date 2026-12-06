@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | 所属服务 | `backend-go` |
-| 文档版本 | v1.1.1 |
+| 文档版本 | v1.1.2 |
 | 契约依据 | `contracts/routes.json`、`contracts/http.json`、`contracts/sse.json` |
 | 负责人 | 成员 5（模型调度、问答与推荐） |
 | 更新日期 | 2026-12-06 |
@@ -125,6 +125,7 @@ curl -N -X POST "{{BASE_URL}}/api/v1/projects/<project_id>/qa/stream" \
 
 ### SSE 流式接口补充项
 
+- **提前确定会话**：后端在创建消息并开始模型输出前，于首个 `trace` 帧携带 `session_id` 与 `message_id`。前端立即保存会话ID；用户停止首答后，即使未收到done，重新生成仍使用同一会话和新的client_request_id。后续trace也携带相同标识。
 - **事件序列**：`trace`（step 1 → 2 → 3 → 4） → `delta`（1..N） → `citations`（仅 `completed` 时发送） → `done`（末尾终态）
 - **各事件帧载荷说明**：
   - `event: trace`：`QaTraceEvent` 对象（见文末共享模型）
@@ -139,13 +140,14 @@ curl -N -X POST "{{BASE_URL}}/api/v1/projects/<project_id>/qa/stream" \
 | `message_id` | string | 否 | 本轮助手消息 ID |
 | `model_tier` | string | 否 | 本轮命中通道（`ModelTier`） |
 | `latency_ms` | integer | 否 | 整轮端到端总耗时（毫秒） |
-| `tokens_in` / `tokens_out` | integer | 是 | 供应商返回的输入/输出 Token（Mock、失败或供应商未返回时为 `null`） |
+| `tokens_in` / `tokens_out` | integer | 是 | 所有尝试的供应商输入/输出Token合计（Mock或任一次缺usage时null；失败但usage完整仍保留用量） |
 | `cost_cny` | number | 是 | 本轮实测折算费用（元，缺用量或 Mock 时为 `null`） |
 | `cost_complete` | boolean | 否 | `false` 时前端展示“费用不完整” |
 | `is_mock` | boolean | 否 | 是否为 Mock 模拟调用 |
 | `error_message` | string | 否 | 失败或取消的安全原因说明，正常完成时为空串 |
 | `code` | integer | 是 | 仅失败或取消时出现，业务错误码（`50201` / `50301` / `50001`） |
 
+- **截断与用量统计**：供应商返回 `finish_reason=length/content_filter` 时，保留部分正文及未完成错误，停止追加正文，但在原有整轮/空闲超时内继续读取独立usage包，直到DONE、EOF或错误。后续stop不能把本轮改为成功；缺usage仍如实标未知，不估算补齐。
 - **降级与失败规则**：
   - 仅在向客户端发出**首个正文 `delta` 之前**，主通道遇到超时、连接中断、HTTP `429` 或 `5xx` 临时错误时，可在整轮预算内自动切换同级备用通道一次，并推送 `trace(step=3, status="fallback")`；
   - 一旦已输出任意正文 `delta` 后发生故障，**不再切换备用通道**，直接停止追加并发送 `done(status="failed", code=50301)`；
@@ -153,7 +155,7 @@ curl -N -X POST "{{BASE_URL}}/api/v1/projects/<project_id>/qa/stream" \
 - **帧示例**：
 ```text
 event: trace
-data: {"step":1,"name":"任务识别","status":"done","detail":"命中 reasoning 通道（features: 为什么、原因、下降）","cache_hit":false,"model_tier":"reasoning","latency_ms":1}
+data: {"session_id":"<session_id>","message_id":"<message_id>","step":1,"name":"任务识别","status":"done","detail":"命中 reasoning 通道（features: 为什么、原因、下降）","cache_hit":false,"model_tier":"reasoning","latency_ms":1}
 
 event: trace
 data: {"step":2,"name":"课题检索","status":"done","detail":"可引用依据 2 条","cache_hit":false,"model_tier":"reasoning","latency_ms":18}
@@ -1365,6 +1367,7 @@ curl -X DELETE "{{BASE_URL}}/api/v1/projects/<project_id>/favorites/<favorite_id
 
 | 字段名 | 类型 | 可空 | 说明 |
 | --- | --- | --- | --- |
+| `session_id` / `message_id` | string | 是 | 当前实现从首个trace起返回的会话/助手消息标识；客户端兼容旧版本缺失字段 |
 | `step` | integer | 否 | 界面四步进度编号（`1..4`） |
 | `name` | string | 否 | 步骤名：`任务识别` / `课题检索` / `模型分析` / `来源核对` |
 | `status` | string | 否 | `TraceStepStatus` |
@@ -1506,6 +1509,7 @@ curl -X DELETE "{{BASE_URL}}/api/v1/projects/<project_id>/favorites/<favorite_id
 
 | 版本 | 日期 | 修改人 | 变更摘要 |
 | --- | --- | --- | --- |
+| v1.1.2 | 2026-12-06 | 成员5 | 响应组长审查：首个trace提前返回会话标识、截断后读取独立usage并保留失败状态；补充v10升级后必须恢复旧库备份的回滚说明 |
 | v1.1.1 | 2026-12-06 | 成员5 | 按飞书模板统一会话与收藏接口的元信息、参数表、响应字段和典型错误；保留全部调度与测费详解，增加完整规则表及主备/缺用量/超预算算例 |
 | v1.1.0 | 2026-12-06 | 成员5 | 补齐rules-v2具体策略、planning请求/响应、预算边界、三类费用公式与可复算例子；修正无缓存基线旧说法；同步会话归档软删除与原地收藏接口，提供仓库内正式文档 |
 | v1.0.0 | 2026-12-02 | 成员 5 | 完成成员 5 全部 8 个接口（溯源问答 SSE、会话历史、结论转存、相关推荐与采纳、调度演练、三口径成本看板）的实现与接口文档编写 |

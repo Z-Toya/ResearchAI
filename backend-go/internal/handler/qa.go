@@ -311,6 +311,8 @@ func (a *API) qa(c *gin.Context) {
 		var tr []gin.H
 		_ = json.Unmarshal([]byte(m.TraceJSON), &tr)
 		for _, t := range tr {
+			t["session_id"] = m.SessionID
+			t["message_id"] = m.ID
 			_ = frame(c, "trace", t)
 		}
 		_ = frame(c, "delta", gin.H{"text": m.Content})
@@ -329,6 +331,8 @@ func (a *API) qa(c *gin.Context) {
 	traceOrder := []int{}
 	emitTrace := func(step int, name, status, detail string, hit bool, latencyMS int64) {
 		v := gin.H{
+			"session_id": m.SessionID,
+			"message_id": m.ID,
 			"step":       step,
 			"name":       name,
 			"status":     status,

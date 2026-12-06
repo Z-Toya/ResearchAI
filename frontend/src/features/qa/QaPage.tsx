@@ -128,11 +128,11 @@ export function QaPage() {
     navigate(`/student/${projectId}/qa/${id ?? 'new'}`);
   };
   useEffect(() => {
-    const id = streamState.done_meta?.session_id;
+    const id = streamState.session_id;
     if (id && (!paramSessionId || paramSessionId === 'new') && streamState.status !== 'streaming') {
       navigate(`/student/${projectId}/qa/${id}`, { replace: true });
     }
-  }, [paramSessionId, navigate, projectId, streamState.done_meta?.session_id, streamState.status]);
+  }, [paramSessionId, navigate, projectId, streamState.session_id, streamState.status]);
 
   const isFixedMode = planningConfig?.mentor_mode === 'fixed';
 

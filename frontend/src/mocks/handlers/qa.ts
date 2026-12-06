@@ -214,6 +214,8 @@ export const qaHandlers = [
         try {
           push('trace', {
             step: 1,
+            session_id: sessionId,
+            message_id: assistantMsgId,
             name: '任务识别',
             status: 'done',
             detail: `识别通道：${tier}`,

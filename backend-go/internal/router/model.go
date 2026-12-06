@@ -173,6 +173,7 @@ func (ch Channel) streamEndpoint(ctx context.Context, e config.Endpoint, side, s
 	var usage *service.Usage
 	emitted := false
 	finished := false
+	var incompleteErr error
 	for scan.Scan() {
 		line := scan.Text()
 		if !strings.HasPrefix(line, "data:") {
@@ -183,6 +184,9 @@ func (ch Channel) streamEndpoint(ctx context.Context, e config.Endpoint, side, s
 			continue
 		}
 		if payload == "[DONE]" {
+			if incompleteErr != nil {
+				return usage, incompleteErr
+			}
 			if !emitted {
 				return usage, ErrTemporary
 			}
@@ -203,13 +207,24 @@ func (ch Channel) streamEndpoint(ctx context.Context, e config.Endpoint, side, s
 			Error json.RawMessage `json:"error"`
 		}
 		if json.Unmarshal([]byte(payload), &chunk) != nil {
+			if incompleteErr != nil {
+				return usage, incompleteErr
+			}
 			return usage, fmt.Errorf("%w: invalid stream JSON", ErrTemporary)
 		}
 		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+			if incompleteErr != nil {
+				return usage, incompleteErr
+			}
 			return usage, fmt.Errorf("%w: provider stream error", ErrTemporary)
 		}
 		if chunk.Usage != nil {
 			usage = &service.Usage{In: chunk.Usage.In, Out: chunk.Usage.Out}
+		}
+		if incompleteErr != nil {
+			// Keep draining provider accounting packets under the existing idle/budget timeout.
+			// Never append further text or clear the incomplete-output failure.
+			continue
 		}
 		if len(chunk.Choices) > 0 {
 			d := chunk.Choices[0].Delta
@@ -227,13 +242,18 @@ func (ch Channel) streamEndpoint(ctx context.Context, e config.Endpoint, side, s
 		if len(chunk.Choices) > 0 && chunk.Choices[0].FinishReason != nil {
 			reason := *chunk.Choices[0].FinishReason
 			if reason == "length" || reason == "content_filter" {
-				return usage, fmt.Errorf("model output incomplete: %s", reason)
+				incompleteErr = fmt.Errorf("model output incomplete: %s", reason)
+				timer.Reset(time.Duration(idleSeconds) * time.Second)
+				continue
 			}
 			finished = reason == "stop"
 		}
 	}
 	if ctx.Err() != nil {
 		return usage, ctx.Err()
+	}
+	if incompleteErr != nil {
+		return usage, incompleteErr
 	}
 	if scan.Err() != nil {
 		return usage, fmt.Errorf("%w: stream read: %v", ErrTemporary, scan.Err())

@@ -16,6 +16,11 @@ func TestSessions_ArchiveRestoreSoftDeleteAndIsolation(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), `"status":"completed"`) {
 		t.Fatal(rr.Body)
 	}
+	// The very first frame must identify the reserved session before any body delta.
+	firstFrame := strings.SplitN(rr.Body.String(), "\n\n", 2)[0]
+	if !strings.HasPrefix(firstFrame, "event: trace") || !strings.Contains(firstFrame, `"session_id":`) || !strings.Contains(firstFrame, `"message_id":`) {
+		t.Fatalf("missing early session identity: %s", firstFrame)
+	}
 	var sessions struct{ Data []model.QASession }
 	json.Unmarshal(call("GET", "/projects/proj-a/qa/sessions", "", stu, "proj-a").Body.Bytes(), &sessions)
 	sid := sessions.Data[0].ID

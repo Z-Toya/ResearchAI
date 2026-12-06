@@ -51,6 +51,31 @@ describe('QA stream lifecycle', () => {
     expect(vi.mocked(streamQaAnswer).mock.lastCall?.[1].session_id).toBe('new-session');
   });
 
+  it('keeps the early session ID when stopping the first answer and regenerating before done', async () => {
+    const calls: { handlers: QaStreamHandlers; finish: () => void }[] = [];
+    vi.mocked(streamQaAnswer).mockImplementation((_p, _r, handlers) => new Promise<void>((finish) => { calls.push({ handlers, finish }); }));
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const { result, rerender } = renderHook(({ sid }: { sid?: string }) => useQaStream('proj-a', sid), { wrapper, initialProps: {} });
+    let first: Promise<void>;
+    act(() => { first = result.current.sendQuery({ query: 'first answer', scope: {}, model_tier_override: null }); });
+    act(() => {
+      calls[0]!.handlers.onTrace?.({ step: 1, name: '任务识别', status: 'done', detail: '', session_id: 'early-session', message_id: 'first-message' });
+      calls[0]!.handlers.onDelta?.({ text: 'partial answer' });
+      result.current.cancel();
+    });
+    expect(result.current.streamState.session_id).toBe('early-session');
+    expect(result.current.streamState.status).toBe('cancelled');
+    expect(result.current.streamState.content).toBe('partial answer');
+    act(() => rerender({ sid: 'early-session' }));
+    expect(result.current.streamState.status).toBe('cancelled');
+    act(() => result.current.regenerate());
+    const requests = vi.mocked(streamQaAnswer).mock.calls;
+    expect(requests[1]![1].session_id).toBe('early-session');
+    expect(requests[1]![1].client_request_id).not.toBe(requests[0]![1].client_request_id);
+    await act(async () => { calls[0]!.finish(); calls[1]!.finish(); await first!; });
+  });
+
   it('does not overwrite a received done event when the transport errors during teardown', async () => {
     const bytes = new TextEncoder().encode(`event: done\ndata: ${JSON.stringify(done)}\n\n`);
     const read = vi.fn().mockResolvedValueOnce({ value: bytes, done: false }).mockRejectedValueOnce(new Error('socket closed'));
