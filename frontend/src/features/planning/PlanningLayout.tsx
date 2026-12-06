@@ -6,7 +6,9 @@ export function PlanningLayout() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const tab = location.pathname.includes('/planning/conditions')
+  const tab = location.pathname.includes('/planning/materials')
+    ? 'materials'
+    : location.pathname.includes('/planning/conditions')
     ? 'conditions'
     : location.pathname.includes('/planning/stages')
       ? 'stages'
@@ -22,6 +24,10 @@ export function PlanningLayout() {
       </div>
 
       <div className="mb-4 inline-flex gap-[3px] rounded-[8px] bg-[#eaeff5] p-[3px]">
+        <button type="button" onClick={() => navigate(`/student/${projectId}/planning/materials`)}
+          className={`rounded-[6px] px-3.5 py-1.5 text-[12.5px] font-semibold ${tab === 'materials' ? 'bg-white text-[var(--primary-navy)] shadow-[var(--shadow-sm)]' : 'text-[var(--ink-secondary)]'}`}>
+          文献资料
+        </button>
         <button
           type="button"
           onClick={() => navigate(`/student/${projectId}/planning/conditions`)}

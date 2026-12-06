@@ -317,3 +317,90 @@ func TestRepairEarlierPR10Database(t *testing.T) {
 		t.Fatalf("second migrate: %v", err)
 	}
 }
+
+// Earlier member-3 uploads used versions 2 and 3 for the paper queue and tags.
+// Applying the shared dev migrations must retain both the paper data and new planning columns.
+func TestUpgradeEarlierMember3Database(t *testing.T) {
+	db := openTestDB(t, "member3-v3.db")
+	applySQL(t, db, migrations.Initial)
+	applySQL(t, db, migrations.PaperJobs)
+	applySQL(t, db, migrations.PaperTags)
+	applySQL(t, db, "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY); INSERT INTO schema_migrations(version) VALUES(1),(2),(3)")
+	applySQL(t, db, `INSERT INTO users(id,login_name,name,role) VALUES('u1','u1','学生','student');
+ INSERT INTO projects(id,code,student_id,name) VALUES('p1','P1','u1','课题');
+ INSERT INTO papers(id,project_id,code,title,parse_status,index_version,parse_version,tags_json,tags_version) VALUES('paper1','p1','P1','已有文献','ready',2,2,'["信息检索"]',2)`)
+	for i := 0; i < 2; i++ {
+		if err := Migrate(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertPlanningAndScheduleColumns(t, db)
+	var paper Paper
+	if err := db.Where("id=?", "paper1").Take(&paper).Error; err != nil {
+		t.Fatal(err)
+	}
+	if paper.IndexVersion != 2 || paper.ParseVersion != 2 || paper.TagsVersion != 2 || paper.TagsJSON != `["信息检索"]` {
+		t.Fatalf("paper data changed: %+v", paper)
+	}
+}
+
+func TestUpgradePR15MigrationNumbering(t *testing.T) {
+	for _, source := range []string{"dev-v10", "paper-v11"} {
+		t.Run(source, func(t *testing.T) {
+			db := openTestDB(t, source+".db")
+			steps := append([]string(nil), migrationsSQL[:9]...)
+			if source == "dev-v10" {
+				steps = append(steps, migrations.SessionsFavorites)
+			} else {
+				steps = append(steps, migrations.PaperJobs, migrations.PaperTags)
+			}
+			applySQL(t, db, "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY)")
+			for i, step := range steps {
+				applySQL(t, db, step)
+				if err := db.Exec("INSERT INTO schema_migrations(version) VALUES (?)", i+1).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			applySQL(t, db, `INSERT INTO users(id,login_name,name,role) VALUES('u1','u1','学生','student');
+INSERT INTO projects(id,code,student_id,name) VALUES('p1','P1','u1','课题')`)
+			if source == "dev-v10" {
+				applySQL(t, db, `INSERT INTO recommendation_favorites(id,project_id,snapshot_json,created_at) VALUES('f1','p1','{}','now')`)
+			} else {
+				applySQL(t, db, `INSERT INTO papers(id,project_id,code,title,parse_status,index_version,parse_version,tags_json,tags_version) VALUES('paper1','p1','P1','已有文献','pending',2,3,'["信息检索"]',1)`)
+			}
+			for i := 0; i < 2; i++ {
+				if err := Migrate(db); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertPlanningAndScheduleColumns(t, db)
+			for table, columns := range map[string][]string{
+				"qa_sessions": {"archived", "deleted_at"},
+				"papers":      {"parse_version", "tags_json", "tags_version"},
+			} {
+				for _, column := range columns {
+					if !db.Migrator().HasColumn(table, column) {
+						t.Fatalf("missing %s.%s", table, column)
+					}
+				}
+			}
+			if !db.Migrator().HasTable("recommendation_favorites") {
+				t.Fatal("favorites table missing")
+			}
+			if source == "dev-v10" {
+				var count int64
+				if err := db.Table("recommendation_favorites").Where("id = ?", "f1").Count(&count).Error; err != nil || count != 1 {
+					t.Fatalf("favorite lost: count=%d err=%v", count, err)
+				}
+			} else {
+				var paper Paper
+				if err := db.Where("id = ?", "paper1").Take(&paper).Error; err != nil {
+					t.Fatal(err)
+				}
+				if paper.IndexVersion != 2 || paper.ParseVersion != 3 || paper.TagsVersion != 1 || paper.TagsJSON != `["信息检索"]` || paper.ParseStatus != "pending" {
+					t.Fatalf("paper state changed: %+v", paper)
+				}
+			}
+		})
+	}
+}

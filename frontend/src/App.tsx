@@ -21,6 +21,7 @@ import { RouterPipelinePage } from '@/features/model-router/RouterPipelinePage';
 import { NotesPage } from '@/features/notes/NotesPage';
 import { PlanningCandidatesPage } from '@/features/planning/PlanningCandidatesPage';
 import { PlanningConditionsPage } from '@/features/planning/PlanningConditionsPage';
+import { PlanningMaterialsPage } from '@/features/planning/PlanningMaterialsPage';
 import { PlanningLayout } from '@/features/planning/PlanningLayout';
 import { PlanningStagesPage } from '@/features/planning/PlanningStagesPage';
 import { QaPage } from '@/features/qa/QaPage';
@@ -83,6 +84,7 @@ export function App() {
 
                 <Route path="planning" element={<PlanningLayout />}>
                   <Route index element={<Navigate to="candidates" replace />} />
+                  <Route path="materials" element={<PlanningMaterialsPage />} />
                   <Route path="conditions" element={<PlanningConditionsPage />} />
                   <Route path="candidates" element={<PlanningCandidatesPage />} />
                   <Route path="stages" element={<PlanningStagesPage />} />

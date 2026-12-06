@@ -192,10 +192,11 @@ else
 fi
 
 # ---------- 6. 最终安全备份：线上写入必须已经停止，离线目标由操作者确保无写入 ----------
+# The child backup must never restart services in the middle of a restore.
 if [ "$SAFETY" = "1" ] && [ -d "$DATA_ROOT" ]; then
 	info "恢复前安全备份现有数据（目标：${DATA_ROOT}）…"
 	if ! DATA_ROOT="$DATA_ROOT" SQLITE_PATH="$SQLITE_PATH" DB_NAME="$DB_NAME" \
-		BACKUP_DIR="$BACKUP_DIR" "$ROOT/scripts/backup.sh" >/dev/null; then
+		BACKUP_DIR="$BACKUP_DIR" "$ROOT/scripts/backup.sh" --offline >/dev/null; then
 		die "最终安全备份失败，未替换任何数据；若已停服则保持停止，排查后再恢复服务" 2
 	fi
 	ok "安全备份已生成（${BACKUP_DIR}，含本次将被覆盖的目录）"

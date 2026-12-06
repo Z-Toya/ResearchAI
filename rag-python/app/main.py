@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import BoundedSemaphore
 
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, Query
 
 from .pdf_parser import read_pages
 from .schemas import Identifier, ParsePDF, Parsed, Results, Search
@@ -56,8 +56,11 @@ def create_app(index_root, upload_root, token, embed=None):
         return Results(hits=app.state.store.search(body))
 
     @app.delete("/internal/papers/{project_id}/{paper_id}", status_code=204, dependencies=[Depends(authorize)])
-    def delete(project_id: Identifier, paper_id: Identifier):
-        app.state.store.delete(project_id, paper_id)
+    def delete(project_id: Identifier, paper_id: Identifier, keep_version: int | None = Query(default=None, ge=1)):
+        if keep_version is None:
+            app.state.store.delete(project_id, paper_id)
+        else:
+            app.state.store.prune(project_id, paper_id, keep_version)
         return Response(status_code=204)
 
     return app

@@ -44,7 +44,7 @@ export function getPaperPages(
   projectId: string,
   paperId: string,
   from = 1,
-  to = 20,
+  to = 300,
 ): Promise<PaperPagesResponse> {
   return apiFetch<PaperPagesResponse>(
     `/api/v1/projects/${projectId}/papers/${paperId}/pages?from=${from}&to=${to}`,

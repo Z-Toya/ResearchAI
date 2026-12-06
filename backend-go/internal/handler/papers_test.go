@@ -3,18 +3,41 @@ package handler
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	auth "researchai/internal/pkg/jwt"
 	"researchai/internal/service"
+	"researchai/internal/worker"
 )
+
+// Contract fake for the hand-built PDF fixtures below; real index publication is
+// covered by the Go/FastAPI acceptance tests, without a production local fallback.
+type extractedPaperRAG struct{ root string }
+
+func (r extractedPaperRAG) Parse(ctx context.Context, _, project, paper, _ string, v int) (service.Parsed, error) {
+	if err := ctx.Err(); err != nil {
+		return service.Parsed{}, err
+	}
+	raw, err := os.ReadFile(filepath.Join(r.root, project, paper+".pdf"))
+	if err != nil {
+		return service.Parsed{}, err
+	}
+	pages, err := service.ExtractPDFPages(raw, "fixture")
+	return service.Parsed{Count: len(pages), Pages: pages, Chunks: len(pages), Version: v}, err
+}
+
+func (extractedPaperRAG) Delete(context.Context, string, string, string) error { return nil }
 
 // buildTestPDFBytes constructs a valid multi-page PDF 1.4 binary with optional FlateDecode streams.
 func buildTestPDFBytes(pages []string, compressed bool) []byte {
@@ -73,11 +96,18 @@ func TestPaperUploadLifecycleAndPlanningIntegration(t *testing.T) {
 	api, call, student, mentor := setupPlanningAPI(t)
 	uploadDir := filepath.Join(t.TempDir(), "uploads")
 	if err := os.Symlink(t.TempDir(), uploadDir); err != nil {
-		t.Fatal(err)
+		// Windows may deny symlink creation without Developer Mode. Still exercise the full lifecycle.
+		if !os.IsPermission(err) && !errors.Is(err, syscall.Errno(1314)) {
+			t.Fatal(err)
+		}
+		t.Log("symlink privilege unavailable; exercising lifecycle with a regular upload directory")
+		if err := os.MkdirAll(uploadDir, 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	api.Cfg.Server.Upload = uploadDir
 	api.PaperSvc.UploadDir = uploadDir
-	api.PaperSvc.Papers = nil
+	api.PaperSvc.Papers = extractedPaperRAG{root: uploadDir}
 	srv := api.Routes()
 
 	otherStudent, err := auth.Issue("stu-zhang", api.Cfg.Auth.Secret)
@@ -150,7 +180,7 @@ func TestPaperUploadLifecycleAndPlanningIntegration(t *testing.T) {
 		t.Fatalf("non-member student expected 403: %d %s", res.Code, res.Body)
 	}
 
-	// Upload Paper 1 (sync=true) and Paper 2 (async + Wait).
+	// Keep synchronous compatibility for Paper 1 and exercise the durable async worker for Paper 2.
 	up1 := uploadPDF("/projects/"+projectID+"/papers?sync=true", student, projectID, "lightweight_rerank.pdf", "Lightweight Cross-Encoder Reranking", pdf1)
 	if up1.Code != 202 {
 		t.Fatalf("upload paper 1 failed: %d %s", up1.Code, up1.Body)
@@ -180,7 +210,14 @@ func TestPaperUploadLifecycleAndPlanningIntegration(t *testing.T) {
 		t.Fatalf("upload paper 2 failed: %d %s", up2.Code, up2.Body)
 	}
 	_, up2Data := decodeEnvelope[service.UploadPaperResult](t, up2)
-	api.PaperSvc.Wait()
+	extracted, err := service.ExtractPDFPages(pdf2, "Dynamic Early-Exit Distillation for Retrieval")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := worker.New(api.DB, paperRAG{parse: func(_ context.Context, version int) (service.Parsed, error) {
+		return service.Parsed{Count: len(extracted), Version: version, Chunks: len(extracted), Pages: extracted}, nil
+	}}, api.Library, time.Second)
+	runPaperJob(t, job)
 
 	// Verify PDF download, extracted pages, keypoints, and reparse.
 	fileRes := call("GET", "/projects/"+projectID+"/papers/"+up1Data.PaperID+"/file", "", student, projectID)
@@ -279,6 +316,7 @@ func TestPaperUploadLifecycleAndPlanningIntegration(t *testing.T) {
 	if delRes.Code != 202 {
 		t.Fatalf("delete paper 2 failed: %d %s", delRes.Code, delRes.Body)
 	}
+	runPaperJob(t, job)
 	listRes := call("GET", "/projects/"+projectID+"/papers", "", student, projectID)
 	_, list := decodeEnvelope[[]struct {
 		ID string `json:"id"`
@@ -308,6 +346,7 @@ func TestLegacyWindowsPDFOriginalPathAndProjectDeleteDiskCleanup(t *testing.T) {
 	uploadDir := t.TempDir()
 	api.Cfg.Server.Upload = uploadDir
 	api.PaperSvc.UploadDir = uploadDir
+	api.PaperSvc.Papers = extractedPaperRAG{root: uploadDir}
 	api.Schedule.UploadDir = uploadDir
 	srv := api.Routes()
 

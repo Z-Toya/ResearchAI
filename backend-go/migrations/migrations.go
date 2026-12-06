@@ -31,3 +31,9 @@ var PlanningGuardAndScheduleDetail string
 
 //go:embed 010_sessions_favorites.sql
 var SessionsFavorites string
+
+//go:embed 011_paper_jobs.sql
+var PaperJobs string
+
+//go:embed 012_paper_tags.sql
+var PaperTags string

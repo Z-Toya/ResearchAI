@@ -298,6 +298,8 @@ export interface PaperItem {
   year: string;
   venue: string;
   category: string;
+  tags?: string[];
+  tags_ready?: boolean;
   parse_status: ParseStatus;
   page_count: number | null;
   has_file: boolean;
@@ -399,7 +401,8 @@ export interface NoteItem {
 
 export interface SearchHitItem {
   id: string;
-  layer: 'paper' | 'annotation' | 'note';
+  layer: 'paper' | 'annotation' | 'note' | 'tag';
+  tags?: string[];
   target_id: string;
   label: string;
   page_no?: number;

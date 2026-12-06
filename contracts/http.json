@@ -32,5 +32,227 @@
     "qa_note":{"body":{"target":"note"},"data":{"target":"note","created_id":"n-qa-example","title":"问答整理"},"is_private":true},
     "recommendation_paper":{"body":{"target":"compare"},"data":{"id":"r2","adopted":true,"adopted_paper_id":"p-rec-r2"}},
     "paper_compare":{"body":{"paper_ids":["p-rec-r2","pA"]},"pending_cell":{"paper_id":"p-rec-r2","text":"原件待上传","verified":false}}
+  },
+  "paper_upload": {
+    "method": "POST",
+    "path": "/api/v1/projects/:id/papers",
+    "content_type": "multipart/form-data",
+    "file_field": "file",
+    "optional_fields": [
+      "title",
+      "authors",
+      "year",
+      "venue",
+      "category"
+    ],
+    "max_file_bytes": 33554432,
+    "max_request_bytes": 34603008,
+    "validation": "one .pdf file with a %PDF- header; MIME type application/pdf, application/octet-stream, or omitted; full parsing is asynchronous",
+    "accepted": {
+      "http_status": 202,
+      "body": {
+        "code": 0,
+        "message": "ok",
+        "trace_id": "sample",
+        "data": {
+          "paper_id": "paper1",
+          "parse_status": "pending",
+          "paper": {
+            "id": "paper1",
+            "code": "论文-paper1",
+            "title": "research",
+            "authors": "",
+            "year": "",
+            "venue": "",
+            "category": "",
+            "parse_status": "pending",
+            "page_count": null,
+            "dataset_info": "",
+            "compute_info": "",
+            "focus": "",
+            "limitation": "",
+            "last_error": "",
+            "index_version": 0,
+            "is_sample": false,
+            "has_file": true,
+            "tags": [],
+            "tags_ready": false
+          }
+        }
+      }
+    },
+    "duplicate": {
+      "http_status": 409,
+      "body": {
+        "code": 40011,
+        "message": "该文献已在本课题中",
+        "trace_id": "sample",
+        "data": {
+          "paper_id": "paper1",
+          "parse_status": "pending"
+        }
+      }
+    },
+    "invalid": {
+      "http_status": 400,
+      "body": {
+        "code": 40001,
+        "message": "请选择有效的 PDF 文件",
+        "trace_id": "sample",
+        "data": null
+      }
+    },
+    "too_large": {
+      "http_status": 413,
+      "body": {
+        "code": 40001,
+        "message": "PDF 文件不能超过 32 MiB",
+        "trace_id": "sample",
+        "data": null
+      }
+    }
+  },
+  "paper_lifecycle": {
+    "reparse": {
+      "method": "POST",
+      "path": "/api/v1/projects/:id/papers/:pid/reparse",
+      "status": 202,
+      "data": "PaperItem with parse_status=pending; published index_version is preserved"
+    },
+    "delete": {
+      "method": "DELETE",
+      "path": "/api/v1/projects/:id/papers/:pid",
+      "status": 202,
+      "data": {
+        "status": "deleting"
+      },
+      "idempotent": true
+    },
+    "search": {
+      "method": "GET",
+      "path": "/api/v1/projects/:id/search",
+      "query": "q=<nonempty text>&layers=paper,annotation,note (default); layers=tag searches content tags only",
+      "data": {
+        "query": "evidence",
+        "hits": [
+          {
+            "id": "paper1:1:1",
+            "layer": "paper",
+            "target_id": "paper1",
+            "label": "论文A p.1",
+            "page_no": 1,
+            "excerpt": "retrieval evidence"
+          }
+        ]
+      },
+      "tag_search": {
+        "matching": "case-insensitive literal substring of a tag label; % and _ are ordinary text",
+        "scope": "current authorized student project only; exclude deleting/deleted papers",
+        "max_hits": 50,
+        "requires_rag": false,
+        "hit": {
+          "id": "tag:paper1",
+          "layer": "tag",
+          "target_id": "paper1",
+          "label": "论文A · Retrieval study",
+          "page_no": 1,
+          "excerpt": "自动标签：信息检索、低资源学习",
+          "tags": [
+            "信息检索",
+            "低资源学习"
+          ]
+        }
+      }
+    },
+    "errors": {
+      "no_original": {
+        "http": 400,
+        "code": 40001
+      },
+      "reparse_running": {
+        "http": 409,
+        "code": 40901
+      },
+      "rag_unavailable": {
+        "http": 502,
+        "code": 50201
+      }
+    }
+  },
+  "planning_materials": {
+    "method": "GET",
+    "path": "/api/v1/projects/:id/papers/planning-materials",
+    "access": "student",
+    "query": {
+      "paper_ids": "optional comma-separated IDs; omitted=all available; explicit empty=none; max 100 IDs",
+      "offset": "integer >=0, default 0",
+      "limit": "integer 1..100, default 20",
+      "pages_per_paper": "integer 1..10, default 3"
+    },
+    "excerpt_max_chars": 1200,
+    "read_policy": "SQL published index_version>0; exclude deleting, deleted and is_sample; a published version remains available during reparse or after a failed reparse; no RAG call",
+    "success": {
+      "code": 0,
+      "message": "ok",
+      "trace_id": "sample",
+      "data": {
+        "project_id": "proj-a",
+        "total": 1,
+        "offset": 0,
+        "limit": 20,
+        "materials": [
+          {
+            "paper": {
+              "id": "paper1",
+              "code": "论文A",
+              "title": "Retrieval study",
+              "authors": "Alice",
+              "year": "2026",
+              "venue": "Example",
+              "category": "NLP",
+              "parse_status": "ready",
+              "page_count": 1,
+              "dataset_info": "",
+              "compute_info": "",
+              "focus": "",
+              "limitation": "",
+              "last_error": "",
+              "index_version": 1,
+              "is_sample": false,
+              "has_file": true,
+              "tags": [],
+              "tags_ready": true
+            },
+            "pages": [
+              {
+                "page_no": 1,
+                "excerpt": "retrieval evidence",
+                "index_version": 1,
+                "truncated": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "errors": {
+      "invalid_options": {
+        "http": 400,
+        "code": 40001
+      },
+      "selected_missing_foreign_or_removed": {
+        "http": 403,
+        "code": 40301
+      }
+    }
+  },
+  "paper_tags": {
+    "fields": {
+      "tags": "string[]; up to 6 automatically extracted content keywords; always an array",
+      "tags_ready": "boolean; false until text is parsed/tagged; true with [] means no reliable keywords were found"
+    },
+    "generation": "Local deterministic keyword extraction from published page text: author keywords first, then recognized scientific concepts and repeated English terms. The title only boosts concepts also present in the body. No external model or API key is required.",
+    "lifecycle": "New parse results publish tags atomically with pages/index_version. Existing published papers are backfilled from SQL page text by the worker; failed reparses keep the old published tags. Manual category is preserved.",
+    "scope": "Tags are returned in paper list/detail/pages and planning-materials.paper; no private storage paths are exposed."
   }
 }

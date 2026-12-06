@@ -108,6 +108,22 @@ export const literatureAndNotesHandlers = [
     return ok({ paper_id: newId, parse_status: 'pending', paper: newPaper }, 202);
   }),
 
+  http.get('/api/v1/projects/:id/papers/planning-materials', ({ request, params }) => {
+    if (isMentorRequest(request)) return fail(403, API_ERROR_CODES.PRIVATE_CONTENT_FORBIDDEN, '文献资料为学生私有');
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const search = new URL(request.url).searchParams;
+    const offset = Number(search.get('offset') ?? 0);
+    const limit = Number(search.get('limit') ?? 20);
+    const pagesPerPaper = Number(search.get('pages_per_paper') ?? 3);
+    if (![offset, limit, pagesPerPaper].every(Number.isSafeInteger) || offset < 0 || limit < 1 || limit > 100 || pagesPerPaper < 1 || pagesPerPaper > 10) return fail(400, API_ERROR_CODES.BAD_REQUEST, '资料参数无效');
+    const selected = search.has('paper_ids') ? (search.get('paper_ids') || '').split(',').filter(Boolean) : null;
+    const active = resolved.project.papers.filter((paper) => !['deleted', 'deleting'].includes(paper.parse_status));
+    if (selected?.some((id) => !active.some((paper) => paper.id === id))) return fail(403, API_ERROR_CODES.PROJECT_FORBIDDEN, '所选文献不属于当前课题');
+    const papers = active.filter((paper) => !paper.is_sample && (paper.index_version ?? 0) > 0 && (selected === null || selected.includes(paper.id)));
+    return ok({ project_id: params.id, total: papers.length, offset, limit, materials: papers.slice(offset, offset + limit).map((paper) => ({ paper, pages: (resolved.project.paper_pages[paper.id] || []).slice(0, pagesPerPaper).map((page) => ({ page_no: page.page_no, excerpt: Array.from(page.content).slice(0, 1200).join(''), index_version: paper.index_version, truncated: Array.from(page.content).length > 1200 })) })) });
+  }),
+
   http.get('/api/v1/projects/:id/papers/:pid', ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
@@ -290,6 +306,14 @@ export const literatureAndNotesHandlers = [
             break;
           }
         }
+      }
+    }
+
+    if (layers.includes('tag')) {
+      for (const paper of project.papers) {
+        if (paper.parse_status === 'deleted' || paper.parse_status === 'deleting') continue;
+        const matched = (paper.tags ?? []).filter((tag) => tag.toLowerCase().includes(query));
+        if (matched.length > 0) hits.push({id: `tag-${paper.id}`, layer: 'tag', target_id: paper.id, label: `${paper.code} · ${paper.title}`, excerpt: matched.join('、'), tags: matched});
       }
     }
 

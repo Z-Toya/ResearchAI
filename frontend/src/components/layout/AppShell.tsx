@@ -1,6 +1,6 @@
 import { AlertTriangle, X } from 'lucide-react';
 import { useEffect } from 'react';
-import { Outlet, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, Outlet, useLocation, useSearchParams } from 'react-router-dom';
 import { ToastViewport } from '@/components/common/ToastViewport';
 import { QuickQaDrawer } from '@/components/copilot/QuickQaDrawer';
 import { useProjectId } from '@/hooks/useProjectId';
@@ -41,6 +41,14 @@ export function AppShell() {
       <Sidebar viewMode={viewMode} projectId={projectId} />
       <div className="app-main-area ml-[224px] flex min-w-0 flex-1 flex-col">
         <Topbar viewMode={viewMode} projectId={projectId} />
+        {viewMode === 'student' && <nav className="app-mobile-nav" aria-label="页面导航">
+          <Link to={`/student/${projectId}/workspace`}>课题概览</Link>
+          <Link to={`/student/${projectId}/literature`}>文献库</Link>
+          <Link to={`/student/${projectId}/planning/materials`}>科研规划资料</Link>
+          <Link to={`/student/${projectId}/qa`}>科研问答</Link>
+          <Link to={`/student/${projectId}/notes`}>研究笔记</Link>
+        </nav>}
+
 
         {ragDegraded && (
           <div className="flex items-center justify-between border-b border-[#f3d19e] bg-[var(--amber-soft)] px-[26px] py-2 text-[12.5px] text-[var(--amber)]">

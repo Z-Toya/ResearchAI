@@ -22,7 +22,7 @@ func (a *API) paperSvc() *service.PaperManager {
 	return service.NewPaperManager(a.DB, a.Cfg.Server.Upload, a.RAG)
 }
 
-func (a *API) uploadPaper(c *gin.Context) {
+func (a *API) uploadPaperSync(c *gin.Context) {
 	fh, err := c.FormFile("file")
 	if err != nil {
 		response.Fail(c, 400, 40001, "请选择要导入的 PDF 文献文件")
@@ -83,7 +83,7 @@ func (a *API) uploadPaper(c *gin.Context) {
 	response.Send(c, 202, 0, "ok", out)
 }
 
-func (a *API) reparsePaper(c *gin.Context) {
+func (a *API) reparsePaperSync(c *gin.Context) {
 	syncMode := c.Query("sync") == "true"
 	out, err := a.paperSvc().Reparse(c.Request.Context(), c.Param("id"), c.Param("pid"), c.GetString("trace_id"), syncMode)
 	if err != nil {
@@ -93,7 +93,7 @@ func (a *API) reparsePaper(c *gin.Context) {
 	response.OK(c, out)
 }
 
-func (a *API) deletePaper(c *gin.Context) {
+func (a *API) deletePaperSync(c *gin.Context) {
 	if err := a.paperSvc().Delete(c.Request.Context(), c.Param("id"), c.Param("pid"), c.GetString("trace_id")); err != nil {
 		writeServiceError(c, err)
 		return

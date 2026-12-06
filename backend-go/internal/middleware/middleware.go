@@ -39,7 +39,12 @@ func Base(origins string) gin.HandlerFunc {
 			c.AbortWithStatus(204)
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<20)
+		bodyLimit := int64(32 << 20)
+		if c.Request.Method == http.MethodPost && c.FullPath() == "/api/v1/projects/:id/papers" {
+			// Multipart boundaries and metadata do not count toward the 32 MiB PDF limit.
+			bodyLimit = service.MaxPaperRequestBytes
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bodyLimit)
 		start := time.Now()
 		c.Next()
 		slog.Info("http", "trace", trace, "route", c.FullPath(), "status", c.Writer.Status(), "ms", time.Since(start).Milliseconds())

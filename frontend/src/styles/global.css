@@ -149,3 +149,16 @@ body.embed-mode .app-page-title {
 body.embed-mode .app-stat-val {
   font-size: 21px !important;
 }
+
+/* Keep the literature workspace usable in the desktop app's narrow preview. */
+.app-mobile-nav { display: none; }
+@media (max-width: 1023px) {
+  .app-sidebar { display: none; }
+  .app-main-area { margin-left: 0; }
+  .app-page-wrap { padding: 16px; }
+  .app-topbar { height: auto; min-height: 54px; flex-wrap: wrap; padding: 10px 16px; }
+  .app-topbar > div { min-width: 0; max-width: 100%; flex-wrap: wrap; }
+  .app-topbar [role="tablist"] { flex-shrink: 0; }
+  .app-mobile-nav { display: flex; gap: 16px; overflow-x: auto; border-bottom: 1px solid var(--line); background: white; padding: 10px 16px; white-space: nowrap; font-size: 12px; color: var(--primary-navy); }
+  body.embed-mode .app-mobile-nav { display: none; }
+}

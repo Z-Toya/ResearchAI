@@ -5,6 +5,8 @@
 #   scripts/backup.sh                 # 备份到 <仓库>/backups/
 #   scripts/backup.sh --dry-run       # 只打印将要做什么，不落盘
 #   scripts/backup.sh --keep 14       # 保留最近 14 个归档（默认 7）
+#   scripts/backup.sh --offline       # 仅用于已停写的离线数据目录；不操作服务
+#   scripts/backup.sh --no-start      # 部署维护窗口：快照后继续保持停写
 #   BACKUP_DIR=/mnt/nas/ra scripts/backup.sh
 #
 # 环境变量（优先级：环境变量 > .env > 默认值）：
@@ -32,6 +34,9 @@ KEEP=7
 DRY_RUN=0
 PATH_FILE=""
 SKIP_INDEXES=${SKIP_INDEXES:-0}
+OFFLINE=0
+WRITERS=()
+START_WRITERS=1
 
 die() { printf '[FAIL] %s\n' "$*" >&2; exit "${2:-1}"; }
 info() { printf '[ .. ] %s\n' "$*"; }
@@ -44,6 +49,8 @@ while [ $# -gt 0 ]; do
 	--path-file) PATH_FILE=${2:?--path-file 需要文件路径}; shift ;;
 	--keep) KEEP=${2:?--keep 需要数字}; shift ;;
 	--skip-indexes) SKIP_INDEXES=1 ;;
+	--offline) OFFLINE=1 ;;
+	--no-start) START_WRITERS=0 ;;
 	-h | --help)
 		sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
@@ -99,19 +106,61 @@ info "归档输出    $ARCHIVE"
 [ "$SKIP_INDEXES" = "1" ] && warn "按参数跳过索引目录（恢复后需要重建索引）"
 
 if [ "$DRY_RUN" = "1" ]; then
-	info "dry-run：不做任何写入。实际执行会依次：热备 SQLite -> 打包 uploads/config/indexes/.env -> 生成校验和 -> 原子改名 -> 清理旧归档"
+	info "dry-run：不做任何写入。实际执行会先停止写入服务，再快照 SQLite/PDF/索引；默认结束后恢复原服务，--no-start 保持停写；--offline 要求调用者已停止写入"
 	exit 0
 fi
 
 mkdir -p "$BACKUP_DIR"
-STAGE=$(mktemp -d "${TMPDIR:-/tmp}/researchai-backup.XXXXXX")
+# Prevent a second backup from restarting the writers while this snapshot is in progress.
+LOCK="$BACKUP_DIR/.backup-lock"
+mkdir "$LOCK" 2>/dev/null || die "已有备份正在运行（$LOCK），拒绝并发快照" 2
+STAGE=""
 cleanup() {
-	rm -rf "$STAGE"
-	rm -f "$BACKUP_DIR/$PART_NAME"
+	local result=$?
+	trap - EXIT
+	set +e
+	if [ -n "$STAGE" ]; then rm -rf "$STAGE" || result=2; fi
+	rm -f "$BACKUP_DIR/$PART_NAME" || result=2
+	if [ "${#WRITERS[@]}" -gt 0 ]; then
+		if [ "$START_WRITERS" != "1" ]; then
+			warn "按 --no-start 要求保持写入服务停止：${WRITERS[*]}"
+		elif ! ( cd "$ROOT" && docker compose start "${WRITERS[@]}" ); then
+			warn "备份结束后恢复服务失败，请手动 docker compose start ${WRITERS[*]}"
+			result=2
+		fi
+	fi
+	rmdir "$LOCK" 2>/dev/null || true
+	exit "$result"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/researchai-backup.XXXXXX")
 
-# 1. 在线热备：用 sqlite3 的 backup API，服务运行时也能得到一致快照。
+# The SQLite backup API alone does not give a consistent snapshot with Chroma/BM25.
+# Stop both Go (HTTP writes, parser/cleanup workers) and RAG before taking any snapshot.
+if [ "$OFFLINE" != "1" ]; then
+	command -v docker >/dev/null 2>&1 || die "在线备份需要 Docker Compose 停止写入；原生服务请先停服，再显式使用 --offline" 2
+	running=$( cd "$ROOT" && docker compose ps --status running --services ) || die "无法检查服务状态，拒绝不一致备份" 2
+	while IFS= read -r name; do
+		case "$name" in
+		migrate) die "数据库迁移正在运行，请等待完成后备份" 2 ;;
+		go-server|rag-python) WRITERS+=("$name") ;;
+		esac
+	done <<<"$running"
+	if [ "${#WRITERS[@]}" -gt 0 ]; then
+		info "停止文献写入、解析和索引清理：${WRITERS[*]}"
+		( cd "$ROOT" && docker compose stop --timeout 90 "${WRITERS[@]}" ) || die "停服失败，拒绝开始快照" 2
+	fi
+	running=$( cd "$ROOT" && docker compose ps --status running --services ) || die "无法确认停服状态" 2
+	if printf '%s\n' "$running" | grep -E '^(go-server|rag-python|migrate)$' >/dev/null; then
+		die "写入服务仍在运行，拒绝开始快照" 2
+	fi
+else
+	info "离线快照：调用者已确认目标没有原生服务或其他写入进程"
+fi
+
+# 1. Snapshot while all writers are stopped; keep them stopped through index packaging.
 info "热备业务库…"
 mkdir -p "$STAGE/db"
 "$PYTHON" - "$SQLITE_PATH" "$STAGE/db/$(basename "$SQLITE_PATH")" <<'PY'
@@ -137,7 +186,7 @@ print("integrity_check = ok")
 PY
 ok "业务库已热备"
 
-# 2. 原件与索引：直接打包，只读挂载不影响服务写入。
+# 2. 原件与索引：与数据库处于同一个停写窗口。
 if [ -d "$UPLOADS" ]; then
 	info "打包 uploads…"
 	tar -czf "$STAGE/uploads.tar.gz" -C "$DATA_ROOT" uploads
@@ -205,6 +254,8 @@ fi
 	printf 'data_root=%s\n' "$DATA_ROOT"
 	printf 'sqlite_path=%s\n' "$SQLITE_PATH"
 	printf 'db_driver=%s\n' "$DB_DRIVER"
+	printf 'snapshot_mode=%s\n' "$([ "$OFFLINE" = "1" ] && echo offline || echo stopped-writers)"
+	printf 'restart_writers=%s\n' "$START_WRITERS"
 	printf 'db_bytes=%s\n' "$(wc -c <"$STAGE/db/$(basename "$SQLITE_PATH")")"
 	printf 'indexes_included=%s\n' "$([ -f "$STAGE/indexes.tar.gz" ] && echo yes || echo no)"
 	printf 'config_included=%s\n' "$([ -f "$STAGE/config.tar.gz" ] && echo yes || echo no)"

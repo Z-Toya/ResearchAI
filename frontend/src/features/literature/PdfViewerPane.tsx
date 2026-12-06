@@ -7,8 +7,8 @@ import {
   type RenderTask,
   setLayerDimensions,
   TextLayer,
-} from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+} from 'pdfjs-dist/legacy/build/pdf.mjs';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getPaperFileBlob, getPaperPages } from '@/services/api/papers';
 import { qk } from '@/services/queryKeys';
@@ -138,7 +138,7 @@ function PdfPageCanvas({ doc, pageNo, scale, queries }: PdfPageCanvasProps) {
 
   return (
     <div className="relative mx-auto shadow-[var(--shadow-sm)]" style={layerStyle}>
-      <canvas ref={canvasRef} className="block" />
+      <canvas ref={canvasRef} aria-label={`PDF 第${pageNo}页`} className="block" />
       <div ref={textLayerRef} className="pdf-text-layer" />
     </div>
   );
