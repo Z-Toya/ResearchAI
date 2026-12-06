@@ -20,6 +20,7 @@ import type {
   FixedTopicAnalysis,
   MentorMode,
   MissingInfoItem,
+  PaperItem,
   PlanningConfig,
   PlanningStageDraft,
   PlanStageItem,
@@ -1623,6 +1624,81 @@ export const planningAndExecHandlers = [
     return ok(imported.data);
   }),
 
+  http.post('/api/v1/projects/:id/planning/papers', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
+    const body = (await request.json().catch(() => ({}))) as {
+      title?: string;
+      authors?: string;
+      year?: string;
+      venue?: string;
+      category?: string;
+      doi?: string;
+      external_url?: string;
+      url?: string;
+      summary?: string;
+      limitation?: string;
+      source?: string;
+    };
+    const title = body.title?.trim() || '';
+    if (!title) {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '文献标题不能为空');
+    }
+    const rawUrl = body.external_url?.trim() || body.url?.trim() || '';
+    const sourceUrl =
+      rawUrl ||
+      (body.doi?.trim()
+        ? `https://doi.org/${body.doi.trim()}`
+        : `https://scholar.google.com/scholar?q=${encodeURIComponent(title)}`);
+    const isDirectOA = /arxiv\.org|openreview\.net|aclanthology\.org|\.pdf($|\?)/i.test(
+      `${rawUrl} ${body.doi || ''}`,
+    );
+    const dup = resolved.project.papers.find(
+      (p) =>
+        p.parse_status !== 'deleted' &&
+        p.title.trim().toLowerCase() === title.toLowerCase(),
+    );
+    if (dup) {
+      return ok({
+        paper: dup,
+        already_existed: true,
+        downloaded_pdf: dup.has_file,
+        source_url: dup.source_url || sourceUrl,
+      });
+    }
+    const letter = String.fromCharCode(65 + resolved.project.papers.length);
+    const paper: PaperItem = {
+      id: `p-plan-${Date.now().toString(36)}`,
+      code: `论文${letter}`,
+      title,
+      authors: body.authors?.trim() || '检索导入文献',
+      year: body.year?.trim() || '2025',
+      venue: body.venue?.trim() || body.source?.trim() || '规划检索文献',
+      category: body.category?.trim() || '规划检索导入',
+      parse_status: 'ready',
+      page_count: 1,
+      has_file: isDirectOA,
+      source_url: sourceUrl,
+      dataset_info: isDirectOA ? '已自动下载开放获取 PDF' : '待补充 PDF 原件后提取',
+      compute_info: isDirectOA ? '已自动下载开放获取 PDF' : '待补充 PDF 原件后提取',
+      focus: body.summary?.trim() || '由科研规划检索一键加入课题文献台账',
+      limitation: body.limitation?.trim() || (sourceUrl ? `来源链接：${sourceUrl}` : '待补充 PDF 原件后核验'),
+      index_version: 1,
+    };
+    resolved.project.papers.unshift(paper);
+    recomputeProjectStats(resolved.project);
+    return ok(
+      {
+        paper,
+        already_existed: false,
+        downloaded_pdf: isDirectOA,
+        source_url: sourceUrl,
+      },
+      201,
+    );
+  }),
+
   http.post('/api/v1/projects/:id/planning/stages/generate', async ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
@@ -1634,9 +1710,35 @@ export const planningAndExecHandlers = [
       include_quick_validation_phase?: boolean;
       force_regenerate?: boolean;
       reset_locked?: boolean;
+      only_existing?: boolean;
+      start_date?: string;
+      target_deadline?: string;
+      weekly_hours?: number;
+      time_plan_note?: string;
+      extra_time_plan?: string;
     };
+    if (body.start_date && body.target_deadline && body.target_deadline < body.start_date) {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '目标节点/截止日期不能早于计划开始日期');
+    }
     const quickFirst = body.include_quick_validation_phase !== false;
     const project = resolved.project;
+    if (body.only_existing) {
+      if (project.stages.length === 0) return ok([]);
+      return ok(project.stages.slice(0, 8).map((task) => ({
+        id: task.id,
+        stage_id: task.id,
+        base_version: project.schedule_version,
+        stage_label: `${task.title}（${task.week_range}）`,
+        task_code: task.task_code,
+        title: task.title,
+        week_range: task.week_range,
+        description: task.deliverable,
+        deliverable: task.deliverable,
+        status: task.status,
+        deliverables: task.deliverables ?? [],
+        ai_source: 'existing',
+      })));
+    }
     const selectedCand = project.candidates.find((c) => c.is_selected);
     const hasSelectedTopic =
       Boolean(selectedCand) ||
@@ -1785,7 +1887,24 @@ export const planningAndExecHandlers = [
             : `直接开展完整详细的科研实验与过程记录：${draft.description}`,
       }, index);
     });
-    return ok(drafts);
+    const timeConstraintSummary = [
+      body.start_date ? `起始 ${body.start_date}` : '',
+      body.target_deadline ? `截止 ${body.target_deadline}` : '',
+      body.weekly_hours ? `${body.weekly_hours}小时/周` : '',
+      body.time_plan_note || body.extra_time_plan || '',
+      body.prompt?.trim() ? `阶段要求：${body.prompt.trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const enriched = drafts.map((d, idx) =>
+      d.status === 'done' || !timeConstraintSummary
+        ? d
+        : {
+            ...d,
+            planning_basis: `${d.planning_basis || ''}${idx === 0 || idx === drafts.length - 1 ? `（约束：${timeConstraintSummary}）` : ''}`,
+          },
+    );
+    return ok(enriched);
   }),
 
   http.post('/api/v1/projects/:id/planning/stages/confirm', async ({ request, params }) => {
@@ -1977,6 +2096,160 @@ export const planningAndExecHandlers = [
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
     return ok(resolved.project.plan_versions);
+  }),
+
+  http.get('/api/v1/projects/:id/mentor-sync', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const project = resolved.project;
+    const db = getMockDb();
+    const files: Array<{
+      id: string;
+      stage_id: string;
+      task_code: string;
+      filename: string;
+      size_bytes: number;
+      source_kind: 'stage_file' | 'deliverable';
+      synced_to_mentor: boolean;
+      synced_at?: string;
+      uploaded_at: string;
+    }> = [];
+    for (const st of project.stages) {
+      for (const dlv of st.deliverables ?? []) {
+        files.push({
+          id: dlv.id,
+          stage_id: st.id,
+          task_code: st.task_code,
+          filename: dlv.filename,
+          size_bytes: dlv.size_bytes,
+          source_kind: 'deliverable',
+          synced_to_mentor: Boolean(dlv.synced_to_mentor),
+          synced_at: dlv.synced_at,
+          uploaded_at: dlv.uploaded_at,
+        });
+      }
+      for (const sf of db.stage_files[`${params.id}:${st.id}`] ?? []) {
+        files.push({
+          id: sf.id,
+          stage_id: st.id,
+          task_code: st.task_code,
+          filename: sf.file_name,
+          size_bytes: sf.size_bytes,
+          source_kind: 'stage_file',
+          synced_to_mentor: Boolean(sf.synced_to_mentor),
+          synced_at: sf.synced_at,
+          uploaded_at: sf.created_at,
+        });
+      }
+    }
+    return ok({
+      project_id: project.overview.id,
+      schedule: {
+        current_version: project.schedule_version,
+        stage_count: project.stages.length,
+        synced_to_mentor: true,
+        synced_version: project.schedule_version,
+        needs_sync: false,
+      },
+      stage_files: files,
+      experiments: project.experiments.map((e) => ({
+        id: e.id,
+        exp_code: e.exp_code,
+        version_tag: e.version_tag,
+        title: e.title,
+        synced_to_mentor: e.synced_to_mentor,
+        synced_at: e.synced_at,
+      })),
+      reports: project.reports.map((r) => ({
+        id: r.id,
+        stage_id: r.stage_id,
+        title: r.title,
+        review_status: r.review_status,
+        synced_to_mentor: Boolean(
+          r.synced_to_mentor ??
+            (r.review_status === 'submitted' || r.review_status === 'reviewed'),
+        ),
+        synced_at: r.synced_at ?? r.submitted_at,
+      })),
+    });
+  }),
+
+  http.post('/api/v1/projects/:id/mentor-sync', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    if (isMentorRequest(request)) return fail(403, 40302, '当前身份无权执行此操作');
+    const project = resolved.project;
+    const db = getMockDb();
+    const body = (await request.json().catch(() => ({}))) as {
+      sync_schedule?: boolean;
+      stage_file_ids?: string[];
+      deliverable_ids?: string[];
+      experiment_ids?: string[];
+      report_ids?: string[];
+    };
+    const sfSet = new Set(body.stage_file_ids ?? []);
+    const dlvSet = new Set(body.deliverable_ids ?? []);
+    const expSet = new Set(body.experiment_ids ?? []);
+    const repSet = new Set(body.report_ids ?? []);
+
+    let syncedFiles = 0;
+    for (const st of project.stages) {
+      for (const dlv of st.deliverables ?? []) {
+        if (dlvSet.has(dlv.id)) {
+          dlv.synced_to_mentor = true;
+          dlv.synced_at = '刚刚';
+          syncedFiles += 1;
+        }
+      }
+      for (const sf of db.stage_files[`${params.id}:${st.id}`] ?? []) {
+        if (sfSet.has(sf.id)) {
+          sf.synced_to_mentor = true;
+          sf.synced_at = '刚刚';
+          syncedFiles += 1;
+        }
+      }
+    }
+    let syncedExps = 0;
+    for (const e of project.experiments) {
+      if (expSet.has(e.id)) {
+        e.synced_to_mentor = true;
+        e.synced_at = '刚刚';
+        syncedExps += 1;
+      }
+    }
+    let syncedReps = 0;
+    for (const r of project.reports) {
+      if (repSet.has(r.id)) {
+        if (r.review_status === 'draft') {
+          return fail(400, API_ERROR_CODES.BAD_REQUEST, '草稿状态的阶段报告请先确认冻结后再上传');
+        }
+        r.review_status = 'submitted';
+        r.synced_to_mentor = true;
+        r.synced_at = '刚刚';
+        r.submitted_at = '刚刚';
+        syncedReps += 1;
+      }
+    }
+    return ok({
+      synced_schedule: Boolean(body.sync_schedule),
+      synced_files_count: syncedFiles,
+      synced_exps_count: syncedExps,
+      synced_report_count: syncedReps,
+      synced_at: '刚刚',
+      status: {
+        project_id: project.overview.id,
+        schedule: {
+          current_version: project.schedule_version,
+          stage_count: project.stages.length,
+          synced_to_mentor: true,
+          synced_version: project.schedule_version,
+          needs_sync: false,
+        },
+        stage_files: [],
+        experiments: [],
+        reports: [],
+      },
+    });
   }),
 
   http.get('/api/v1/projects/:id/schedule/archive-materials', ({ request, params }) => {
@@ -2281,32 +2554,57 @@ export const planningAndExecHandlers = [
       return fail(404, API_ERROR_CODES.NOT_FOUND, '找不到已授权的资源');
     }
     const form = await request.formData();
-    const file = form.get('file');
-    if (!(file instanceof File)) {
-      return fail(400, API_ERROR_CODES.BAD_REQUEST, '请选择不超过 32MB 的成果文件');
+    const batchEntries = form.getAll('files').filter((f): f is File => f instanceof File);
+    const singleFile = form.get('file');
+    const isBatch = batchEntries.length > 0;
+    const incomingFiles: File[] = isBatch
+      ? batchEntries
+      : singleFile instanceof File
+        ? [singleFile]
+        : [];
+    if (incomingFiles.length === 0) {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '请选择要导入的成果文件（单次最多 10 个，总大小不超过 100MB）');
     }
-    const content = await file.text().catch(() => '');
-    const record: StageFileItem = {
-      id: `sf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      project_id: resolved.project.overview.id,
-      stage_id: stage.id,
-      file_name: file.name,
-      size_bytes: file.size || content.length,
-      mime_type: file.type || 'application/octet-stream',
-      note: String(form.get('note') ?? ''),
-      uploaded_by: 'student_lin',
-      created_at: new Date().toISOString(),
-    };
+    if (incomingFiles.length > 10) {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '单次最多批量导入 10 个成果文件');
+    }
+    const totalBytes = incomingFiles.reduce((sum, f) => sum + f.size, 0);
+    if (totalBytes > 100 * 1024 * 1024) {
+      return fail(413, API_ERROR_CODES.BAD_REQUEST, '单次批量导入总大小不能超过 100MB');
+    }
     const db = getMockDb();
     const key = `${params.id}:${params.sid}`;
-    db.stage_files[key] = [...(db.stage_files[key] ?? []), record];
-    db.deliverable_blobs[record.id] = {
-      content,
-      mime_type: record.mime_type,
-      filename: record.file_name,
-    };
+    const createdRecords: StageFileItem[] = [];
+    for (const file of incomingFiles) {
+      const content = await file.text().catch(() => '');
+      const record: StageFileItem = {
+        id: `sf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        project_id: resolved.project.overview.id,
+        stage_id: stage.id,
+        file_name: file.name,
+        size_bytes: file.size || content.length,
+        mime_type: file.type || 'application/octet-stream',
+        note: String(form.get('note') ?? ''),
+        uploaded_by: 'student_lin',
+        created_at: new Date().toISOString(),
+      };
+      createdRecords.push(record);
+      db.deliverable_blobs[record.id] = {
+        content,
+        mime_type: record.mime_type,
+        filename: record.file_name,
+      };
+    }
+    db.stage_files[key] = [...(db.stage_files[key] ?? []), ...createdRecords];
     return HttpResponse.json(
-      { code: 0, message: 'ok', trace_id: 'mock', data: record },
+      {
+        code: 0,
+        message: 'ok',
+        trace_id: 'mock',
+        data: isBatch
+          ? { uploaded_count: createdRecords.length, files: createdRecords }
+          : createdRecords[0],
+      },
       { status: 201 },
     );
   }),
@@ -2566,9 +2864,69 @@ export const planningAndExecHandlers = [
     }
     const nextReport: StageReport =
       current.review_status === 'draft'
-        ? { ...current, review_status: 'submitted', submitted_at: '刚刚' }
+        ? { ...current, review_status: 'submitted', submitted_at: '刚刚', synced_to_mentor: true, synced_at: '刚刚' }
         : current;
     const hydrated = hydrateMockReport(resolved.project, nextReport);
+    resolved.project.reports[idx] = hydrated;
+    return ok(hydrated);
+  }),
+
+  http.post('/api/v1/projects/:id/reports/:rid/freeze', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const idx = resolved.project.reports.findIndex((r) => r.id === params.rid);
+    if (idx === -1) return fail(404, API_ERROR_CODES.NOT_FOUND, '报告不存在');
+    const current = hydrateMockReport(resolved.project, resolved.project.reports[idx]!);
+    const body = (await request.json().catch(() => ({}))) as {
+      expected_stage_id?: string;
+      expected_title?: string;
+      expected_background_md?: string;
+      expected_results_md?: string;
+      expected_next_plan_md?: string;
+      expected_bound_paper_ids?: string[];
+      expected_bound_exp_versions?: string[];
+    };
+    if (current.review_status === 'draft' && !matchesMockExpectedDraft(current, body)) {
+      return fail(409, API_ERROR_CODES.CONFLICT, '报告草稿已被其他窗口更新，请刷新核对最新内容后再冻结');
+    }
+    const nextReport: StageReport =
+      current.review_status === 'draft'
+        ? { ...current, review_status: 'frozen', submitted_at: '刚刚', synced_to_mentor: false }
+        : current;
+    const hydrated = hydrateMockReport(resolved.project, nextReport);
+    resolved.project.reports[idx] = hydrated;
+    return ok(hydrated);
+  }),
+
+  http.post('/api/v1/projects/:id/reports/:rid/unfreeze', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const idx = resolved.project.reports.findIndex((r) => r.id === params.rid);
+    if (idx === -1) return fail(404, API_ERROR_CODES.NOT_FOUND, '报告不存在');
+    const current = hydrateMockReport(resolved.project, resolved.project.reports[idx]!);
+    const unfrozen: StageReport = { ...current, review_status: 'draft', synced_to_mentor: false };
+    const hydrated = hydrateMockReport(resolved.project, unfrozen);
+    resolved.project.reports[idx] = hydrated;
+    return ok(hydrated);
+  }),
+
+  http.post('/api/v1/projects/:id/reports/:rid/sync', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const idx = resolved.project.reports.findIndex((r) => r.id === params.rid);
+    if (idx === -1) return fail(404, API_ERROR_CODES.NOT_FOUND, '报告不存在');
+    const current = hydrateMockReport(resolved.project, resolved.project.reports[idx]!);
+    if (current.review_status === 'draft') {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '请先点击「内容确认冻结报告」锁定内容后再上传至导师端');
+    }
+    const synced: StageReport = {
+      ...current,
+      review_status: 'submitted',
+      synced_to_mentor: true,
+      synced_at: '刚刚',
+      submitted_at: current.submitted_at || '刚刚',
+    };
+    const hydrated = hydrateMockReport(resolved.project, synced);
     resolved.project.reports[idx] = hydrated;
     return ok(hydrated);
   }),

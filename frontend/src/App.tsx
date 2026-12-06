@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { AppShell } from '@/components/layout/AppShell';
+import { ToastViewport } from '@/components/common/ToastViewport';
 import { TooltipProvider } from '@/components/ui/Tooltip';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { ExperimentArchivesPage } from '@/features/experiments/ExperimentArchivesPage';
@@ -124,6 +125,7 @@ export function App() {
 
             <Route path="*" element={<Navigate to="/student" replace />} />
           </Routes>
+          <ToastViewport />
         </BrowserRouter>
       </TooltipProvider>
     </QueryClientProvider>

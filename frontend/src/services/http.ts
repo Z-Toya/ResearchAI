@@ -59,8 +59,15 @@ export interface ApiFetchOptions extends Omit<RequestInit, 'body'> {
   skipEnvelope?: boolean;
 }
 
+const IS_JSDOM =
+  typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '');
+
 export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
-  const { projectId, body, headers: customHeaders, ...rest } = options;
+  const { projectId, body, headers: customHeaders, signal, ...rest } = options;
+
+  if (signal?.aborted) {
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  }
 
   const headers = new Headers(customHeaders);
   const token = getToken();
@@ -90,11 +97,26 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     }
   }
 
-  const response = await fetch(buildApiUrl(path), {
+  const doFetch = fetch(buildApiUrl(path), {
     ...rest,
+    ...(signal && !IS_JSDOM ? { signal } : {}),
     headers,
     body: preparedBody,
   });
+
+  const response =
+    signal && IS_JSDOM
+      ? await Promise.race([
+          doFetch,
+          new Promise<never>((_resolve, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+              { once: true },
+            );
+          }),
+        ])
+      : await doFetch;
 
   if (response.status === 204) {
     return undefined as T;
@@ -114,7 +136,8 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
   const message = json?.message || (response.ok ? 'ok' : '请求失败');
 
   if (!response.ok || code !== 0) {
-    if (response.status === 401 || code === API_ERROR_CODES.UNAUTHORIZED) {
+    const isAuthEndpoint = path.startsWith('/api/v1/auth/');
+    if (!isAuthEndpoint && (response.status === 401 || code === API_ERROR_CODES.UNAUTHORIZED)) {
       clearToken();
       unauthorizedHandler?.();
     }

@@ -15,7 +15,7 @@ const SCENARIOS: { key: RouterSimulateRequest['scenario']; title: string; prompt
 ];
 const TIERS: Record<ModelTier, string> = { light: '轻量快速', long_context: '长文本阅读', reasoning: '深度推理', code: '代码辅助' };
 const STEPS = [
-  ['限定资料', '仅使用当前课题资料'], ['识别任务', '判断问题需要哪类能力'], ['检索证据', '提取相关片段'],
+  ['隔离与模式', '课题资料隔离，通用问题正常作答'], ['识别任务', '判断问题需要哪类能力'], ['检索证据', '提取相关片段'],
   ['选择模型', '按任务分配模型通道'], ['核验引用', '检查原文与实验来源'],
 ];
 
@@ -71,7 +71,7 @@ export function RouterPipelinePage() {
         </fieldset>
         {simMut.isError && <p role="alert" className="mt-3 text-[12px] text-[var(--crimson)]">{errorAction && 'message' in errorAction ? errorAction.message : '分析失败，请重试。'}</p>}
         {result && <div className="mt-4 rounded-lg border border-[#b7dfd9] bg-[#f4fbfa] p-4" aria-label="任务分流结果">
-          <h2 className="mb-2 text-[13px] font-semibold text-[var(--navy-dark)]">推荐通道：{TIERS[result.active_tier]}</h2>
+          <h2 className="mb-2 text-[13px] font-semibold text-[var(--navy-dark)]">推荐通道：{TIERS[result.active_tier]}{result.model_name ? ` · ${result.model_name}` : ''}</h2>
           <p className="text-[12px] text-[var(--ink-secondary)]">{result.analysis?.matched_hits.length
             ? `根据“${result.analysis.matched_hits.slice(0, 3).join('、')}”等任务特征，建议使用${TIERS[result.active_tier]}通道。`
             : `建议先使用${TIERS[result.active_tier]}通道处理此任务。`}</p>

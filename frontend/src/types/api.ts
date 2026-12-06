@@ -55,6 +55,8 @@ export interface QaStreamRequest {
   query: string;
   scope: QaScopeInput;
   model_tier_override: ModelTier | null;
+  model_override?: string | null;
+  regenerate_message_id?: string | null;
   client_request_id: string;
   session_id?: string | null;
 }
@@ -70,6 +72,7 @@ export interface QaTraceEvent {
   detail: string;
   cache_hit?: boolean;
   model_tier?: ModelTier;
+  model_name?: string;
   latency_ms?: number;
 }
 
@@ -88,6 +91,7 @@ export interface QaDoneEvent {
   session_id: string;
   message_id: string;
   model_tier: ModelTier;
+  model_name?: string;
   latency_ms: number;
   tokens_in: number | null;
   tokens_out: number | null;

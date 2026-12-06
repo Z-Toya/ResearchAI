@@ -24,6 +24,7 @@ export function ProjectListRedirect() {
   const [gpuSpec, setGpuSpec] = useState('');
   const [careerGoal, setCareerGoal] = useState('');
   const [question, setQuestion] = useState('');
+  const [mentorId, setMentorId] = useState('');
 
   const forceList = searchParams.get('list') === '1';
 
@@ -35,7 +36,13 @@ export function ProjectListRedirect() {
   useEffect(() => {
     const target = projects?.find((p) => p.id === lastProjectId)?.id ?? projects?.[0]?.id;
     if (!forceList && target) {
-      navigate(`/student/${target}/workspace`, { replace: true });
+      const firstLoginPlanning = sessionStorage.getItem('rai_first_login_planning') === '1';
+      if (firstLoginPlanning) {
+        sessionStorage.removeItem('rai_first_login_planning');
+        navigate(`/student/${target}/planning/conditions`, { replace: true });
+      } else {
+        navigate(`/student/${target}/workspace`, { replace: true });
+      }
     }
   }, [forceList, projects, lastProjectId, navigate]);
 
@@ -62,6 +69,7 @@ export function ProjectListRedirect() {
       gpu_spec: gpuSpec.trim(),
       career_goal: careerGoal.trim(),
       research_question: question.trim(),
+      ...(mentorId ? { mentor_id: mentorId } : {}),
     });
   };
 
@@ -163,6 +171,18 @@ export function ProjectListRedirect() {
                   className="w-full rounded-[7px] border border-[var(--line-strong)] px-3 py-1.5 text-[12.5px]"
                 />
               </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                  指导老师账户 ID（选填，创建后也可随时输入更换）
+                </label>
+                <input
+                  aria-label="新建课题指导老师账户ID"
+                  value={mentorId}
+                  onChange={(e) => setMentorId(e.target.value)}
+                  placeholder="选填：输入指导老师账户 ID 或登录账号，留空沿用默认或暂不绑定"
+                  className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12.5px]"
+                />
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -201,7 +221,7 @@ export function ProjectListRedirect() {
               </div>
               <h2 className="mt-2.5 text-[15.5px] font-bold text-[var(--navy-dark)]">{p.name}</h2>
               <p className="mt-1 text-[12px] text-[var(--muted)]">
-                {p.field} · 导师 {p.mentor_name}
+                {p.field} · 导师 {p.mentor_name || '暂未绑定'}
               </p>
               <div className="mt-3 flex items-center justify-between border-t border-[var(--line)] pt-3 text-[12px]">
                 <span className="text-[var(--ink-secondary)]">

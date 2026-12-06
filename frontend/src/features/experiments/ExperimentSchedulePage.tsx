@@ -724,7 +724,7 @@ export function ExperimentSchedulePage() {
                         item.determined_status === 'done'
                           ? 'green'
                           : item.determined_status === 'refining'
-                            ? 'amber'
+                            ? 'red'
                             : 'blue'
                       }
                     >
@@ -904,8 +904,8 @@ export function ExperimentSchedulePage() {
                   : s.status === 'in_progress'
                     ? 'bg-[var(--primary-soft)] text-[var(--primary-navy)]'
                     : s.status === 'refining'
-                      ? 'bg-[var(--amber-soft)] text-[var(--amber)]'
-                      : 'bg-[var(--teal-soft)] text-[var(--teal)]';
+                      ? 'bg-[var(--crimson-soft)] text-[var(--crimson)]'
+                      : 'bg-[var(--amber-soft)] text-[var(--amber)]';
 
               const fallbackStageId =
                 draftStages.find((st) => st.status !== 'done')?.id ?? draftStages[0]?.id;
@@ -1020,7 +1020,15 @@ export function ExperimentSchedulePage() {
                             onChange={(e) =>
                               updateRowField(s.id, { status: e.target.value as TaskStatus })
                             }
-                            className="rounded border border-[var(--line)] bg-white px-1.5 py-0.5 text-[11px]"
+                            className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${
+                              s.status === 'done'
+                                ? 'border-[#9ed5c5] bg-[var(--green-soft)] text-[var(--green)]'
+                                : s.status === 'in_progress'
+                                  ? 'border-[#b9d3f5] bg-[var(--primary-soft)] text-[var(--primary-navy)]'
+                                  : s.status === 'refining'
+                                    ? 'border-[#f1c8c6] bg-[var(--crimson-soft)] text-[var(--crimson)]'
+                                    : 'border-[#f3d19e] bg-[var(--amber-soft)] text-[var(--amber)]'
+                            }`}
                           >
                             <option value="in_progress">进行中</option>
                             <option value="refining">按导师意见细化</option>
@@ -1667,8 +1675,8 @@ export function ExperimentSchedulePage() {
                               : st.status === 'in_progress'
                                 ? 'blue'
                                 : st.status === 'refining'
-                                  ? 'amber'
-                                  : 'neutral'
+                                  ? 'red'
+                                  : 'amber'
                           }
                         >
                           {STATUS_LABELS[st.status] || st.status}

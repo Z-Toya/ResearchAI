@@ -42,16 +42,16 @@ const MODE_LABELS: Record<MentorMode, string> = {
   open: '允许自主选题',
 };
 
-function statusBadge(status: TaskStatus): { label: string; tone: 'green' | 'blue' | 'amber' | 'neutral' } {
+function statusBadge(status: TaskStatus): { label: string; tone: 'green' | 'blue' | 'amber' | 'red' } {
   switch (status) {
     case 'done':
       return { label: '已完成', tone: 'green' };
     case 'in_progress':
       return { label: '进行中', tone: 'blue' };
     case 'refining':
-      return { label: '细化中', tone: 'amber' };
+      return { label: '修改细化', tone: 'red' };
     default:
-      return { label: '待开展', tone: 'neutral' };
+      return { label: '待开展', tone: 'amber' };
   }
 }
 

@@ -11,13 +11,6 @@ import type { QaTraceEvent } from '@/types/api';
 import type { CitationRef, ModelTier, QaDoneStatus } from '@/types/domain';
 import { TraceAccordion } from './TraceAccordion';
 
-const TIER_LABEL: Record<ModelTier, string> = {
-  light: '轻量快速模型',
-  long_context: '长文本阅读模型',
-  reasoning: '深度推理模型',
-  code: '代码辅助模型',
-};
-
 function renderWithCitations(
   children: ReactNode,
   projectId: string,
@@ -54,6 +47,7 @@ export interface AnswerBubbleProps {
   trace?: QaTraceEvent[];
   citations?: CitationRef[];
   model_tier?: ModelTier;
+  model_name?: string;
   latency_ms?: number;
   tokens_in?: number | null;
   tokens_out?: number | null;
@@ -77,7 +71,8 @@ export function AnswerBubble({
   status,
   trace = [],
   citations = [],
-  model_tier,
+  model_tier: _modelTier,
+  model_name,
   latency_ms,
   tokens_in,
   tokens_out,
@@ -108,23 +103,32 @@ export function AnswerBubble({
 
   const isCompleted = status === 'completed';
   const isInterrupted = status === 'failed' || status === 'cancelled';
+  const resolvedModelName =
+    model_name?.trim() ||
+    [...trace]
+      .reverse()
+      .find((t) => typeof t.model_name === 'string' && t.model_name.trim().length > 0)
+      ?.model_name?.trim() ||
+    '';
 
   return (
     <div className="mb-3 rounded-[10px] border border-[var(--line)] bg-white px-4 py-3">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <StatusTag tone="blue">课题问答助手</StatusTag>
+          <StatusTag tone="blue">智能问答助手</StatusTag>
           {status === 'running' && <StatusTag tone="amber">生成中…</StatusTag>}
           {isInterrupted && (
             <StatusTag tone="red">
               <AlertCircle className="h-3 w-3" />
-              {status === 'cancelled' ? '已停止' : '回答中断'}
+              {status === 'cancelled' ? '已停止（未完成）' : '回答中断（未完成）'}
             </StatusTag>
           )}
           {is_mock && <StatusTag tone="neutral">模拟</StatusTag>}
         </div>
         <div className="flex items-center gap-2 text-[11.5px] text-[var(--muted)]">
-          {model_tier && <span>{TIER_LABEL[model_tier] || model_tier}</span>}
+          <span className="font-mono text-[var(--ink-secondary)]">
+            {resolvedModelName || (status === 'running' ? '正在连接模型…' : '模型信息未记录')}
+          </span>
           {latency_ms !== undefined && <span className="tabular-nums">· {(latency_ms / 1000).toFixed(2)}s</span>}
           {typeof tokens_in === 'number' && typeof tokens_out === 'number' && (
             <span className="tabular-nums">· {tokens_in + tokens_out} tok</span>

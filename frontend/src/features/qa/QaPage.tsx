@@ -8,6 +8,7 @@ import { AnswerBubble } from '@/components/copilot/AnswerBubble';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { useProjectId } from '@/hooks/useProjectId';
 import { useQaStream } from '@/hooks/useQaStream';
+import { listAIModels } from '@/services/api/ai';
 import { listAnnotations } from '@/services/api/annotations';
 import { listExperiments } from '@/services/api/experiments';
 import { listNotes } from '@/services/api/notes';
@@ -22,7 +23,7 @@ import {
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
-import type { ModelTier, QaConvertResult, QaMessage, QaPlanningIdeaPayload } from '@/types/domain';
+import type { QaConvertResult, QaMessage, QaPlanningIdeaPayload } from '@/types/domain';
 
 function cleanQaTextForPlanning(raw: string): string {
   return raw
@@ -64,10 +65,11 @@ export function QaPage() {
 
   const [queryInput, setQueryInput] = useState('');
   const [showArchived, setShowArchived] = useState(false);
+  const [includePapers, setIncludePapers] = useState(true);
   const [includeNotes, setIncludeNotes] = useState(true);
   const [includeExps, setIncludeExps] = useState(true);
   const [includeConditions, setIncludeConditions] = useState(true);
-  const [tierOverride, setTierOverride] = useState<ModelTier | ''>('');
+  const [selectedModelId, setSelectedModelId] = useState<string>('');
 
   // QA -> Research Planning idea dialog & banner state
   const [ideaDialogOpen, setIdeaDialogOpen] = useState(false);
@@ -77,6 +79,22 @@ export function QaPage() {
   const [ideaKeywords, setIdeaKeywords] = useState('');
   const [ideaAutoSelect, setIdeaAutoSelect] = useState(false);
   const [lastImportedIdea, setLastImportedIdea] = useState<QaConvertResult | null>(null);
+
+  const { data: aiModels = [] } = useQuery({
+    queryKey: ['ai-models'],
+    queryFn: () => listAIModels(),
+  });
+  const selectableModels = (() => {
+    const liveOnes = aiModels.filter((m) => m.mode === 'live');
+    const source = liveOnes.length > 0 ? liveOnes : aiModels;
+    const seen = new Set<string>();
+    return source.filter((m) => {
+      const key = (m.model_name || m.id).toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  })();
 
   const { data: planningConfig } = useQuery({
     queryKey: qk.planningConfig(projectId),
@@ -240,20 +258,22 @@ export function QaPage() {
   };
 
   const buildScope = () => ({
-    paper_ids: papers.filter((p) => p.parse_status === 'ready').map((p) => p.id),
+    paper_ids: includePapers ? papers.filter((p) => p.parse_status === 'ready').map((p) => p.id) : [],
     note_ids: includeNotes ? notes.map((n) => n.id) : [],
     experiment_ids: includeExps ? experiments.map((e) => e.id) : [],
     include_conditions: includeConditions,
   });
 
-  const handleSend = (text?: string) => {
+  const handleSend = (text?: string, regenMessageId?: string) => {
     const q = (text ?? queryInput).trim();
     if (!q || streamState.status === 'streaming' || isArchived) return;
     if (!text) setQueryInput('');
     void sendQuery({
       query: q,
       scope: buildScope(),
-      model_tier_override: tierOverride || null,
+      model_tier_override: null,
+      model_override: selectedModelId || null,
+      regenerate_message_id: regenMessageId ?? null,
     });
   };
 
@@ -275,9 +295,9 @@ export function QaPage() {
           ?.citations ?? [];
 
   const isStreaming = streamState.status === 'streaming';
+  const trackedStreamMsgId = streamState.done_meta?.message_id ?? streamState.message_id;
   const alreadyPersisted = Boolean(
-    streamState.done_meta?.message_id &&
-      messages.some((m) => m.id === streamState.done_meta?.message_id),
+    trackedStreamMsgId && messages.some((m) => m.id === trackedStreamMsgId),
   );
 
   return (
@@ -286,7 +306,7 @@ export function QaPage() {
         <div>
           <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">科研问答</h1>
           <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
-            基于当前课题文献、笔记与实验记录解答问题，回答附带具体页码与实验编号；遇到好想法可直接输入科研规划
+            支持数学、编程、学术概念解释与写作等通用问答，同时按需结合本课题文献、笔记与实验记录核验引用作答
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -347,7 +367,11 @@ export function QaPage() {
           <div className="mb-2.5 text-[13.5px] font-bold text-[var(--navy-dark)]">课题引用范围</div>
           <div className="space-y-2 text-[12px]">
             <label className="flex items-center gap-2">
-              <input type="checkbox" checked disabled />
+              <input
+                type="checkbox"
+                checked={includePapers}
+                onChange={(e) => setIncludePapers(e.target.checked)}
+              />
               <span>课题文献 ({papers.length}篇)</span>
             </label>
             <label className="flex items-center gap-2">
@@ -386,15 +410,20 @@ export function QaPage() {
           </label>
           <select
             aria-label="模型选用"
-            value={tierOverride}
-            onChange={(e) => setTierOverride(e.target.value as ModelTier | '')}
+            value={selectedModelId}
+            onChange={(e) => setSelectedModelId(e.target.value)}
             className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-2.5 py-1.5 text-[12.5px] outline-none focus:border-[var(--primary-navy)]"
           >
-            <option value="">按任务自动选用</option>
-            <option value="reasoning">深度推理模型</option>
-            <option value="long_context">长文本阅读模型</option>
-            <option value="code">代码辅助模型</option>
-            <option value="light">轻量快速模型</option>
+            <option value="">自动选择</option>
+            {selectableModels.map((m) => {
+              const actualName = m.model_name || m.id;
+              return (
+                <option key={m.id} value={m.id}>
+                  {actualName}
+                  {m.mode === 'simulated' ? '（模拟）' : ''}
+                </option>
+              );
+            })}
           </select>
         </div>
 
@@ -410,6 +439,7 @@ export function QaPage() {
                 trace={m.trace}
                 citations={m.citations}
                 model_tier={m.model_tier}
+                model_name={m.model_name}
                 latency_ms={m.latency_ms}
                 tokens_in={m.tokens_in}
                 tokens_out={m.tokens_out}
@@ -422,10 +452,10 @@ export function QaPage() {
                   m.role === 'assistant' ? () => openPlanningIdeaDialog(m) : undefined
                 }
                 error_message={m.error_message}
-                onRegenerate={m.role === 'assistant' && m.status === 'failed' && !isStreaming && !isArchived
+                onRegenerate={m.role === 'assistant' && (m.status === 'failed' || m.status === 'cancelled') && !isStreaming && !isArchived
                   ? () => {
                     const question = messages.slice(0, index).reverse().find((item) => item.role === 'user');
-                    if (question) handleSend(question.content);
+                    if (question) handleSend(question.content, m.id);
                   } : undefined}
                 onConvertNote={
                   m.role === 'assistant'
@@ -457,6 +487,7 @@ export function QaPage() {
                   trace={streamState.trace}
                   citations={streamState.citations}
                   model_tier={streamState.done_meta?.model_tier}
+                  model_name={streamState.done_meta?.model_name ?? streamState.model_name ?? undefined}
                   latency_ms={streamState.done_meta?.latency_ms}
                   tokens_in={streamState.done_meta?.tokens_in}
                   tokens_out={streamState.done_meta?.tokens_out}
@@ -511,7 +542,7 @@ export function QaPage() {
                     handleSend();
                   }
                 }}
-                placeholder="输入与本课题文献、实验或方法相关的问题…"
+                placeholder="输入任意通用问题（数学/编程/概念解释）或本课题文献与实验问题…"
                 className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-2 text-[12.5px] outline-none focus:border-[var(--primary-navy)]"
               />
               {isStreaming ? (

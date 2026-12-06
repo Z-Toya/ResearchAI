@@ -256,11 +256,11 @@ describe('StageReportPage cross-window optimistic locking (PR #9)', () => {
       expect(latest.background_md).toBe(textB);
     });
 
-    // 窗口 2 随后点击“提交导师审阅 -> 自动保存并提交冻结”：第 1 步保存必须携带基准 A 并因 409 中止，绝不覆盖 B
+    // 窗口 2 随后点击“内容确认冻结报告 -> 自动保存并确认冻结”：第 1 步保存必须携带基准 A 并因 409 中止，绝不覆盖 B
     useUiStore.setState({ toasts: [] });
-    fireEvent.click(within(win2.container).getByRole('button', { name: '提交导师审阅' }));
+    fireEvent.click(within(win2.container).getByRole('button', { name: '内容确认冻结报告' }));
     const confirmSubmitBtn = await waitFor(() =>
-      within(document.body).getByRole('button', { name: '自动保存并提交冻结' }),
+      within(document.body).getByRole('button', { name: '自动保存并确认冻结' }),
     );
     fireEvent.click(confirmSubmitBtn);
 

@@ -1,5 +1,5 @@
 import { apiFetch } from '@/services/http';
-import type { RecommendationItem } from '@/types/domain';
+import type { RecommendationItem, RecommendationSourceDiagnostic } from '@/types/domain';
 
 export function listFavorites(projectId: string): Promise<RecommendationItem[]> {
   return apiFetch(`/api/v1/projects/${projectId}/favorites`, { projectId });
@@ -30,6 +30,8 @@ export interface RecommendationRefresh {
   items: RecommendationItem[];
   status: 'updated' | 'no_results' | 'search_failed' | 'unknown';
   count: number;
+  sources?: RecommendationSourceDiagnostic[];
+  message?: string;
 }
 
 export async function refreshRecommendations(projectId: string): Promise<RecommendationRefresh> {

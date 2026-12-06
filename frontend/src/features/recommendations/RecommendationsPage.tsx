@@ -1,9 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   BookOpen,
   Bookmark,
   Compass,
+  Download,
   ExternalLink,
+  Plus,
   Search,
   ShieldCheck,
   Sparkles,
@@ -25,10 +28,11 @@ import {
   listRecommendations,
   refreshRecommendations,
 } from '@/services/api/recommendations';
+import { importPlanningPaperToLibrary, inferDirectPdfUrl } from '@/services/api/planning';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
-import type { RecommendationItem } from '@/types/domain';
+import type { RecommendationItem, RecommendationSourceDiagnostic } from '@/types/domain';
 
 type ChannelFilter = 'all' | 'frontier' | 'cross_domain' | 'similar' | 'tutorial';
 
@@ -76,6 +80,11 @@ export function RecommendationsPage({ favoritesOnly = false }: { favoritesOnly?:
   const [expandedSummaries, setExpandedSummaries] = useState<Record<string, boolean>>({});
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [importingLibId, setImportingLibId] = useState<string | null>(null);
+  const [importedLibIds, setImportedLibIds] = useState<Record<string, boolean>>({});
+  const [refreshStatus, setRefreshStatus] = useState<'idle' | 'updated' | 'no_results' | 'search_failed'>('idle');
+  const [refreshMessage, setRefreshMessage] = useState<string>('');
+  const [sourceDiagnostics, setSourceDiagnostics] = useState<RecommendationSourceDiagnostic[]>([]);
 
   const {
     data: recs = [],
@@ -92,22 +101,37 @@ export function RecommendationsPage({ favoritesOnly = false }: { favoritesOnly?:
       await queryClient.cancelQueries({ queryKey: qk.recommendations(projectId) });
       return refreshRecommendations(projectId);
     },
-    onSuccess: ({ items, status, count }) => {
-      queryClient.setQueryData(qk.recommendations(projectId), items);
+    onSuccess: ({ items, status, count, sources, message }) => {
+      setSourceDiagnostics(sources ?? []);
       if (status === 'updated') {
+        queryClient.setQueryData(qk.recommendations(projectId), items);
+        setRefreshStatus('updated');
+        setRefreshMessage('');
         setChannel('all'); setSearchText(''); setSelectedTag(null); setExpandedSummaries({});
         pushToast(`找到 ${count} 条新推荐`, 'success');
       } else if (status === 'no_results') {
+        queryClient.setQueryData(qk.recommendations(projectId), items);
+        setRefreshStatus('no_results');
+        setRefreshMessage('本次在线检索未发现区别于当前列表的新资源。');
         pushToast('没有找到新的推荐', 'warning');
       } else if (status === 'search_failed') {
+        if (items.length > 0) {
+          queryClient.setQueryData(qk.recommendations(projectId), items);
+        }
+        setRefreshStatus('search_failed');
+        setRefreshMessage(message || '外部学术检索源连接失败或触发频率限制，已保留当前已有推荐与收藏。');
         pushToast('在线检索失败，请稍后重试', 'error');
       } else {
+        queryClient.setQueryData(qk.recommendations(projectId), items);
         pushToast('无法确认是否有新的推荐', 'warning');
       }
     },
     onError: (err) => {
       const action = classifyApiError(err);
-      pushToast(action.kind === 'error_state' ? action.message : '拉取更多真实推荐失败', 'error');
+      const msg = action.kind === 'error_state' ? action.message : '拉取更多真实推荐失败';
+      setRefreshStatus('search_failed');
+      setRefreshMessage(msg);
+      pushToast(msg, 'error');
     },
   });
 
@@ -159,6 +183,41 @@ export function RecommendationsPage({ favoritesOnly = false }: { favoritesOnly?:
     },
     onSettled: () => {
       setDeletingId(null);
+    },
+  });
+
+  const importToLibraryMut = useMutation({
+    mutationFn: (item: RecommendationItem) => {
+      setImportingLibId(item.id);
+      const yearPart = item.pub_date ? item.pub_date.split('-')[0] : '';
+      return importPlanningPaperToLibrary(projectId, {
+        title: item.title,
+        venue: item.source_venue,
+        year: yearPart,
+        category: favoritesOnly ? '收藏导入文献' : '推荐拓展文献',
+        external_url: item.source_url,
+        summary: item.summary || item.reason,
+        limitation: item.reason,
+      });
+    },
+    onSuccess: (res, item) => {
+      setImportedLibIds((prev) => ({ ...prev, [item.id]: true }));
+      void queryClient.invalidateQueries({ queryKey: qk.papers(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      pushToast(
+        res.already_existed
+          ? `《${item.title}》已在当前课题文献库中（${res.paper.code}）`
+          : res.downloaded_pdf
+            ? `已自动下载《${item.title}》PDF 原件并加入文献库（${res.paper.code}）`
+            : `已将《${item.title}》加入文献库（${res.paper.code}）；无法直接下载 PDF，已在文献库附上网址供下载后上传`,
+        'success',
+      );
+    },
+    onError: (err) => {
+      pushToast(classifyApiError(err).message || '加入文献库失败', 'error');
+    },
+    onSettled: () => {
+      setImportingLibId(null);
     },
   });
 
@@ -339,12 +398,82 @@ export function RecommendationsPage({ favoritesOnly = false }: { favoritesOnly?:
         </div>
       </div>
 
+      {!favoritesOnly && refreshStatus === 'search_failed' && (
+        <div
+          role="alert"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#f1c8c6] bg-[var(--crimson-soft)] px-4 py-3 text-[12.5px] text-[var(--crimson)]"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <div className="font-semibold">在线学术检索失败</div>
+              <div className="mt-0.5 text-[12px]">
+                {refreshMessage || '外部检索源（arXiv / OpenAlex / Semantic Scholar / GitHub）当前不可用，已保留已有推荐与收藏。'}
+              </div>
+              {sourceDiagnostics.length > 0 && (
+                <div className="mt-1 flex flex-wrap gap-2 text-[11px]">
+                  {sourceDiagnostics.map((d) => (
+                    <span key={d.source} className="rounded bg-white/80 px-2 py-0.5 font-mono">
+                      {d.source}: {d.status} ({d.latency_ms}ms)
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={discoverMut.isPending}
+            onClick={() => discoverMut.mutate()}
+            className="rounded-[6px] border border-[#e3a8a5] bg-white px-3 py-1 text-[12px] font-medium text-[var(--crimson)] hover:bg-[#fff8f8]"
+          >
+            重试在线检索
+          </button>
+        </div>
+      )}
+
+      {!favoritesOnly &&
+        refreshStatus !== 'search_failed' &&
+        sourceDiagnostics.some((d) => d.status !== 'ok') &&
+        sourceDiagnostics.some((d) => d.status === 'ok') && (
+          <div className="mb-4 rounded-[10px] border border-[#f3d19e] bg-[var(--amber-soft)] px-4 py-2.5 text-[12px] text-[var(--amber)]">
+            <strong>部分外部检索源受限或超时：</strong>
+            已正常展示可用检索源结果（
+            {sourceDiagnostics
+              .map((d) => `${d.source}:${d.status === 'ok' ? `${d.count}条` : d.status}`)
+              .join(' · ')}
+            ）。
+          </div>
+        )}
+
       {/* 分享流卡片列表 */}
       {filteredRecs.length === 0 ? (
-        <EmptyState
-          title={favoritesOnly ? '暂无符合条件的收藏' : '当前筛选条件下暂无推荐条目'}
-          description={favoritesOnly ? '在相关推荐中点击「收藏」，喜欢的论文和教程就会保存在这里。' : '可切换频道、清空搜索词，或点击「发现更多真实资源」刷新全部推荐。'}
-        />
+        favoritesOnly ? (
+          <EmptyState
+            title="暂无符合条件的收藏"
+            description="在相关推荐中点击「收藏」，喜欢的论文和教程就会保存在这里。"
+          />
+        ) : recs.length > 0 ? (
+          <EmptyState
+            title="当前筛选条件下暂无推荐条目"
+            description="当前频道、标签或搜索词未匹配到已有条目，可切换频道或清空搜索词。"
+          />
+        ) : refreshStatus === 'search_failed' ? (
+          <ErrorState
+            message={refreshMessage || '外部学术检索源请求失败，未能拉取推荐结果'}
+            onRetry={() => discoverMut.mutate()}
+          />
+        ) : refreshStatus === 'no_results' ? (
+          <EmptyState
+            title="本次检索未匹配到新的外部学术资源"
+            description="可在科研规划中补充更具体的中英文课题关键词后，再次点击「发现更多真实资源」。"
+          />
+        ) : (
+          <EmptyState
+            title="当前课题尚未拉取在线推荐"
+            description="点击右上角「发现更多真实资源」，即可从 arXiv、OpenAlex、Semantic Scholar 与 GitHub 检索真实论文与教程。"
+          />
+        )
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {filteredRecs.map((r) => {
@@ -461,7 +590,39 @@ export function RecommendationsPage({ favoritesOnly = false }: { favoritesOnly?:
                     </span>
                   )}
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {r.rec_type !== 'skill' && (() => {
+                      const directPdf = inferDirectPdfUrl(r.source_url);
+                      const isImporting = importingLibId === r.id;
+                      const alreadyInLib = Boolean(importedLibIds[r.id]) || Boolean(r.adopted_paper_id);
+                      return (
+                        <>
+                          {directPdf && (
+                            <a
+                              href={directPdf}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 rounded-[6px] border border-[#b7e4dc] bg-[#f3fbf9] px-2.5 py-1 text-[12px] font-medium text-[var(--teal)] hover:bg-[#e6f7f4]"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              <span>下载 PDF</span>
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isImporting || alreadyInLib}
+                            onClick={() => importToLibraryMut.mutate(r)}
+                            className="inline-flex items-center gap-1 rounded-[6px] border border-[#93b4dc] bg-[#f4f8fe] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[#e8f1fd] disabled:opacity-60"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>
+                              {alreadyInLib ? '已入文献库' : isImporting ? '加入中…' : '加入文献库'}
+                            </span>
+                          </button>
+                        </>
+                      );
+                    })()}
+
                     <button
                       type="button"
                       disabled={isThisAdopting || isThisDeleting}

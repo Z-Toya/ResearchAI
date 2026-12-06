@@ -52,8 +52,15 @@ test('real PDF upload, deduplication, reading, retrieval, planning materials and
   const title = `文献联调示例 ${Date.now()}`;
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  const switchRes = await request.post('/api/v1/auth/demo-switch', {
+    data: { preset: 'student_lin' },
+  });
+  expect(switchRes.ok()).toBeTruthy();
+  const switchBody = await switchRes.json();
+  const seedToken: string = switchBody.data.token;
   await page.goto('/login');
-  await page.getByRole('button', { name: '林同学（学生端）' }).click();
+  await page.evaluate((t) => sessionStorage.setItem('research_ai_token', t), seedToken);
+  await page.goto('/student/proj-a/workspace');
   await expect(page).toHaveURL(/workspace/);
   await page.goto('/student/proj-a/literature');
   const upload = async (name: string, bytes: Buffer, paperTitle: string) => {

@@ -2,10 +2,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, CheckCheck, LogOut, MessageSquare, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { demoSwitch, fetchMe } from '@/services/api/auth';
+import { fetchMe } from '@/services/api/auth';
 import { getMentorOverview, listFeedbacks } from '@/services/api/mentor';
 import { getProjectOverview } from '@/services/api/projects';
-import { clearToken, setToken } from '@/services/http';
+import { clearToken } from '@/services/http';
 import { qk } from '@/services/queryKeys';
 import { isMentorNoticeUnread, useMentorNoticeStore } from '@/stores/useMentorNoticeStore';
 import { useUiStore } from '@/stores/useUiStore';
@@ -22,7 +22,6 @@ export function Topbar({
   const queryClient = useQueryClient();
   const setViewMode = useUiStore((s) => s.setViewMode);
   const openQuickQa = useUiStore((s) => s.openQuickQa);
-  const pushToast = useUiStore((s) => s.pushToast);
 
   const [noticeMenuOpen, setNoticeMenuOpen] = useState(false);
   const [studentFbMenuOpen, setStudentFbMenuOpen] = useState(false);
@@ -69,7 +68,7 @@ export function Topbar({
     refetchOnWindowFocus: true,
   });
 
-  const canSwitchView = !isRealMode || me?.demo_quick_switch === true;
+  const canSwitchView = !isRealMode;
   const allNotices = mentorOverview?.notifications ?? [];
   const unreadNotices = allNotices.filter((n) => isMentorNoticeUnread(n, readNoticeIds));
   const mentorBadgeCount = unreadNotices.length;
@@ -121,20 +120,7 @@ export function Topbar({
     navigate(notice.target_path);
   };
 
-  const handleRoleSwitch = async (nextMode: ViewMode) => {
-    if (isRealMode && me?.demo_quick_switch) {
-      const preset =
-        nextMode === 'mentor' ? 'mentor_zhu' : nextMode === 'router' ? 'admin' : 'student_lin';
-      try {
-        const res = await demoSwitch(preset);
-        setToken(res.token);
-        queryClient.clear();
-      } catch {
-        pushToast('切换演示视角失败', 'error');
-        return;
-      }
-    }
-
+  const handleRoleSwitch = (nextMode: ViewMode) => {
     setViewMode(nextMode);
     if (nextMode === 'mentor') {
       navigate('/mentor/overview');

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, BarChart3, FolderOpen, Paperclip, Upload } from 'lucide-react';
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { ArrowRight, BarChart3, FolderOpen, Paperclip, Trash2, Upload } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag, type TagTone } from '@/components/common/StatusTag';
@@ -10,6 +10,7 @@ import { ImagePreviewDialog } from '@/features/experiments/stageFiles/ImagePrevi
 import { StageFileRow } from '@/features/experiments/stageFiles/StageFileRow';
 import { useProjectId } from '@/hooks/useProjectId';
 import { listExperiments } from '@/services/api/experiments';
+import * as scheduleApi from '@/services/api/schedule';
 import {
   deleteStageFile,
   downloadStageFile,
@@ -35,13 +36,14 @@ const ACCEPTED_EXTS = [
   '.xlsx',
   '.csv',
 ];
-const MAX_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_BATCH_FILES = 10;
+const MAX_BATCH_TOTAL_BYTES = 100 * 1024 * 1024;
 
 const STAGE_TONE: Record<TaskStatus, TagTone> = {
   done: 'green',
-  in_progress: 'amber',
-  refining: 'blue',
-  pending: 'teal',
+  in_progress: 'blue',
+  refining: 'red',
+  pending: 'amber',
 };
 
 const STATUS_LABEL: Record<TaskStatus, string> = {
@@ -83,7 +85,7 @@ function StageFileCard({ projectId, stage }: { projectId: string; stage: StageFi
   const navigate = useNavigate();
   const pushToast = useUiStore((s) => s.pushToast);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [note, setNote] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [versionId, setVersionId] = useState<string | null>(null);
@@ -104,16 +106,38 @@ function StageFileCard({ projectId, stage }: { projectId: string; stage: StageFi
   const activeExp = stageExps.find((e) => e.id === versionId) ?? stageExps[stageExps.length - 1];
 
   const uploadMut = useMutation({
-    mutationFn: () => {
-      if (!file) throw new Error('请先选择要归档的成果文件');
-      return uploadStageFile(projectId, stage.id, file, note);
+    mutationFn: async () => {
+      if (selectedFiles.length === 0) throw new Error('请先选择要归档的成果文件');
+      if (selectedFiles.length === 1) {
+        const created = await uploadStageFile(projectId, stage.id, selectedFiles[0]!, note);
+        return [created];
+      }
+      if (typeof scheduleApi.uploadStageFilesBatch === 'function') {
+        const batchRes = await scheduleApi.uploadStageFilesBatch(
+          projectId,
+          stage.id,
+          selectedFiles,
+          note,
+        );
+        return batchRes.files;
+      }
+      const createdList: StageFileItem[] = [];
+      for (const f of selectedFiles) {
+        const created = await uploadStageFile(projectId, stage.id, f, note);
+        createdList.push(created);
+      }
+      return createdList;
     },
-    onSuccess: (created) => {
+    onSuccess: (createdList) => {
       void queryClient.invalidateQueries({ queryKey: filesKey });
-      setFile(null);
+      setSelectedFiles([]);
       setNote('');
       if (inputRef.current) inputRef.current.value = '';
-      pushToast(`已将「${created.file_name}」归档到 ${stage.task_code}`, 'success');
+      if (createdList.length === 1 && createdList[0]) {
+        pushToast(`已将「${createdList[0].file_name}」归档到 ${stage.task_code}`, 'success');
+      } else {
+        pushToast(`已批量归档 ${createdList.length} 份成果文件到 ${stage.task_code}`, 'success');
+      }
     },
     onError: (err) => {
       pushToast(extractErrorMessage(err, '提交成果失败'), 'error');
@@ -134,22 +158,52 @@ function StageFileCard({ projectId, stage }: { projectId: string; stage: StageFi
     },
   });
 
-  const handlePick = (e: ChangeEvent<HTMLInputElement>) => {
-    const picked = e.target.files?.[0] ?? null;
-    if (!picked) return;
-    if (!ACCEPTED_EXTS.includes(fileExt(picked.name))) {
-      e.target.value = '';
-      setFile(null);
+  const appendFiles = (incoming: FileList | File[] | null, clearInput?: HTMLInputElement | null) => {
+    const list = incoming ? Array.from(incoming) : [];
+    if (clearInput) clearInput.value = '';
+    if (list.length === 0) return;
+
+    const invalidFmt = list.find((f) => !ACCEPTED_EXTS.includes(fileExt(f.name)));
+    if (invalidFmt) {
       pushToast('仅支持 Word、PDF、图片、Excel、CSV 格式的文件', 'warning');
       return;
     }
-    if (picked.size > MAX_FILE_BYTES) {
-      e.target.value = '';
-      setFile(null);
-      pushToast('文件超过 32MB，请压缩后再上传', 'warning');
+
+    const merged = [...selectedFiles];
+    for (const candidate of list) {
+      if (!merged.some((prev) => prev.name === candidate.name && prev.size === candidate.size)) {
+        merged.push(candidate);
+      }
+    }
+
+    if (merged.length > MAX_BATCH_FILES) {
+      pushToast(`单次最多批量导入 ${MAX_BATCH_FILES} 个文件（当前共选 ${merged.length} 个）`, 'warning');
       return;
     }
-    setFile(picked);
+
+    const totalBytes = merged.reduce((acc, f) => acc + f.size, 0);
+    if (totalBytes > MAX_BATCH_TOTAL_BYTES) {
+      pushToast(
+        `单次导入总大小不能超过 100MB（当前合计 ${(totalBytes / (1024 * 1024)).toFixed(1)}MB），请分批导入`,
+        'warning',
+      );
+      return;
+    }
+    setSelectedFiles(merged);
+  };
+
+  const handlePick = (e: ChangeEvent<HTMLInputElement>) => {
+    appendFiles(e.target.files, e.target);
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (busy) return;
+    appendFiles(e.dataTransfer.files);
+  };
+
+  const removeSelectedAt = (index: number) => {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
   };
 
   const handleDownload = async (item: StageFileItem) => {
@@ -172,7 +226,7 @@ function StageFileCard({ projectId, stage }: { projectId: string; stage: StageFi
         <StatusTag tone={tone}>
           {stage.task_code} · {stage.week_range}
         </StatusTag>
-        <StatusTag tone="neutral">{STATUS_LABEL[stage.status]}</StatusTag>
+        <StatusTag tone={tone}>{STATUS_LABEL[stage.status]}</StatusTag>
       </div>
       <h3 className="mt-2 text-[14px] font-bold leading-snug text-[var(--navy-dark)]">
         {stage.task_code} · {stage.stageTitle}
@@ -185,10 +239,35 @@ function StageFileCard({ projectId, stage }: { projectId: string; stage: StageFi
         )}
       </p>
 
-      <div className="mt-3 rounded-[8px] border border-[var(--line)] bg-[var(--surface-subtle)] px-3.5 py-3">
-        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--navy-dark)]">
-          <Paperclip className="h-3.5 w-3.5 text-[var(--muted)]" />
-          阶段实验成果与结果文件（{files.length} 份）
+      <div
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={handleDrop}
+        className="mt-3 rounded-[8px] border border-[var(--line)] bg-[var(--surface-subtle)] px-3.5 py-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] font-semibold text-[var(--navy-dark)]">
+          <div className="flex items-center gap-1.5">
+            <Paperclip className="h-3.5 w-3.5 text-[var(--muted)]" />
+            <span>阶段实验成果与结果文件（{files.length} 份）</span>
+          </div>
+          {selectedFiles.length > 0 && (
+            <div className="flex items-center gap-2 text-[11.5px] font-normal text-[var(--ink-secondary)]">
+              <span>
+                已选 <strong>{selectedFiles.length}</strong> / {MAX_BATCH_FILES} 个 · 合计{' '}
+                {(selectedFiles.reduce((a, f) => a + f.size, 0) / (1024 * 1024)).toFixed(2)} / 100 MB
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setSelectedFiles([]);
+                  if (inputRef.current) inputRef.current.value = '';
+                }}
+                className="text-[var(--crimson)] hover:underline disabled:opacity-50"
+              >
+                清空已选
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -196,36 +275,71 @@ function StageFileCard({ projectId, stage }: { projectId: string; stage: StageFi
             <input
               ref={inputRef}
               type="file"
+              multiple
               accept={ACCEPTED_EXTS.join(',')}
               aria-label={`为 ${stage.task_code} 选择成果文件`}
               onChange={handlePick}
               className="sr-only"
             />
-            选择文件
+            {selectedFiles.length > 0 ? '继续添加文件' : '选择文件（可批量）'}
           </label>
-          <span className="min-w-0 max-w-[220px] truncate text-[12px] text-[var(--muted)]">
-            {file ? file.name : '未选择任何文件'}
-          </span>
+          {selectedFiles.length === 0 && (
+            <span className="text-[12px] text-[var(--muted)]">未选择任何文件</span>
+          )}
           <input
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="补充成果说明（选填，同步导师端可见）…"
+            placeholder="补充成果说明（选填，不限字数，显式上传导师端后可见）…"
             aria-label={`${stage.task_code} 成果说明`}
             className="min-w-[180px] flex-1 rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1.5 text-[12px]"
           />
           <button
             type="button"
-            disabled={!file || busy}
+            disabled={selectedFiles.length === 0 || busy}
             onClick={() => uploadMut.mutate()}
             className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--teal)] px-3 py-1.5 text-[12px] font-medium text-white hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Upload className="h-3.5 w-3.5" />
-            {uploadMut.isPending ? '提交中…' : '提交成果'}
+            {uploadMut.isPending
+              ? '提交中…'
+              : selectedFiles.length > 1
+                ? `批量提交（${selectedFiles.length}）`
+                : '提交成果'}
           </button>
         </div>
+
+        {selectedFiles.length > 0 && (
+          <div className="mt-2 max-h-[160px] space-y-1 overflow-y-auto rounded-[7px] border border-[var(--line)] bg-white p-2 text-[12px]">
+            {selectedFiles.map((f, idx) => (
+              <div
+                key={`${f.name}-${f.size}-${idx}`}
+                className="flex items-center justify-between gap-2 rounded-[5px] bg-[var(--surface-subtle)] px-2.5 py-1"
+              >
+                <span className="min-w-0 flex-1 break-all font-medium text-[var(--ink)]">
+                  {f.name}
+                </span>
+                <span className="shrink-0 font-mono text-[11px] text-[var(--muted)]">
+                  {f.size >= 1024 * 1024
+                    ? `${(f.size / (1024 * 1024)).toFixed(2)} MB`
+                    : `${Math.max(0.1, f.size / 1024).toFixed(1)} KB`}
+                </span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`移除待上传文件 ${f.name}`}
+                  onClick={() => removeSelectedAt(idx)}
+                  className="shrink-0 rounded p-1 text-[var(--muted)] hover:bg-[#fff1f2] hover:text-[var(--crimson)]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         <p className="mt-2 text-[11px] text-[var(--muted)]">
-          支持 Word (.doc/.docx)、PDF (.pdf)、图片 (.png/.jpg/.webp/.svg)、Excel (.xls/.xlsx/.csv)
-          格式，单个文件不超过 32MB
+          支持批量导入（点击选择累加或直接拖拽至此）：支持 Word (.doc/.docx)、PDF (.pdf)、图片 (.png/.jpg/.webp/.svg)、Excel (.xls/.xlsx/.csv)
+          格式；单次最多 10 个文件、总大小不超过 100MB，文件名与成果说明无字符长度限制（归档后默认学生私有，需显式选择上传至导师端）
         </p>
 
         {filesError ? (

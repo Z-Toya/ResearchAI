@@ -3,7 +3,10 @@ import {
   Download,
   FilePlus2,
   Lock,
+  Pencil,
+  Send,
   Sparkles,
+  Unlock,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -21,10 +24,12 @@ import { listPapers } from '@/services/api/papers';
 import { getSchedule, listStageFiles } from '@/services/api/schedule';
 import {
   createReport,
+  freezeReport,
   generateReport,
   listReports,
-  submitReport,
+  syncReportToMentor,
   toExpectedReportDraft,
+  unfreezeReport,
   updateReport,
 } from '@/services/api/reports';
 import {
@@ -42,9 +47,9 @@ type ReportSectionField = 'background' | 'results' | 'next_plan';
 
 const STAGE_TONE: Record<TaskStatus, TagTone> = {
   done: 'green',
-  in_progress: 'amber',
-  refining: 'blue',
-  pending: 'teal',
+  in_progress: 'blue',
+  refining: 'red',
+  pending: 'amber',
 };
 
 const STATUS_LABEL: Record<TaskStatus, string> = {
@@ -432,7 +437,7 @@ export function StageReportPage() {
     },
   });
 
-  const submitMut = useMutation({
+  const freezeMut = useMutation({
     mutationFn: async (target: StageReport) => {
       const expectedSource =
         draftBase && draftBase.id === target.id ? draftBase : target;
@@ -457,20 +462,50 @@ export function StageReportPage() {
         });
         setDraftBase(captureDraftBaseline(baseline as StageReport));
       }
-      return submitReport(projectId, target.id, toExpectedReportDraft(baseline));
+      return freezeReport(projectId, target.id, toExpectedReportDraft(baseline));
     },
-    onSuccess: (submitted) => {
-      setDraftBase(captureDraftBaseline(submitted));
+    onSuccess: (frozen) => {
+      setDraftBase(captureDraftBaseline(frozen));
       setSubmitConfirmOpen(false);
       setEditing(false);
-      void invalidateM4Downstream(queryClient, projectId, ['reports', 'mentor']);
-      pushToast('报告已提交导师审阅，正文与关联实验版本已冻结为只读快照', 'success');
-      navigate(m4Routes.report(projectId, submitted.id));
+      void invalidateM4Downstream(queryClient, projectId, ['reports']);
+      pushToast('报告内容已确认冻结（只读锁定，可随时点击「解冻报告」修改，或点击「上传至导师端」共享）', 'success');
+      navigate(m4Routes.report(projectId, frozen.id));
     },
     onError: (err) => {
       setSubmitConfirmOpen(false);
       void invalidateM4Downstream(queryClient, projectId, ['reports']);
-      pushToast(extractErrorMessage(err, '提交阶段报告失败'), 'error');
+      pushToast(extractErrorMessage(err, '冻结阶段报告失败'), 'error');
+    },
+  });
+
+  const unfreezeMut = useMutation({
+    mutationFn: (target: StageReport) => unfreezeReport(projectId, target.id),
+    onSuccess: (unfrozen) => {
+      setDraftBase(captureDraftBaseline(unfrozen));
+      setStageDraft(unfrozen.stage_id ?? '');
+      setTitleDraft(unfrozen.title);
+      setBackgroundMd(unfrozen.background_md);
+      setResultsMd(unfrozen.results_md);
+      setNextPlanMd(unfrozen.next_plan_md);
+      setEditing(true);
+      void invalidateM4Downstream(queryClient, projectId, ['reports', 'mentor']);
+      pushToast('报告已解冻并进入网页直接编辑模式，修改完成后可重新确认冻结', 'success');
+    },
+    onError: (err) => {
+      pushToast(extractErrorMessage(err, '解冻阶段报告失败'), 'error');
+    },
+  });
+
+  const syncReportMut = useMutation({
+    mutationFn: (target: StageReport) => syncReportToMentor(projectId, target.id),
+    onSuccess: (synced) => {
+      setDraftBase(captureDraftBaseline(synced));
+      void invalidateM4Downstream(queryClient, projectId, ['reports', 'mentor']);
+      pushToast('已将冻结阶段报告上传至导师端审阅', 'success');
+    },
+    onError: (err) => {
+      pushToast(extractErrorMessage(err, '上传阶段报告至导师端失败'), 'error');
     },
   });
 
@@ -716,8 +751,9 @@ export function StageReportPage() {
                     <button
                       type="button"
                       onClick={() => setEditing((v) => !v)}
-                      className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12px] font-medium hover:bg-[var(--surface-hover)]"
+                      className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12px] font-medium hover:bg-[var(--surface-hover)]"
                     >
+                      <Pencil className="h-3.5 w-3.5" />
                       {editing ? '完成编辑' : '编辑草稿'}
                     </button>
                     {editing && (
@@ -732,20 +768,45 @@ export function StageReportPage() {
                     )}
                     <button
                       type="button"
-                      disabled={submitMut.isPending}
+                      disabled={freezeMut.isPending}
                       onClick={() => setSubmitConfirmOpen(true)}
-                      className="rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69]"
+                      className="inline-flex items-center gap-1 rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69]"
                     >
-                      提交导师审阅
+                      <Lock className="h-3.5 w-3.5" />
+                      内容确认冻结报告
                     </button>
                   </>
                 )}
 
                 {isLocked && (
-                  <StatusTag tone="green">
-                    <Lock className="h-3 w-3" />
-                    已提交冻结（只读）
-                  </StatusTag>
+                  <>
+                    <StatusTag tone="green">
+                      <Lock className="h-3 w-3" />
+                      已确认冻结（只读）
+                    </StatusTag>
+                    <button
+                      type="button"
+                      disabled={unfreezeMut.isPending}
+                      onClick={() => unfreezeMut.mutate(activeReport)}
+                      className="inline-flex items-center gap-1 rounded-[7px] border border-[#f3d19e] bg-[var(--amber-soft)] px-3 py-1.5 text-[12px] font-medium text-[var(--amber)] hover:brightness-95"
+                    >
+                      <Unlock className="h-3.5 w-3.5" />
+                      {unfreezeMut.isPending ? '解冻中…' : '解冻报告'}
+                    </button>
+                    {activeReport.synced_to_mentor || activeReport.review_status === 'submitted' || activeReport.review_status === 'reviewed' ? (
+                      <StatusTag tone="blue">已上传导师端</StatusTag>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={syncReportMut.isPending}
+                        onClick={() => syncReportMut.mutate(activeReport)}
+                        className="inline-flex items-center gap-1 rounded-[7px] bg-[var(--teal)] px-3 py-1.5 text-[12px] font-medium text-white hover:brightness-95"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        {syncReportMut.isPending ? '上传中…' : '上传至导师端'}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -811,9 +872,33 @@ export function StageReportPage() {
               </div>
             ) : (
               <div className="space-y-5 leading-[1.8]">
+                {!isLocked && (
+                  <div className="flex items-center justify-between rounded-[8px] border border-[#dce6f2] bg-[#f8fbff] px-3 py-2 text-[12px] text-[var(--ink-secondary)]">
+                    <span>当前为草稿状态，无需下载 Markdown，可直接在网页端修改标题与各章节文字内容。</span>
+                    <button
+                      type="button"
+                      onClick={() => setEditing(true)}
+                      className="inline-flex items-center gap-1 font-semibold text-[var(--primary-navy)] hover:underline"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      点击直接在网页修改文字
+                    </button>
+                  </div>
+                )}
                 {SECTION_DEFS.map(({ field, label }) => (
                   <section key={field} aria-label={label}>
-                    <h4 className="mb-1 font-bold text-[var(--navy-dark)]">{label}</h4>
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <h4 className="font-bold text-[var(--navy-dark)]">{label}</h4>
+                      {!isLocked && (
+                        <button
+                          type="button"
+                          onClick={() => setEditing(true)}
+                          className="text-[11px] font-medium text-[var(--primary-navy)] hover:underline"
+                        >
+                          直接修改本节文字
+                        </button>
+                      )}
+                    </div>
                     {SECTION_VALUE[field] ? (
                       <MarkdownWithCitations
                         text={SECTION_VALUE[field]}
@@ -1044,26 +1129,26 @@ export function StageReportPage() {
         </DialogContent>
       </Dialog>
 
-      {/* 弹窗 3：防误触提交冻结二次确认 */}
+      {/* 弹窗 3：防误触确认冻结二次确认 */}
       <Dialog open={submitConfirmOpen} onOpenChange={setSubmitConfirmOpen}>
-        <DialogContent title="确认提交导师审阅并冻结报告快照？" description="请确认以下单向只读边界说明">
+        <DialogContent title="确认报告内容并冻结锁定？" description="冻结后正文锁定不可编辑；如需修改可点击「解冻报告」，如需分享给导师请点击「上传至导师端」">
           <div className="space-y-3 text-[12.5px] leading-[1.65] text-[var(--ink-secondary)]">
             <div className="space-y-1.5 rounded-[8px] border border-[var(--line)] bg-[var(--surface-subtle)] px-3.5 py-2.5">
               <div>
-                1. 提交后，本份报告《<strong>{titleDraft || activeReport?.title}</strong>
-                》的正文及关联文献、实验版本、阶段文件将<strong>永久冻结为只读快照</strong>，不可再次修改。
+                1. 确认冻结后，本份报告《<strong>{titleDraft || activeReport?.title}</strong>
+                》的正文及关联文献、实验版本、阶段文件将进入<strong>只读冻结状态</strong>，防止误触篡改。
               </div>
               <div>
-                2. 提交阶段报告<strong>不会自动改变实验记录本身的导师同步状态</strong>
-                ；若需导师查看实验对照表详情，请在「实验档案」中同步对应版本。
+                2. 冻结报告<strong>不会自动上传到导师端</strong>
+                ；确认无误后，您可单独点击「上传至导师端」或在右上角「同步进展至导师端」中勾选上传。
               </div>
-              <div>3. 冻结后仍可随时通过顶部「生成新草稿」或「手动新建草稿」撰写下一阶段报告。</div>
+              <div>3. 后续如需补充或修订报告文字，随时点击<strong>「解冻报告」</strong>即可直接在网页端修改。</div>
             </div>
 
             {isDirty && (
               <div className="rounded-[8px] border border-[#f3d19e] bg-[var(--amber-soft)] px-3.5 py-2 text-[12px] text-[var(--amber)]">
-                检测到当前草稿有未保存的编辑改动：确认提交时将<strong>先自动保存最新修改</strong>
-                ，再执行提交冻结，不会丢失您刚输入的内容。
+                检测到当前草稿有未保存的编辑改动：确认冻结时将<strong>先自动保存最新修改</strong>
+                ，再执行冻结锁定，不会丢失您刚输入的内容。
               </div>
             )}
 
@@ -1077,15 +1162,15 @@ export function StageReportPage() {
               </button>
               <button
                 type="button"
-                disabled={submitMut.isPending || !activeReport}
+                disabled={freezeMut.isPending || !activeReport}
                 onClick={() => {
                   if (activeReport) {
-                    submitMut.mutate(activeReport);
+                    freezeMut.mutate(activeReport);
                   }
                 }}
                 className="rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#163a69]"
               >
-                {submitMut.isPending ? '保存并冻结中…' : isDirty ? '自动保存并提交冻结' : '确认提交冻结'}
+                {freezeMut.isPending ? '保存并冻结中…' : isDirty ? '自动保存并确认冻结' : '确认冻结报告'}
               </button>
             </div>
           </div>

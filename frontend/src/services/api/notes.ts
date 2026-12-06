@@ -49,3 +49,10 @@ export function updateNote(
     body: payload,
   });
 }
+
+export function deleteNote(projectId: string, noteId: string): Promise<{ deleted: boolean }> {
+  return apiFetch<{ deleted: boolean }>(`/api/v1/projects/${projectId}/notes/${noteId}`, {
+    method: 'DELETE',
+    projectId,
+  });
+}

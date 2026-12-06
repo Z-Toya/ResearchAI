@@ -14,6 +14,23 @@ export const literatureAndNotesHandlers = [
     return ok(resolved.project.papers.filter((p) => p.parse_status !== 'deleted'));
   }),
 
+  http.post('/api/v1/projects/:id/papers/:pid/file', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const pid = params.pid as string;
+    const paper = resolved.project.papers.find(
+      (p) => p.id === pid && p.parse_status !== 'deleted',
+    );
+    if (!paper) {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '文献不存在');
+    }
+    paper.has_file = true;
+    paper.parse_status = 'ready';
+    paper.page_count = paper.page_count || 8;
+    paper.index_version = Math.max(1, paper.index_version ?? 1);
+    return ok(paper, 202);
+  }),
+
   http.post('/api/v1/projects/:id/papers', async ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
@@ -108,6 +125,109 @@ export const literatureAndNotesHandlers = [
     return ok({ paper_id: newId, parse_status: 'pending', paper: newPaper }, 202);
   }),
 
+  http.post('/api/v1/projects/:id/papers/batch', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const project = resolved.project;
+    const formData = await request.formData();
+    const rawFiles = formData.getAll('files').filter((item): item is File => item instanceof File);
+    if (rawFiles.length === 0) {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '请至少选择 1 份 PDF 文件');
+    }
+    if (rawFiles.length > 10) {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '单次最多上传 10 份 PDF 文件');
+    }
+    let totalBytes = 0;
+    for (const f of rawFiles) {
+      if (f.size > 32 * 1024 * 1024) {
+        return fail(413, 41301, `文件「${f.name}」超过单文件 32MB 上限`);
+      }
+      totalBytes += f.size;
+    }
+    if (totalBytes > 100 * 1024 * 1024) {
+      return fail(413, 41301, '单次批量上传总大小不能超过 100MB');
+    }
+
+    const results: Array<{
+      filename: string;
+      status: 'accepted' | 'duplicate' | 'invalid';
+      paper_id?: string;
+      parse_status?: PaperItem['parse_status'];
+      message?: string;
+      paper?: PaperItem;
+    }> = [];
+    let accepted = 0;
+    let duplicated = 0;
+    let rejected = 0;
+
+    rawFiles.forEach((f, idx) => {
+      const normKey = f.name.toLowerCase();
+      if (!normKey.endsWith('.pdf')) {
+        rejected += 1;
+        results.push({ filename: f.name, status: 'invalid', message: '仅支持 PDF 格式文件' });
+        return;
+      }
+      const existingId = project.paper_hashes[normKey];
+      if (existingId) {
+        const existing = project.papers.find((p) => p.id === existingId && p.parse_status !== 'deleted');
+        if (existing) {
+          duplicated += 1;
+          results.push({
+            filename: f.name,
+            status: 'duplicate',
+            paper_id: existing.id,
+            parse_status: existing.parse_status,
+            message: '该文献已在本课题中',
+            paper: existing,
+          });
+          return;
+        }
+      }
+      const newId = `p-${Date.now().toString(36)}-${idx}`;
+      const letter = String.fromCharCode(65 + project.papers.length);
+      const title = f.name.replace(/\.pdf$/i, '') || `新导入论文 ${letter}`;
+      const newPaper: PaperItem = {
+        id: newId,
+        code: `论文${letter}`,
+        title,
+        authors: '上传解析文献',
+        year: '2026',
+        venue: 'PDF 原件',
+        category: '待分类',
+        parse_status: 'ready',
+        page_count: 8,
+        has_file: true,
+        dataset_info: '自建评测子集（已提取）',
+        compute_info: '单卡 RTX 4090',
+        focus: `${title} 核心方法与实验评测`,
+        limitation: '需结合本课题参数进一步消融验证',
+        index_version: 1,
+      };
+      project.papers.unshift(newPaper);
+      project.paper_hashes[normKey] = newId;
+      accepted += 1;
+      results.push({
+        filename: f.name,
+        status: 'accepted',
+        paper_id: newId,
+        parse_status: 'ready',
+        paper: newPaper,
+      });
+    });
+
+    recomputeProjectStats(project);
+    return ok(
+      {
+        total: rawFiles.length,
+        accepted,
+        duplicated,
+        rejected,
+        items: results,
+      },
+      202,
+    );
+  }),
+
   http.get('/api/v1/projects/:id/papers/planning-materials', ({ request, params }) => {
     if (isMentorRequest(request)) return fail(403, API_ERROR_CODES.PRIVATE_CONTENT_FORBIDDEN, '文献资料为学生私有');
     const resolved = resolveProjectOrError(request, params.id as string);
@@ -182,6 +302,26 @@ export const literatureAndNotesHandlers = [
     const paper = resolved.project.papers.find((p) => p.id === pid);
     if (!paper) return fail(404, API_ERROR_CODES.NOT_FOUND, '文献不存在');
     paper.parse_status = 'deleting';
+
+    // Cascade delete associated annotations & clean up bound notes
+    resolved.project.annotations = resolved.project.annotations.filter((a) => a.paper_id !== pid);
+    const matchPaperRef = (ref: string) => {
+      const r = ref.trim();
+      return (
+        r === pid ||
+        r === paper.code ||
+        r.startsWith(`${paper.code} `) ||
+        r.startsWith(`${paper.code}p.`) ||
+        r.startsWith(`${paper.code}:`)
+      );
+    };
+    resolved.project.notes = resolved.project.notes.flatMap((note) => {
+      const refs = note.paper_refs ?? [];
+      if (!refs.some(matchPaperRef)) return [note];
+      const remaining = refs.filter((r) => !matchPaperRef(r));
+      if (remaining.length === 0) return [];
+      return [{ ...note, paper_refs: remaining }];
+    });
 
     // Mark historical citations as source_removed
     for (const msgs of Object.values(resolved.project.qa_messages)) {
@@ -472,5 +612,20 @@ export const literatureAndNotesHandlers = [
     }
     note.updated_at = '刚刚';
     return ok(note);
+  }),
+
+  http.delete('/api/v1/projects/:id/notes/:nid', ({ request, params }) => {
+    if (isMentorRequest(request)) {
+      return fail(403, API_ERROR_CODES.PRIVATE_CONTENT_FORBIDDEN, '该内容为学生私有，不可查看');
+    }
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const before = resolved.project.notes.length;
+    resolved.project.notes = resolved.project.notes.filter((n) => n.id !== params.nid);
+    if (resolved.project.notes.length === before) {
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '笔记不存在');
+    }
+    recomputeProjectStats(resolved.project);
+    return ok(null, 204);
   }),
 ];

@@ -139,7 +139,12 @@ export const mentorAndRouterHandlers = [
             unreviewed: true,
           });
         }
-        for (const rep of sp.reports.filter((r) => r.review_status !== 'draft')) {
+        for (const rep of sp.reports.filter(
+          (r) =>
+            r.synced_to_mentor === true ||
+            r.review_status === 'submitted' ||
+            r.review_status === 'reviewed',
+        )) {
           stuNotices.push({
             id: `rep:${pid}:${rep.id}`,
             project_id: pid,
@@ -216,6 +221,68 @@ export const mentorAndRouterHandlers = [
       notifications: allNotifications,
       students,
     });
+  }),
+
+  http.post('/api/v1/mentor/students', async ({ request }) => {
+    const body = (await request.json().catch(() => ({}))) as {
+      login_name?: string;
+      name?: string;
+      grade?: string;
+      major?: string;
+      project_name?: string;
+      mentor_mode?: 'fixed' | 'scoped' | 'multiple' | 'open';
+      mentor_topic_detail?: string;
+    };
+    const loginName = body.login_name?.trim() || '';
+    if (!loginName) {
+      return fail(400, API_ERROR_CODES.BAD_REQUEST, '请输入学生登录账号');
+    }
+    const db = getMockDb();
+    const stuId = `stu-${Date.now().toString(36)}`;
+    const stuName = body.name?.trim() || loginName;
+    const projId = `proj-${Date.now().toString(36)}`;
+    const projName = body.project_name?.trim() || `${stuName}的科研课题空间`;
+    db.mentor_overview.students.push({
+      student_id: stuId,
+      student_name: stuName,
+      grade: body.grade?.trim() || '2025级硕士',
+      project_id: projId,
+      project_name: projName,
+      mentor_mode: body.mentor_mode || 'open',
+      research_question: body.mentor_topic_detail?.trim() || '',
+      selected_topic_title: body.mentor_topic_detail?.trim() || '',
+      mentor_topic_detail: body.mentor_topic_detail?.trim() || '',
+      stage_name: '文献调研',
+      completion_pct: 0,
+      latest_update: '新添加学生',
+      risk_level: 'normal',
+      status_note: '待学生进入工作台完善选题条件',
+      pending_review: '选题与排期跟进',
+      unread_feedback_count: 0,
+      deliverable_count: 0,
+      stages_summary: [],
+    });
+    return ok(
+      {
+        student_id: stuId,
+        login_name: loginName,
+        student_name: stuName,
+        grade: body.grade?.trim() || '',
+        major: body.major?.trim() || '',
+        project_id: projId,
+        project_name: projName,
+        created_new_account: true,
+      },
+      201,
+    );
+  }),
+
+  http.delete('/api/v1/mentor/students/:sid', ({ params }) => {
+    const db = getMockDb();
+    db.mentor_overview.students = db.mentor_overview.students.filter(
+      (s) => s.student_id !== params.sid,
+    );
+    return ok({ removed: true });
   }),
 
   http.get('/api/v1/projects/:id/mentor/experiments', ({ request, params }) => {

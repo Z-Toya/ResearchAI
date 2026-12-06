@@ -33,6 +33,7 @@ import { adoptRecommendation } from '@/services/api/recommendations';
 import {
   fetchScheduleSlotsForArchive,
   getSchedule,
+  syncProgressToMentor,
   uploadArchiveFileToScheduleStage,
 } from '@/services/api/schedule';
 import { useMentorNoticeStore } from '@/stores/useMentorNoticeStore';
@@ -253,12 +254,12 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
     renderWithProject('/student/proj-a/planning/stages', <PlanningStagesPage />);
     expect(await screen.findByText('阶段研究计划草案')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /AI 生成阶段计划/ }));
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /AI 生成阶段计划/ })).not.toBeDisabled();
     });
+    fireEvent.click(screen.getByRole('button', { name: /AI 生成阶段计划/ }));
 
-    const draftInput = screen.getByDisplayValue('查询重写与缩减候选数单变量对照实验');
+    const draftInput = await screen.findByDisplayValue('查询重写与缩减候选数单变量对照实验');
     fireEvent.change(draftInput, { target: { value: '单变量消融与统计显著性对照' } });
     fireEvent.click(screen.getByRole('button', { name: '确认并写入排期' }));
 
@@ -465,11 +466,23 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
       await within(archiveStage).findByText(/基线评测指标已人工核对确认（召回率 78\.4% · 31ms）/),
     ).toBeInTheDocument();
     const e01Id = getMockDb().projects['proj-a']!.stages[0]!.id;
-    expect(getMockDb().stage_files[`proj-a:${e01Id}`]).toEqual(
+    const sfList = getMockDb().stage_files[`proj-a:${e01Id}`] ?? [];
+    expect(sfList).toEqual(
       expect.arrayContaining([expect.objectContaining({ file_name: file.name })]),
     );
 
-    // Mentor inspects student progress: synced E01 + uploaded stage_file shown, unsynced E03 archive hidden!
+    // Before student explicitly selects and uploads stage_file to mentor, baseline-result.pdf stays student-private!
+    cleanup();
+    renderWithProject('/mentor/projects/proj-a/experiments?tab=progress', <MentorInspectPage />);
+    expect(await screen.findByText(/已提交：E01_v1\.0_实验档案结果\.md/)).toBeInTheDocument();
+    expect(screen.queryByText(/baseline-result\.pdf/)).toBeNull();
+    expect(screen.queryByText(/E03_v1\.0_实验档案结果\.md/)).toBeNull();
+
+    // Student explicitly selects & uploads baseline-result.pdf to mentor -> MentorInspectPage now displays it!
+    await syncProgressToMentor('proj-a', {
+      sync_schedule: true,
+      stage_file_ids: sfList.map((f) => f.id),
+    });
     cleanup();
     renderWithProject('/mentor/projects/proj-a/experiments?tab=progress', <MentorInspectPage />);
     expect(await screen.findByText(/已提交：E01_v1\.0_实验档案结果\.md.*baseline-result\.pdf/)).toBeInTheDocument();
@@ -950,6 +963,14 @@ describe('Planning, Schedule, Fixed-Topic Analysis & Mentor Supervision', () => 
 
     cleanup();
     renderWithProject('/student/proj-a/planning/stages', <PlanningStagesPage />);
+    // Entering PlanningStagesPage does NOT auto-generate stages until user clicks AI 生成阶段计划
+    expect(
+      await screen.findByText(/当前选定课题尚未生成阶段排期，请点击上方「AI 生成阶段计划」/),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /AI 生成阶段计划/ })).not.toBeDisabled(),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /AI 生成阶段计划/ }));
     expect(
       await screen.findByDisplayValue('E01 最小闭环简单可行性快速验证'),
     ).toBeInTheDocument();

@@ -5,12 +5,14 @@ import {
   BookOpen,
   CheckCircle2,
   Cpu,
+  Download,
   FolderSearch,
   Layers,
   PenLine,
   Plus,
   Save,
   Sparkles,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -30,11 +32,11 @@ import {
 import { useProjectId } from '@/hooks/useProjectId';
 import { useAIModelSelection } from '@/hooks/useAIModelSelection';
 import {
-  analyzeFixedTopic,
   createCandidate,
   deleteCandidate,
-  generateCandidates,
   getPlanningConfig,
+  importPlanningPaperToLibrary,
+  inferDirectPdfUrl,
   listCandidates,
   selectCandidate,
   unselectCandidate,
@@ -43,11 +45,10 @@ import {
 import { getProjectOverview } from '@/services/api/projects';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
+import { usePlanningGenerationStore } from '@/stores/usePlanningGenerationStore';
 import { useUiStore } from '@/stores/useUiStore';
 import type {
-  AIGenerationMeta,
   CandidateTopic,
-  FixedTopicAnalysisResult,
   PlanWeightMode,
 } from '@/types/domain';
 
@@ -70,10 +71,26 @@ export function PlanningCandidatesPage() {
   const [forceResetAll, setForceResetAll] = useState(false);
   const [genCount, setGenCount] = useState(3);
 
-  // Fixed-topic refined sub-question & result state
+  // Fixed-topic refined sub-question & persistent background generation state
   const [subQuestionInput, setSubQuestionInput] = useState('');
-  const [fixedResult, setFixedResult] = useState<FixedTopicAnalysisResult | null>(null);
-  const [candGenMeta, setCandGenMeta] = useState<AIGenerationMeta | null>(null);
+  const isPlanningGenerating = usePlanningGenerationStore(
+    (s) => Boolean(s.candidateRunning[projectId]),
+  );
+  const fixedResult = usePlanningGenerationStore(
+    (s) => s.lastFixedResult[projectId] ?? null,
+  );
+  const candGenMeta = usePlanningGenerationStore(
+    (s) => s.lastCandMeta[projectId] ?? null,
+  );
+  const startCandidateGeneration = usePlanningGenerationStore(
+    (s) => s.startCandidateGeneration,
+  );
+  const startFixedTopicAnalysis = usePlanningGenerationStore(
+    (s) => s.startFixedTopicAnalysis,
+  );
+  const stopCandidateGeneration = usePlanningGenerationStore(
+    (s) => s.stopCandidateGeneration,
+  );
 
   // Manual candidate modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -118,8 +135,6 @@ export function PlanningCandidatesPage() {
 
   useEffect(() => {
     manualModeSwitchRef.current = false;
-    setFixedResult(null);
-    setCandGenMeta(null);
     setPromptInput('');
   }, [projectId]);
 
@@ -182,42 +197,68 @@ export function PlanningCandidatesPage() {
     },
   });
 
-  const analyzeFixedMut = useMutation({
-    mutationFn: () =>
-      analyzeFixedTopic(projectId, {
+  const [addedRetrievedTitles, setAddedRetrievedTitles] = useState<Record<string, boolean>>({});
+
+  const stopPlanningGeneration = () => {
+    stopCandidateGeneration(projectId);
+  };
+
+  const importRetrievedPaperMut = useMutation({
+    mutationFn: (payload: {
+      title: string;
+      authors?: string;
+      year?: string;
+      venue?: string;
+      doi?: string;
+      external_url?: string;
+      summary?: string;
+      limitation?: string;
+    }) => importPlanningPaperToLibrary(projectId, payload),
+    onSuccess: (res, vars) => {
+      setAddedRetrievedTitles((prev) => ({ ...prev, [vars.title]: true }));
+      void queryClient.invalidateQueries({ queryKey: qk.papers(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      pushToast(
+        res.already_existed
+          ? `《${vars.title}》已在当前课题文献库中`
+          : res.downloaded_pdf
+            ? `已自动下载《${vars.title}》PDF 原件并加入课题文献库（${res.paper.code}）`
+            : `已将《${vars.title}》加入课题文献库（${res.paper.code}）；无法直接下载 PDF，已在文献库附上网址供下载后上传`,
+        'success',
+      );
+    },
+    onError: (err) => {
+      pushToast(classifyApiError(err).message || '加入文献库失败', 'error');
+    },
+  });
+
+  const triggerAnalyzeFixed = () => {
+    void startFixedTopicAnalysis({
+      projectId,
+      queryClient,
+      payload: {
         mentor_topic_detail: topicInput.trim() || undefined,
         keywords: keywordsInput.trim() || undefined,
         prompt: promptInput.trim() || undefined,
         include_papers: includePapers,
         include_notes: includeNotes,
         model: activeModel?.id,
-      }),
-    onSuccess: (res) => {
-      setFixedResult(res);
-      setSubQuestionInput(res.analysis.refined_question || '');
-      void queryClient.invalidateQueries({ queryKey: qk.planningConfig(projectId) });
-      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
-      pushToast(`模型 ${res.meta.model_name} 已完成指定课题实现方法与研究意义分析`, 'success');
-    },
-    onError: (err) => {
-      const action = classifyApiError(err, { scene: 'planning' });
-      pushToast(
-        action.kind === 'toast' || action.kind === 'error_state'
-          ? action.message
-          : '分析指定课题失败，请先补全老师指定的课题内容',
-        'error',
-      );
-    },
-  });
+      },
+    });
+  };
 
-  const generateCandMut = useMutation({
-    mutationFn: () => {
-      const nextDetail = topicInput.trim();
-      const prevDetail = (config?.mentor_topic_detail || '').trim();
-      const isFixed = config?.mentor_mode === 'fixed';
-      const scopeChanged = !isFixed && nextDetail.length > 0 && nextDetail !== prevDetail;
-      const shouldReplace = scopeChanged || forceResetAll;
-      return generateCandidates(projectId, {
+  const triggerGenerateCandidates = () => {
+    const nextDetail = topicInput.trim();
+    const prevDetail = (config?.mentor_topic_detail || '').trim();
+    const isFixed = config?.mentor_mode === 'fixed';
+    const scopeChanged = !isFixed && nextDetail.length > 0 && nextDetail !== prevDetail;
+    const shouldReplace = scopeChanged || forceResetAll;
+    setForceResetAll(false);
+    void startCandidateGeneration({
+      projectId,
+      queryClient,
+      mode,
+      payload: {
         mentor_topic_detail: nextDetail || undefined,
         keywords: keywordsInput.trim() || undefined,
         prompt: promptInput.trim() || undefined,
@@ -227,33 +268,9 @@ export function PlanningCandidatesPage() {
         replace_existing: shouldReplace,
         mode,
         model: activeModel?.id,
-      });
-    },
-    onSuccess: (res) => {
-      const trackLabel = mode === 'academic' ? '学术深造向' : '工程就业向';
-      const isMethodRes = res.items.some((item) => item.candidate_kind === 'method');
-      setForceResetAll(false);
-      setCandGenMeta(res.meta);
-      void queryClient.invalidateQueries({ queryKey: ['p', projectId, 'candidates'] });
-      void queryClient.invalidateQueries({ queryKey: qk.planningConfig(projectId) });
-      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
-      pushToast(
-        isMethodRes
-          ? `模型 ${res.meta.model_name} 已围绕当前具体课题与文献生成 ${res.items.length} 套实现方法方案并完成适配度评分`
-          : res.items.some((item) => item.pending_review)
-            ? `已生成 ${res.items.length} 个「${trackLabel}」待确认方向（原有卡片已保留）`
-            : `模型 ${res.meta.model_name} 已新增 ${res.items.length} 个「${trackLabel}」推荐方向（原有卡片已保留）`,
-        'success',
-      );
-    },
-    onError: (err) => {
-      const action = classifyApiError(err, { scene: 'planning' });
-      pushToast(
-        action.kind === 'toast' || action.kind === 'error_state' ? action.message : 'AI 推荐方案生成失败',
-        'error',
-      );
-    },
-  });
+      },
+    });
+  };
 
   const selectMut = useMutation({
     mutationFn: ({
@@ -266,16 +283,18 @@ export function PlanningCandidatesPage() {
       selectAsMethod?: boolean;
     }) => selectCandidate(projectId, candidateId, subQ, { select_as_method: selectAsMethod }),
     onSuccess: (_res, vars) => {
+      usePlanningGenerationStore.getState().clearGeneratedStageDrafts(projectId);
       void queryClient.invalidateQueries({ queryKey: ['p', projectId, 'candidates'] });
       void queryClient.invalidateQueries({ queryKey: qk.planningStagesDraft(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.schedule(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
       pushToast(
         vars.selectAsMethod
-          ? '已选定该项目实现方法方案（原课题题目保持不变，后续排期将围绕该方法展开）'
-          : '已更新当前课题选定研究方向，可重新生成对应阶段排期',
+          ? '已选定该项目实现方法方案，正在进入阶段计划页面'
+          : '已选定当前研究方向，正在进入阶段计划页面',
         'success',
       );
+      navigate(`/student/${projectId}/planning/stages`);
     },
     onError: (err) => {
       const action = classifyApiError(err, { scene: 'planning' });
@@ -289,6 +308,7 @@ export function PlanningCandidatesPage() {
   const unselectMut = useMutation({
     mutationFn: (candidateId: string) => unselectCandidate(projectId, candidateId),
     onSuccess: (res) => {
+      usePlanningGenerationStore.getState().clearGeneratedStageDrafts(projectId);
       queryClient.setQueryData(qk.planningStagesDraft(projectId), []);
       void queryClient.invalidateQueries({ queryKey: ['p', projectId, 'candidates'] });
       void queryClient.invalidateQueries({ queryKey: qk.planningStagesDraft(projectId) });
@@ -443,7 +463,8 @@ export function PlanningCandidatesPage() {
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.mentorInspect(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.mentorOverview() });
-      pushToast('已手动保存并锁定当前选定课题方案（无需调用 AI）', 'success');
+      pushToast('已手动保存并锁定当前选定课题方案，正在跳转至阶段计划…', 'success');
+      navigate(`/student/${projectId}/planning/stages`);
     },
     onError: (err) => {
       const action = classifyApiError(err, { scene: 'planning' });
@@ -822,28 +843,38 @@ export function PlanningCandidatesPage() {
                 type="button"
                 aria-label="AI 推荐具体课题实现方法并评适配度"
                 disabled={
-                  generateCandMut.isPending ||
+                  isPlanningGenerating ||
                   (!topicInput.trim() && !overview?.research_question)
                 }
-                onClick={() => generateCandMut.mutate()}
+                onClick={triggerGenerateCandidates}
                 className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--teal)] bg-[#f3fbf9] px-3.5 py-1.5 text-[12px] font-semibold text-[var(--teal)] hover:bg-[#e5f7f3] disabled:opacity-50"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                {generateCandMut.isPending
-                  ? '正在检索文献推荐实现方法…'
+                {isPlanningGenerating
+                  ? '后台持续生成中（切页不中断）…'
                   : 'AI 检索文献推荐实现方法并评适配度'}
               </button>
               <button
                 type="button"
-                disabled={!activeModel || analyzeFixedMut.isPending || (!topicInput.trim() && !overview?.research_question)}
-                onClick={() => analyzeFixedMut.mutate()}
+                disabled={!activeModel || isPlanningGenerating || (!topicInput.trim() && !overview?.research_question)}
+                onClick={triggerAnalyzeFixed}
                 className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12.5px] font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                {analyzeFixedMut.isPending
-                  ? '正在分析实现方法与意义…'
+                {isPlanningGenerating
+                  ? '后台持续分析中…'
                   : `AI 分析实现方法与研究意义 (${activeModel?.id ?? ''})`}
               </button>
+              {isPlanningGenerating && (
+                <button
+                  type="button"
+                  onClick={stopPlanningGeneration}
+                  className="inline-flex items-center gap-1 rounded-[7px] border border-[#e3a8a5] bg-[#fff5f5] px-3 py-1.5 text-[12px] font-semibold text-[var(--crimson)] hover:bg-[#fde8e8]"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  停止生成
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -989,10 +1020,10 @@ export function PlanningCandidatesPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => navigate(`/student/${projectId}/planning/stages?autogen=1`)}
+                  onClick={() => navigate(`/student/${projectId}/planning/stages`)}
                   className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--teal)] px-4 py-1.5 text-[12.5px] font-semibold text-white hover:bg-[#0d635c]"
                 >
-                  基于该方案生成阶段完成计划
+                  进入阶段计划
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -1063,7 +1094,7 @@ export function PlanningCandidatesPage() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => navigate(`/student/${projectId}/planning/stages?autogen=1`)}
+                    onClick={() => navigate(`/student/${projectId}/planning/stages`)}
                     className="inline-flex items-center gap-1 rounded-[6px] bg-[var(--teal)] px-3 py-1 text-[11.5px] font-semibold text-white hover:bg-[#0d635c]"
                   >
                     围绕该选定方法建立阶段排期
@@ -1408,17 +1439,89 @@ export function PlanningCandidatesPage() {
             </button>
             <button
               type="button"
-              disabled={!activeModel || generateCandMut.isPending || scopeMissing}
-              onClick={() => generateCandMut.mutate()}
+              disabled={!activeModel || isPlanningGenerating || scopeMissing}
+              onClick={triggerGenerateCandidates}
               className="inline-flex items-center gap-1.5 rounded-[7px] bg-[var(--primary-navy)] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              {generateCandMut.isPending
-                ? `正在生成${activeTrackLabel}方向…`
-                : `AI 分析推荐研究方向 · ${activeTrackLabel} (${activeModel?.id ?? ''})`}
-            </button>
+                {isPlanningGenerating
+                  ? `后台持续生成${activeTrackLabel}方向（切页不中断）…`
+                  : `AI 分析推荐研究方向 · ${activeTrackLabel} (${activeModel?.id ?? ''})`}
+              </button>
+              {isPlanningGenerating && (
+                <button
+                  type="button"
+                  onClick={stopPlanningGeneration}
+                  className="inline-flex items-center gap-1 rounded-[7px] border border-[#e3a8a5] bg-[#fff5f5] px-3 py-1.5 text-[12px] font-semibold text-[var(--crimson)] hover:bg-[#fde8e8]"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  停止生成
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+
+          {(() => {
+            const retrievedPapers = (config?.literature_guard?.verified_papers ?? []).filter(
+              (vp) => vp.source_type === 'keyword_search',
+            );
+            if (retrievedPapers.length === 0) return null;
+            return (
+              <div className="mt-3 rounded-[8px] border border-[#dce6f2] bg-[#f8fbff] px-3.5 py-2.5 text-[11.5px]">
+                <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-[var(--navy-dark)]">
+                  <BookOpen className="h-3.5 w-3.5 text-[var(--primary-navy)]" />
+                  规划检索外部参考论文（可直接下载开放 PDF 或移入文献库附网址上传）
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {retrievedPapers.map((vp) => {
+                    const added = Boolean(addedRetrievedTitles[vp.title]);
+                    const directPdf = inferDirectPdfUrl(vp.external_url, vp.doi);
+                    return (
+                      <span
+                        key={`${vp.ref_id}-${vp.title}`}
+                        className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#c9dbf3] bg-white px-2.5 py-1 text-[11px] text-[var(--ink)]"
+                      >
+                        <span className="max-w-[260px] truncate">
+                          《{vp.title}》({vp.year})
+                        </span>
+                        {directPdf && (
+                          <a
+                            href={directPdf}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-0.5 rounded border border-[#b7e4dc] bg-[#f3fbf9] px-1.5 py-0.5 font-semibold text-[var(--teal)] hover:bg-[#e6f7f4]"
+                          >
+                            <Download className="h-2.5 w-2.5" />
+                            下载PDF
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          disabled={importRetrievedPaperMut.isPending || added}
+                          onClick={() =>
+                            importRetrievedPaperMut.mutate({
+                              title: vp.title,
+                              authors: vp.authors,
+                              year: vp.year,
+                              venue: vp.venue,
+                              doi: vp.doi,
+                              external_url: vp.external_url,
+                              summary: vp.limitation || '科研规划检索核实文献',
+                              limitation: vp.limitation,
+                            })
+                          }
+                          className="inline-flex items-center gap-0.5 rounded bg-[var(--primary-soft)] px-1.5 py-0.5 font-semibold text-[var(--primary-navy)] hover:bg-[#dce8f8] disabled:opacity-55"
+                        >
+                          <Plus className="h-3 w-3" />
+                          {added ? '已加入文献库' : '添加至文献库'}
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
         {candGenMeta && (
           <div className="mt-3 rounded-[8px] border border-[#c9dbf3] bg-[#f4f8fe] px-3.5 py-2 text-[12px] text-[var(--ink-secondary)]">
@@ -1475,10 +1578,10 @@ export function PlanningCandidatesPage() {
             </button>
             <button
               type="button"
-              onClick={() => navigate(`/student/${projectId}/planning/stages?autogen=1`)}
+              onClick={() => navigate(`/student/${projectId}/planning/stages`)}
               className="inline-flex items-center gap-1 rounded-[7px] bg-[var(--teal)] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#0d635c]"
             >
-              分析如何完成课题 · 生成阶段计划
+              分析如何完成课题 · 进入阶段计划
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>

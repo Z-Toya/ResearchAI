@@ -26,6 +26,27 @@ export function uploadPaper(
   );
 }
 
+export interface BatchUploadPapersResult {
+  uploaded_count: number;
+  papers: PaperItem[];
+  skipped_duplicates: string[];
+  errors: string[];
+}
+
+export function uploadPapersBatch(
+  projectId: string,
+  formData: FormData,
+): Promise<BatchUploadPapersResult> {
+  return apiFetch<BatchUploadPapersResult>(
+    `/api/v1/projects/${projectId}/papers/batch`,
+    {
+      method: 'POST',
+      projectId,
+      body: formData,
+    },
+  );
+}
+
 export function getPaperDetail(projectId: string, paperId: string): Promise<PaperItem> {
   return apiFetch<PaperItem>(`/api/v1/projects/${projectId}/papers/${paperId}`, {
     projectId,
@@ -38,6 +59,20 @@ export function getPaperFileBlob(
   signal?: AbortSignal,
 ): Promise<Blob> {
   return apiFetchBlob(`/api/v1/projects/${projectId}/papers/${paperId}/file`, projectId, signal);
+}
+
+export function attachPaperPdfFile(
+  projectId: string,
+  paperId: string,
+  file: File,
+): Promise<PaperItem> {
+  const fd = new FormData();
+  fd.append('file', file);
+  return apiFetch<PaperItem>(`/api/v1/projects/${projectId}/papers/${paperId}/file`, {
+    method: 'POST',
+    projectId,
+    body: fd,
+  });
 }
 
 export function getPaperPages(

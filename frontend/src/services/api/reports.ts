@@ -97,3 +97,31 @@ export function submitReport(
     body: payload,
   });
 }
+
+export function freezeReport(
+  projectId: string,
+  reportId: string,
+  payload: SubmitReportPayload = {},
+): Promise<StageReport> {
+  return apiFetch<StageReport>(`/api/v1/projects/${projectId}/reports/${reportId}/freeze`, {
+    method: 'POST',
+    projectId,
+    body: payload,
+  });
+}
+
+export function unfreezeReport(projectId: string, reportId: string): Promise<StageReport> {
+  return apiFetch<StageReport>(`/api/v1/projects/${projectId}/reports/${reportId}/unfreeze`, {
+    method: 'POST',
+    projectId,
+    body: {},
+  });
+}
+
+export function syncReportToMentor(projectId: string, reportId: string): Promise<StageReport> {
+  return apiFetch<StageReport>(`/api/v1/projects/${projectId}/reports/${reportId}/sync`, {
+    method: 'POST',
+    projectId,
+    body: {},
+  });
+}

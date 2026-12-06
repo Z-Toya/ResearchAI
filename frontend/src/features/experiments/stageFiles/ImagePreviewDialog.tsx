@@ -7,6 +7,7 @@ import { formatSize } from './format';
 import { useStageFileBlob } from './useStageFileBlob';
 
 const PdfPreview = lazy(() => import('./PdfPreview'));
+const WordDocPreview = lazy(() => import('./WordDocPreview'));
 
 interface ImagePreviewDialogProps {
   projectId: string;
@@ -24,11 +25,11 @@ export function ImagePreviewDialog({ projectId, stageId, item, onClose, onDownlo
     projectId,
     stageId,
     item?.id ?? '',
-    item !== null && kind !== 'doc',
+    item !== null,
   );
   const url = useMemo(
-    () => (blob && item ? URL.createObjectURL(toImageBlob(blob, item.file_name)) : null),
-    [blob, item],
+    () => (blob && item && kind === 'image' ? URL.createObjectURL(toImageBlob(blob, item.file_name)) : null),
+    [blob, item, kind],
   );
   useEffect(() => () => {
     if (url) URL.revokeObjectURL(url);
@@ -41,7 +42,7 @@ export function ImagePreviewDialog({ projectId, stageId, item, onClose, onDownlo
       <DialogContent
         title={item?.file_name ?? ''}
         description={description}
-        maxWidth={kind === 'pdf' ? 'max-w-4xl' : 'max-w-3xl'}
+        maxWidth={kind === 'pdf' || kind === 'doc' ? 'max-w-4xl' : 'max-w-3xl'}
       >
         {item && (
           <>
@@ -54,6 +55,10 @@ export function ImagePreviewDialog({ projectId, stageId, item, onClose, onDownlo
             ) : kind === 'pdf' ? (
               <Suspense fallback={<div className="py-10 text-center text-[12.5px] text-[var(--muted)]">正在加载 PDF 阅读器…</div>}>
                 <PdfPreview blob={blob} />
+              </Suspense>
+            ) : kind === 'doc' ? (
+              <Suspense fallback={<div className="py-10 text-center text-[12.5px] text-[var(--muted)]">正在加载文档阅读器…</div>}>
+                <WordDocPreview blob={blob} fileName={item.file_name} />
               </Suspense>
             ) : url ? (
               <div className="flex items-center justify-center rounded-[8px] border border-[var(--line)] bg-[var(--surface-subtle)] p-3">

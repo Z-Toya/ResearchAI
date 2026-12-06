@@ -3,6 +3,9 @@ import type {
   ArchiveMaterialsSummary,
   ArchiveScheduleSlot,
   ExperimentMetric,
+  MentorSyncOverview,
+  MentorSyncPayload,
+  MentorSyncResult,
   PlanStageItem,
   PlanVersionItem,
   ScheduleResponse,
@@ -219,6 +222,32 @@ export function uploadStageFile(
   });
 }
 
+export interface BatchStageFilesResult {
+  uploaded_count: number;
+  files: StageFileItem[];
+}
+
+export function uploadStageFilesBatch(
+  projectId: string,
+  stageId: string,
+  files: File[],
+  note: string,
+): Promise<BatchStageFilesResult> {
+  const form = new FormData();
+  for (const file of files) {
+    form.append('files', file);
+  }
+  const trimmed = note.trim();
+  if (trimmed) {
+    form.append('note', trimmed);
+  }
+  return apiFetch<BatchStageFilesResult>(stageFilesUrl(projectId, stageId), {
+    method: 'POST',
+    projectId,
+    body: form,
+  });
+}
+
 export function downloadStageFile(
   projectId: string,
   stageId: string,
@@ -232,5 +261,22 @@ export function deleteStageFile(projectId: string, stageId: string, fileId: stri
   return apiFetch<void>(stageFilesUrl(projectId, stageId, fileId), {
     method: 'DELETE',
     projectId,
+  });
+}
+
+export function getMentorSyncStatus(projectId: string): Promise<MentorSyncOverview> {
+  return apiFetch<MentorSyncOverview>(`/api/v1/projects/${projectId}/mentor-sync`, {
+    projectId,
+  });
+}
+
+export function syncProgressToMentor(
+  projectId: string,
+  payload: MentorSyncPayload,
+): Promise<MentorSyncResult> {
+  return apiFetch<MentorSyncResult>(`/api/v1/projects/${projectId}/mentor-sync`, {
+    method: 'POST',
+    projectId,
+    body: { ...payload },
   });
 }
