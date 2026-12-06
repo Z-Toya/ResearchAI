@@ -2,13 +2,14 @@ import { expect, test } from '@playwright/test';
 
 test('new chat completes, archives, restores and deletes from the visible list', async ({ page }) => {
   await page.goto('/student/proj-a/qa/new');
-  await page.getByPlaceholder('输入与本课题文献、实验或方法相关的问题…').fill('会话生命周期验收');
+  const questionInput = page.getByPlaceholder(/本课题文献与实验问题/);
+  await questionInput.fill('会话生命周期验收');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect(page).toHaveURL(/\/qa\/qs-/);
   await expect(page.getByRole('button', { name: '会话生命周期验收', exact: true })).toBeVisible();
   await expect(page.getByText('回答中断', { exact: true })).toHaveCount(0);
   const sessionUrl = page.url();
-  await page.getByPlaceholder('输入与本课题文献、实验或方法相关的问题…').fill('继续本次科研讨论');
+  await questionInput.fill('继续本次科研讨论');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect(page.getByText('继续本次科研讨论', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '停止', exact: true })).toHaveCount(0);

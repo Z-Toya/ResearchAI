@@ -240,11 +240,11 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     await bgTextarea.fill(
       '围绕 **低资源检索增强** 开展对照验证 [[paper:pA:4|论文A p.4]]。',
     );
-    // 不点保存草稿，直接点提交导师审阅，验证自动保存并冻结
-    await page.getByRole('button', { name: '提交导师审阅' }).click();
-    await page.getByRole('button', { name: '自动保存并提交冻结' }).click();
+    // 确认冻结时自动保存未提交的修改。
+    await page.getByRole('button', { name: '内容确认冻结报告' }).click();
+    await page.getByRole('button', { name: '自动保存并确认冻结' }).click();
 
-    await expect(page.getByText('已提交冻结（只读）')).toBeVisible();
+    await expect(page.getByText('已确认冻结（只读）')).toBeVisible();
     await expect(page.getByRole('button', { name: '编辑草稿' })).toHaveCount(0);
     await expect(page.getByText('低资源检索增强', { exact: true })).toBeVisible();
 
@@ -253,7 +253,7 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     await page.getByRole('button', { name: '立即生成草稿' }).click();
     await expect(page.getByRole('button', { name: '编辑草稿' })).toBeVisible();
     await page.getByRole('button', { name: /已冻结$/ }).click();
-    await expect(page.getByText('已提交冻结（只读）')).toBeVisible();
+    await expect(page.getByText('已确认冻结（只读）')).toBeVisible();
     await expect(page.getByText('低资源检索增强', { exact: true })).toBeVisible();
   });
 
