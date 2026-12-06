@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | 所属服务 | `backend-go` |
-| 文档版本 | v1.1.0 |
+| 文档版本 | v1.1.1 |
 | 契约依据 | `contracts/routes.json`、`contracts/http.json`、`contracts/sse.json` |
 | 负责人 | 成员 5（模型调度、问答与推荐） |
 | 更新日期 | 2026-12-06 |
@@ -190,6 +190,7 @@ data: {"status":"completed","session_id":"<session_id>","message_id":"<message_i
 | 位置 | 参数名 | 类型 | 必填 | 校验规则 / 默认值 | 说明 |
 | --- | --- | --- | --- | --- | --- |
 | path | `id` | string | 是 | 非空 | 课题 ID |
+| query | `archived` | string | 否 | 仅`true`查询归档，其他值或省略查询活动会话 | 按归档状态过滤；不返回已删除会话 |
 
 ### 2. 业务规则与副作用
 
@@ -551,6 +552,7 @@ curl -X POST "{{BASE_URL}}/api/v1/projects/<project_id>/recommendations/<rec_id>
 - **接口**：`POST /api/v1/router/simulate`
 - **权限**：`aggregate`（须登录；携带课题标识时仍受统一权限中间件约束）。
 - **Content-Type**：`application/json`。
+- **幂等性**：`dry_run=true`为无写副作用的重复分析，相同输入在配置不变时得到相同规则结果；`dry_run=false`非幂等，每次可能产生新的模型尝试和费用日志，不支持client_request_id去重。
 - **副作用**：`dry_run=true` 不调用模型、不检索资料、不写 `model_call_logs`；`dry_run=false` 会执行模型通道并逐次记账。当前两个页面均使用离线规划，不触发后者。
 
 ### 1. 请求参数
@@ -669,6 +671,28 @@ curl -X POST "{{BASE_URL}}/api/v1/router/simulate" \
 6. **稳定选择与歧义提示**：取最高分；正分并列按 `code > reasoning > long_context > light` 选择。全部无特征则回落 `light`、`matched_by="default"` 且 `ambiguous=true`；最高与次高均为正且差不超过2分时也标记歧义。前缀与明确代码意图分支不会进行该分差判断。
 
 分数表示规则命中程度，不是正确率或置信概率。`ambiguous=true` 只提示复核，当前不会自动改走推理模型、并发调用多个模型或向用户追问。四档实际模型名与主备端点取部署配置；四档映射到同一个端点/模型时会给出警告，不能据此宣称已取得多模型降本收益。
+
+**完整规则表（与当前代码逐项一致）**：
+
+以下列出全部前缀与关键词权重，供队友直接对照实现，不以“典型特征”代替完整策略。修改代码规则时需同步此表。
+
+| 通道 | 全部显式前缀 |
+| --- | --- |
+| `code` | `[code]`、`代码:`、`代码：`、`脚本:`、`脚本：`、`统计检验:`、`统计检验：` |
+| `reasoning` | `[reasoning]`、`归因:`、`归因：`、`评估:`、`评估：`、`推理:`、`推理：` |
+| `long_context` | `[long]`、`[long_context]`、`要点:`、`要点：`、`对比:`、`对比：`、`报告:`、`报告：`、`综述:`、`综述：` |
+| `light` | `[light]`、`分类:`、`分类：`、`标签:`、`标签：`、`改写:`、`改写：` |
+
+| 通道 | 全部关键词（括号为权重） |
+| --- | --- |
+| `code` | code(4)、script(4)、traceback(4)、代码(4)、脚本(4)、python(4)、matplotlib(4)、seaborn(4)、统计检验(4)、显著性检验(4)、t检验(4)、p值(3)、卡方(3)、wilcoxon(4)、绘图(3)、画图(3)、debug(4)、报错(3)、sql(3)、bash(3)、正则(3)、数据清洗(3)、绘图脚本(5) |
+| `reasoning` | causal(4)、feasibility(4)、hypothesis(3)、归因(4)、推理(4)、为什么(3)、原因(3)、异常(3)、掉点(4)、下降(2)、选题评估(5)、可行性(4)、实验设计(4)、消融(4)、单变量(4)、对照方案(4)、多跳(4)、权衡(3)、瓶颈(3)、如何优化(3)、怎么改进(3)、延迟控制(3)、how(1)、why(3) |
+| `long_context` | summarize(4)、compare(3)、extract(3)、review(3)、周报(3)、月报(3)、对比(3)、比较(3)、综述(4)、全文(4)、多篇(4)、要点(4)、阶段报告(5)、汇报要点(4)、总结全文(4)、章节(3)、实验条件(3)、局限性(3)、控制变量(3)、报告草稿(4) |
+| `light` | classify(3)、rewrite(3)、translate(3)、keywords(3)、分类(3)、标签(3)、打标(3)、改写(3)、检索词(4)、扩写(3)、翻译(3)、润色(3)、关键词(3)、格式化(3)、标题(2) |
+
+评分计算示例：“分析异常原因并对比实验条件”命中推理的异常(3)+原因(3)=6，长文的对比(3)+实验条件(3)=6；其他通道为0。最高正分并列，选reasoning；次高也是6，差0不超过2，故ambiguous=true。系统不会因此再调用模型打分。
+
+输入预处理为去首尾空白并转小写，前缀只匹配字符串开头。英文词边界将ASCII字母、数字和下划线视为词内字符；中文关键词按子串匹配。一个特征重复出现不重复加分，但“脚本”与“绘图脚本”等重叠特征可各自计分。明确代码产物的intent分支在问题长度加分前返回，不能把后续长度加分再次算入其scores。
 
 **可复核的路由例子**：
 
@@ -851,6 +875,37 @@ over_budget = (I > B)
 - 时间过滤对关联问答消息按 `started_at` 生效；没有 `message_id` 的调度演练等日志目前不会被该时间条件排除，因此 `range=30d` 不是所有场景统一的严格30天窗口。
 - 离线验证覆盖意图优先级、否定短语、英文词边界、歧义、预算边界、费用公式，以及不调用模型/不写账单。见 `internal/router/planner_test.go`、`internal/handler/router_planning_test.go` 和 `frontend/e2e/router-planning.spec.ts`；真实质量、延迟和降本测试在团队整合后进行。
 
+#### 5.5 主备尝试、缺失用量与超预算的完整计算例子
+
+以下费率与用量均为演示值，不是新增的真实模型测试结果；费率单位仍为元/百万Token。
+
+**例一：主通道失败但返回完整usage，备用成功也返回完整usage。** 假设主通道输入/输出1000/0，费率0.15/0.60；备用输入/输出2000/500，费率2/8。主通道即使失败，已报告用量也必须折算：
+
+```text
+主通道费用 = (1000 × 0.15 + 0 × 0.60) / 1,000,000 = 0.00015 元
+备用费用 = (2000 × 2 + 500 × 8) / 1,000,000 = 0.008 元
+本轮费用 = 0.00015 + 0.008 = 0.00815 元
+本轮输入Token = 1000 + 2000 = 3000
+本轮输出Token = 0 + 500 = 500
+```
+
+两次尝试均非Mock且有完整用量时，本轮 `cost_complete=true`，终态返回合计费用0.00815。历史看板 `measured_calls` 增加2，不是1；本轮金额聚合展示到4位小数约为0.0082。不会只按最后成功的备用模型计算整轮费用。
+
+**例二：主通道usage缺失，备用成功有完整usage。** 仍沿用上述备用费用0.008元。历史看板只将备用计入 `measured_calls` 与 `measured_cost_cny`，同时 `unknown_usage_calls` 增加1；问答本轮 `cost_complete=false`，`cost_cny/tokens_in/tokens_out`为null。不能将0.008元表述为完整账单，也不能用规划费用0.00064695元补齐未知的主通道费用。完整历史用量的参考基线也只对已纳入的备用日志折算。
+
+**例三：资料预算超限。** 第7节同一问题的 `Q=9`，若将资料Token从2000改为20000，输出512与窗口8192不变，则：
+
+```text
+I = 9 + 20000 + 256 = 20265
+B = 8192 - 512 - 256 = 7424
+I > B，因此 over_budget=true
+轻量参考费用 = (20265 × 0.15 + 512 × 0.60) / 1,000,000 = 0.00334695 元
+```
+
+接口仍返回200及超预算建议；不会把输入自动截为7424，不会创建摘要任务，也不会验证该模型实际上能否容纳20265输入Token。这笔预算分析不增加任何真实调用次数或日志费用。
+
+**例四：历史同Token费率比较。** 假设恰有一条完整历史日志，其输入/输出为2265/512，保存的轻量费用0.00064695元；查询时当前推理费率为2/8，则参考基线为0.008626元，折算差异 `(0.008626-0.00064695)/0.008626×100%=92.5%`。该数字仅说明这组Token下两套费率的算术差异，不能写成“经过实测模型调度节省92.5%”，也不代表这两个模型给出了同等质量的答案。
+
 **实现定位**（均为仓库相对路径）：
 
 | 文件 | 核对内容 |
@@ -926,140 +981,359 @@ curl -X DELETE "{{BASE_URL}}/api/v1/projects/<project_id>/recommendations/<rec_i
 
 ## 10. 归档或恢复会话
 
-- **接口**：`PATCH /api/v1/projects/:id/qa/sessions/:sid`，`student`，JSON。
+- **接口**：`PATCH /api/v1/projects/:id/qa/sessions/:sid`
+- **权限**：`student`（当前课题归属学生；路径id与 `X-Project-ID` 同时提供时必须一致，公共错误见下表）。
+- **Content-Type**：请求 `application/json`；响应 `application/json`。
+- **幂等性**：状态操作幂等。重复设置同一archived值不新建会话或消息；每次成功仍会刷新updated_at。无需client_request_id。
 
 ### 1. 请求参数
 
-路径 `id`、`sid` 必填；body 必须包含boolean字段 `archived`，`true`归档、`false`恢复，缺失或非boolean返回 `400/40001`。
+**Path / Query 参数**
+
+| 位置 | 参数名 | 类型 | 必填 | 校验规则 / 默认值 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| path | id | string | 是 | 非空；当前已鉴权课题ID | 课题归属与权限范围 |
+| path | sid | string | 是 | 非空 | 会话ID；须属于当前课题且未删除 |
+
+本接口没有Query参数。
+
+**Body 参数**
+
+| 字段名 | 类型 | 必填 | 校验规则 / 枚举 | 说明 |
+| --- | --- | --- | --- | --- |
+| archived | boolean | 是 | true / false；无默认值，不接受null | true归档，false恢复 |
 
 ### 2. 业务规则与副作用
 
-更新未删除的本课题会话 `archived` 和 `updated_at`，不移动或删除消息。归档会话可读取历史，不能继续提问；恢复后可续聊。会话不存在、跨课题或已逻辑删除返回 `404/40401`；权限错误沿用公共鉴权规则。
+更新当前课题未删除会话的 `archived` 与 `updated_at`，保留全部消息。`archived=true` 时从活动列表移到归档列表，可读取历史但不能续聊；`false` 恢复后可继续提问。不存在、跨课题或已逻辑删除的sid均返回404。
 
 ### 3. 响应字段（`data`）
 
-`id: string`、`archived: boolean`。重复设置同一归档状态不创建新资源。
+| 字段名 | 类型 | 可空 | 说明 |
+| --- | --- | --- | --- |
+| id | string | 否 | 会话ID |
+| archived | boolean | 否 | 操作后的归档状态 |
 
 ### 4. 请求与响应示例
+
+**请求**
 
 ```bash
 curl -X PATCH "{{BASE_URL}}/api/v1/projects/<project_id>/qa/sessions/<session_id>" \
-  -H "Authorization: Bearer <JWT_TOKEN>" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <JWT_TOKEN>" \
+  -H "X-Project-ID: <project_id>" \
+  -H "Content-Type: application/json" \
   -d '{"archived":true}'
 ```
 
+**成功响应（HTTP `200`）**
+
 ```json
-{"code":0,"message":"ok","trace_id":"<trace_id>","data":{"id":"<session_id>","archived":true}}
+{
+  "code": 0,
+  "message": "ok",
+  "trace_id": "<trace_id>",
+  "data": {
+    "id": "<session_id>",
+    "archived": true
+  }
+}
 ```
+
+**典型错误**
+
+| HTTP | 业务 `code` | 触发条件 |
+| --- | --- | --- |
+| 401 | 40101 | 未登录或JWT无效，引用公共鉴权规则 |
+| 403 | 40301 / 40302 | 课题标识冲突、无该课题访问权限或角色越权，引用公共鉴权规则 |
+| 400 | 40001 | JSON非法、缺少archived、archived为null或非boolean |
+| 404 | 40401 | 会话不存在、不属当前课题或已逻辑删除 |
+| 500 | 50001 | 更新会话失败 |
+
+---
 
 ## 11. 逻辑删除会话
 
-- **接口**：`DELETE /api/v1/projects/:id/qa/sessions/:sid`，`student`，无需body。
+- **接口**：`DELETE /api/v1/projects/:id/qa/sessions/:sid`
+- **权限**：`student`（当前课题归属学生；路径id与 `X-Project-ID` 同时提供时必须一致，公共错误见下表）。
+- **Content-Type**：响应 `application/json`；本接口无请求体，不要求请求Content-Type。
+- **幂等性**：删除结果幂等，响应不保证相同：首次成功200，重复删除同一会话返回404/40401；最终状态始终为已删除。
 
 ### 1. 请求参数
 
-路径 `id`、`sid` 必填。
+**Path / Query 参数**
+
+| 位置 | 参数名 | 类型 | 必填 | 校验规则 / 默认值 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| path | id | string | 是 | 非空；当前已鉴权课题ID | 课题归属与权限范围 |
+| path | sid | string | 是 | 非空 | 会话ID；须属于当前课题且未删除 |
+
+本接口没有Query参数。
+
+**Body 参数**
+
+无；不提交请求体。
 
 ### 2. 业务规则与副作用
 
-仅写 `qa_sessions.deleted_at`，保留会话及 `qa_messages`。删除后不出现在活动/归档列表，不能读取、恢复、续聊、重放或转存其回答。首次成功200；已删除、不存在或跨课题返回 `404/40401`。
+仅写 `qa_sessions.deleted_at`，不物理删除会话或 `qa_messages`。删除后不能在活动或归档列表中看到该会话，也不能读取、恢复、续聊、重放或转存其回答。直接从科研规划入口导入已删除会话的消息同样被拒绝。不存在、跨课题或已经删除时返回404。
 
 ### 3. 响应字段（`data`）
 
-`id: string`、`deleted: boolean`。该接口的删除标记不等于物理删行。
+| 字段名 | 类型 | 可空 | 说明 |
+| --- | --- | --- | --- |
+| id | string | 否 | 会话ID |
+| deleted | boolean | 否 | 本次成功固定为true，表示逻辑删除 |
 
 ### 4. 请求与响应示例
+
+**请求**
 
 ```bash
 curl -X DELETE "{{BASE_URL}}/api/v1/projects/<project_id>/qa/sessions/<session_id>" \
-  -H "Authorization: Bearer <JWT_TOKEN>"
+  -H "Authorization: Bearer <JWT_TOKEN>" \
+  -H "X-Project-ID: <project_id>"
 ```
 
+**成功响应（HTTP `200`）**
+
 ```json
-{"code":0,"message":"ok","trace_id":"<trace_id>","data":{"id":"<session_id>","deleted":true}}
+{
+  "code": 0,
+  "message": "ok",
+  "trace_id": "<trace_id>",
+  "data": {
+    "id": "<session_id>",
+    "deleted": true
+  }
+}
 ```
+
+**典型错误**
+
+| HTTP | 业务 `code` | 触发条件 |
+| --- | --- | --- |
+| 401 | 40101 | 未登录或JWT无效，引用公共鉴权规则 |
+| 403 | 40301 / 40302 | 课题标识冲突、无该课题访问权限或角色越权，引用公共鉴权规则 |
+| 404 | 40401 | 会话不存在、不属当前课题或已逻辑删除 |
+| 500 | 50001 | 写入逻辑删除标记失败 |
+
+---
 
 ## 12. 查询收藏栏
 
-- **接口**：`GET /api/v1/projects/:id/favorites`，`student`，只读。
+- **接口**：`GET /api/v1/projects/:id/favorites`
+- **权限**：`student`（当前课题归属学生；路径id与 `X-Project-ID` 同时提供时必须一致，公共错误见下表）。
+- **Content-Type**：响应 `application/json`；本接口无请求体，不要求请求Content-Type。
+- **幂等性**：是，只读；重复查询不创建收藏、文献或任务。
 
 ### 1. 请求参数
 
-路径 `id` 必填；无分页或其他query参数。
+**Path / Query 参数**
+
+| 位置 | 参数名 | 类型 | 必填 | 校验规则 / 默认值 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| path | id | string | 是 | 非空；当前已鉴权课题ID | 课题归属与权限范围 |
+
+本接口没有Query参数。
+
+**Body 参数**
+
+无；不提交请求体。
 
 ### 2. 业务规则与副作用
 
-按 `created_at DESC, id` 查询当前课题的收藏快照，与推荐可见列表独立；刷新或移除推荐不会丢失收藏。无收藏时返回空数组；权限错误沿用公共鉴权规则。
+读取当前课题的收藏快照，按 `created_at DESC, id` 返回，与推荐可见列表独立。刷新推荐或移除推荐不会丢失既有收藏；无收藏时返回空数组。接口无分页参数；不查询其他课题记录。
 
 ### 3. 响应字段（`data`）
 
-`RecommendationItem[]`，条目 `favorited=true`，字段见共享模型。
+`data`为 `RecommendationItem[]`；对象字段统一见文末共享模型，不重复定义。每条 `favorited=true`，`id`沿用原推荐ID。空收藏返回 `[]`。
 
 ### 4. 请求与响应示例
 
+**请求**
+
 ```bash
-curl "{{BASE_URL}}/api/v1/projects/<project_id>/favorites" -H "Authorization: Bearer <JWT_TOKEN>"
+curl -X GET "{{BASE_URL}}/api/v1/projects/<project_id>/favorites" \
+  -H "Authorization: Bearer <JWT_TOKEN>" \
+  -H "X-Project-ID: <project_id>"
 ```
 
+**成功响应（HTTP `200`）**
+
+以下示例为暂无收藏；有收藏时每条结构见 `RecommendationItem`。
+
 ```json
-{"code":0,"message":"ok","trace_id":"<trace_id>","data":[]}
+{
+  "code": 0,
+  "message": "ok",
+  "trace_id": "<trace_id>",
+  "data": []
+}
 ```
+
+**典型错误**
+
+| HTTP | 业务 `code` | 触发条件 |
+| --- | --- | --- |
+| 401 | 40101 | 未登录或JWT无效，引用公共鉴权规则 |
+| 403 | 40301 / 40302 | 课题标识冲突、无该课题访问权限或角色越权，引用公共鉴权规则 |
+| 500 | 50001 | 读取收藏快照或反序列化失败 |
+
+---
 
 ## 13. 收藏推荐
 
-- **接口**：`POST /api/v1/projects/:id/recommendations/:rid/favorite`，`student`，无需body。
+- **接口**：`POST /api/v1/projects/:id/recommendations/:rid/favorite`
+- **权限**：`student`（当前课题归属学生；路径id与 `X-Project-ID` 同时提供时必须一致，公共错误见下表）。
+- **Content-Type**：响应 `application/json`；本接口无请求体，不要求请求Content-Type。
+- **幂等性**：收藏写入幂等。使用推荐ID作为收藏记录ID，冲突时不重复插入；重复操作不新增第二条快照，也不覆盖已保存快照。
 
 ### 1. 请求参数
 
-路径 `id`、`rid` 必填；`rid`须为本课题已有推荐条目ID。
+**Path / Query 参数**
+
+| 位置 | 参数名 | 类型 | 必填 | 校验规则 / 默认值 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| path | id | string | 是 | 非空；当前已鉴权课题ID | 课题归属与权限范围 |
+| path | rid | string | 是 | 非空 | 本课题已有推荐条目ID，不要求当前仍在可见推荐流中 |
+
+本接口没有Query参数。
+
+**Body 参数**
+
+无；不提交请求体。
 
 ### 2. 业务规则与副作用
 
-在 `recommendation_favorites` 保存完整推荐快照；重复收藏不插入第二条记录。不会下载论文、创建文献、比较任务或排期任务，也不修改旧 `adopted` 状态。前端更新“已收藏”并停留原推荐页面，保留频道和搜索条件；用户手动进入收藏栏。推荐不存在或不属本课题返回 `404/40401`。
+先校验推荐属于当前课题，再将完整内容快照存入 `recommendation_favorites`。不下载论文、不创建文献或排期任务，不修改旧 `adopted` 状态。前端成功后原地更新“已收藏”，保留搜索和频道条件，不自动进入收藏栏；用户通过收藏入口自行查看。推荐不存在或属于其他课题返回404。
 
 ### 3. 响应字段（`data`）
 
-单个 `RecommendationItem`，`favorited=true`；收藏ID沿用推荐ID。
+`data`为单个 `RecommendationItem`，完整字段见共享模型；响应 `favorited=true`，收藏ID沿用推荐ID。重复收藏返回本次处理时读取的推荐视图，既有收藏快照保持不变，因此视图与最初保存快照可能存在差异。
 
 ### 4. 请求与响应示例
+
+**请求**
 
 ```bash
 curl -X POST "{{BASE_URL}}/api/v1/projects/<project_id>/recommendations/<recommendation_id>/favorite" \
-  -H "Authorization: Bearer <JWT_TOKEN>"
+  -H "Authorization: Bearer <JWT_TOKEN>" \
+  -H "X-Project-ID: <project_id>"
 ```
 
-成功响应节选（其余推荐字段省略）：
+**成功响应（HTTP `200`）**
+
+以下字段为结构示例，资源摘要与推荐理由为占位；兼容字段 `action_label` 保留旧采纳文案，当前页面实际按钮为“收藏/已收藏”。
 
 ```json
-{"code":0,"message":"ok","trace_id":"<trace_id>","data":{"id":"<recommendation_id>","project_id":"<project_id>","title":"<resource_title>","favorited":true}}
+{
+  "code": 0,
+  "message": "ok",
+  "trace_id": "<trace_id>",
+  "data": {
+    "id": "<recommendation_id>",
+    "project_id": "<project_id>",
+    "rec_type": "skill",
+    "title": "Matplotlib Tutorials",
+    "source_venue": "Matplotlib Official Docs",
+    "pub_date": "<publication_date>",
+    "source_url": "https://matplotlib.org/stable/tutorials/index.html",
+    "summary": "<resource_summary>",
+    "domain_label": "科研绘图教程",
+    "is_cross_domain": false,
+    "tags": [
+      "Python",
+      "科研绘图"
+    ],
+    "content_kind": "tutorial",
+    "reason": "<recommendation_reason>",
+    "target_task": "E02",
+    "adopt_target": "schedule",
+    "action_label": "加入排期任务",
+    "adopted": false,
+    "favorited": true
+  }
+}
 ```
+
+**典型错误**
+
+| HTTP | 业务 `code` | 触发条件 |
+| --- | --- | --- |
+| 401 | 40101 | 未登录或JWT无效，引用公共鉴权规则 |
+| 403 | 40301 / 40302 | 课题标识冲突、无该课题访问权限或角色越权，引用公共鉴权规则 |
+| 404 | 40401 | 推荐不存在或不属于当前课题 |
+| 500 | 50001 | 读取推荐、序列化或写入收藏快照失败 |
+
+---
 
 ## 14. 取消收藏
 
-- **接口**：`DELETE /api/v1/projects/:id/favorites/:fid`，`student`，无需body。
+- **接口**：`DELETE /api/v1/projects/:id/favorites/:fid`
+- **权限**：`student`（当前课题归属学生；路径id与 `X-Project-ID` 同时提供时必须一致，公共错误见下表）。
+- **Content-Type**：响应 `application/json`；本接口无请求体，不要求请求Content-Type。
+- **幂等性**：是；重复取消、未收藏或当前课题无该ID都返回200和removed=true，不创建新记录。
 
 ### 1. 请求参数
 
-路径 `id`、`fid` 必填；`fid`为收藏条目ID。
+**Path / Query 参数**
+
+| 位置 | 参数名 | 类型 | 必填 | 校验规则 / 默认值 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| path | id | string | 是 | 非空；当前已鉴权课题ID | 课题归属与权限范围 |
+| path | fid | string | 是 | 非空 | 收藏条目ID，沿用原推荐ID |
+
+本接口没有Query参数。
+
+**Body 参数**
+
+无；不提交请求体。
 
 ### 2. 业务规则与副作用
 
-仅删除当前课题的收藏快照，不删除推荐、论文或排期任务。重复取消或本课题无该收藏也返回200，不影响其他课题记录。会话逻辑删除要求不适用于此收藏快照的取消操作。
+仅按当前 `project_id` 与 `fid` 删除收藏快照，不删除推荐、论文或排期任务，也不影响其他课题的收藏。`removed=true`表示取消操作已处理，不表示数据库本次一定删除了1行。此处删除收藏快照，与会话接口仅做逻辑删除的规则分别适用。
 
 ### 3. 响应字段（`data`）
 
-`id: string`、`removed: boolean`。
+| 字段名 | 类型 | 可空 | 说明 |
+| --- | --- | --- | --- |
+| id | string | 否 | 本次取消的收藏ID |
+| removed | boolean | 否 | 成功处理固定为true，无匹配行也返回true |
 
 ### 4. 请求与响应示例
 
+**请求**
+
 ```bash
 curl -X DELETE "{{BASE_URL}}/api/v1/projects/<project_id>/favorites/<favorite_id>" \
-  -H "Authorization: Bearer <JWT_TOKEN>"
+  -H "Authorization: Bearer <JWT_TOKEN>" \
+  -H "X-Project-ID: <project_id>"
 ```
 
+**成功响应（HTTP `200`）**
+
 ```json
-{"code":0,"message":"ok","trace_id":"<trace_id>","data":{"id":"<favorite_id>","removed":true}}
+{
+  "code": 0,
+  "message": "ok",
+  "trace_id": "<trace_id>",
+  "data": {
+    "id": "<favorite_id>",
+    "removed": true
+  }
+}
 ```
+
+**典型错误**
+
+| HTTP | 业务 `code` | 触发条件 |
+| --- | --- | --- |
+| 401 | 40101 | 未登录或JWT无效，引用公共鉴权规则 |
+| 403 | 40301 / 40302 | 课题标识冲突、无该课题访问权限或角色越权，引用公共鉴权规则 |
+| 500 | 50001 | 删除收藏快照失败 |
+
+注意：当前课题无此收藏是幂等成功，不返回404。
 
 ---
 
@@ -1232,6 +1506,7 @@ curl -X DELETE "{{BASE_URL}}/api/v1/projects/<project_id>/favorites/<favorite_id
 
 | 版本 | 日期 | 修改人 | 变更摘要 |
 | --- | --- | --- | --- |
+| v1.1.1 | 2026-12-06 | 成员5 | 按飞书模板统一会话与收藏接口的元信息、参数表、响应字段和典型错误；保留全部调度与测费详解，增加完整规则表及主备/缺用量/超预算算例 |
 | v1.1.0 | 2026-12-06 | 成员5 | 补齐rules-v2具体策略、planning请求/响应、预算边界、三类费用公式与可复算例子；修正无缓存基线旧说法；同步会话归档软删除与原地收藏接口，提供仓库内正式文档 |
 | v1.0.0 | 2026-12-02 | 成员 5 | 完成成员 5 全部 8 个接口（溯源问答 SSE、会话历史、结论转存、相关推荐与采纳、调度演练、三口径成本看板）的实现与接口文档编写 |
 | v1.0.1 | 2026-12-02 | 成员 5 | 对齐 `dev` 最新 `AccessPolicy` 权限矩阵与官方 A08 验收脚本：`POST /router/simulate` 新增 `scene` 语义别名兼容，全量通过 `acceptance.py`（A01/A05/A08）与脱敏扫描 |
