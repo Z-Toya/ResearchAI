@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -205,7 +204,6 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 		CurrentStageIdx        int
 		ResearchQuestion       string
 		ScheduleSyncedToMentor bool
-		ScheduleSyncedVersion  string
 		SyncedStagesJSON       string
 		StudentID              string
 		StudentName            string
@@ -215,7 +213,7 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 	if err := m.DB.WithContext(ctx).
 		Table("projects AS p").
 		Joins("JOIN users u ON u.id = p.student_id").
-		Select("p.id AS project_id, p.name AS project_name, p.mentor_mode, p.completion_pct, p.current_stage_idx, p.research_question, p.schedule_synced_to_mentor, p.schedule_synced_version, p.synced_stages_json, u.id AS student_id, u.name AS student_name, u.grade").
+		Select("p.id AS project_id, p.name AS project_name, p.mentor_mode, p.completion_pct, p.current_stage_idx, p.research_question, p.schedule_synced_to_mentor, p.synced_stages_json, u.id AS student_id, u.name AS student_name, u.grade").
 		Where("p.mentor_id = ?", mentorID).
 		Order("p.id").
 		Scan(&rows).Error; err != nil {
@@ -276,25 +274,13 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 			syncedExpSet[exp.ID] = true
 		}
 
-		var liveStages []model.PlanStage
-		_ = m.DB.WithContext(ctx).Scopes(model.ScopeByProject(r.ProjectID)).Find(&liveStages).Error
 		var stages []model.PlanStage
 		if r.ScheduleSyncedToMentor {
-			stages = liveStages
-			if raw := strings.TrimSpace(r.SyncedStagesJSON); raw != "" && raw != "[]" {
-				var snap []model.PlanStage
-				if json.Unmarshal([]byte(raw), &snap) == nil {
-					liveDelivByID := make(map[string]string, len(liveStages))
-					for _, ls := range liveStages {
-						liveDelivByID[ls.ID] = ls.DeliverablesJSON
-					}
-					for i := range snap {
-						if dj, ok := liveDelivByID[snap[i].ID]; ok && strings.TrimSpace(dj) != "" {
-							snap[i].DeliverablesJSON = dj
-						}
-					}
-					stages = snap
-				}
+			stages, _ = decodeSyncedScheduleSnapshot(r.SyncedStagesJSON, r.ProjectID)
+			if len(stages) != 0 {
+				var liveStages []model.PlanStage
+				_ = m.DB.WithContext(ctx).Scopes(model.ScopeByProject(r.ProjectID)).Find(&liveStages).Error
+				overlaySyncedStageDeliverables(stages, liveStages)
 			}
 		}
 		sortPlanStages(stages)
@@ -730,31 +716,26 @@ func (m *MentorManager) GetProjectInspect(ctx context.Context, projectID string)
 	if err != nil {
 		return MentorInspectDTO{}, err
 	}
-	var versions []PlanVersionDTO
-	if proj.ScheduleSyncedToMentor {
+	versions := []PlanVersionDTO{}
+	// The scoped schedule supplies the only trusted version bound. No bound
+	// means we cannot distinguish shared versions from private student edits.
+	if syncedVer := sched.CurrentVersion; syncedVer != "" {
 		allVers, verr := m.Schedule.listVersions(ctx, projectID, sharedArchiveProgressNotes(exps))
 		if verr != nil {
 			return MentorInspectDTO{}, verr
 		}
-		syncedVer := strings.TrimSpace(proj.ScheduleSyncedVersion)
-		if syncedVer == "" {
-			versions = allVers
-		} else {
-			smaj, smin, sok := parseScheduleVersionTag(syncedVer)
-			for _, v := range allVers {
-				if v.VersionTag == syncedVer {
+		smaj, smin, sok := parseScheduleVersionTag(syncedVer)
+		for _, v := range allVers {
+			if v.VersionTag == syncedVer {
+				versions = append(versions, v)
+				continue
+			}
+			if vmaj, vmin, vok := parseScheduleVersionTag(v.VersionTag); sok && vok {
+				if vmaj < smaj || (vmaj == smaj && vmin <= smin) {
 					versions = append(versions, v)
-					continue
-				}
-				if vmaj, vmin, vok := parseScheduleVersionTag(v.VersionTag); sok && vok {
-					if vmaj < smaj || (vmaj == smaj && vmin <= smin) {
-						versions = append(versions, v)
-					}
 				}
 			}
 		}
-	} else {
-		versions = []PlanVersionDTO{}
 	}
 	reps, err := m.loadSubmittedReports(ctx, projectID)
 	if err != nil {

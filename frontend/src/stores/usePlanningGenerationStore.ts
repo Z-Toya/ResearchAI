@@ -18,6 +18,31 @@ import type {
 const candidateControllers = new Map<string, AbortController>();
 const stageControllers = new Map<string, AbortController>();
 
+// Controller identity is the request owner. Aborting transport alone cannot
+// prevent a response or rejection already queued from settling afterwards.
+function beginRequest(controllers: Map<string, AbortController>, projectId: string) {
+  const previous = controllers.get(projectId);
+  const ctrl = new AbortController();
+  controllers.set(projectId, ctrl);
+  previous?.abort();
+  return ctrl;
+}
+
+function retireRequest(controllers: Map<string, AbortController>, projectId: string) {
+  const ctrl = controllers.get(projectId);
+  controllers.delete(projectId);
+  ctrl?.abort();
+  return Boolean(ctrl);
+}
+
+function ownsRequest(controllers: Map<string, AbortController>, projectId: string, ctrl: AbortController) {
+  return controllers.get(projectId) === ctrl && !ctrl.signal.aborted;
+}
+
+function finishRequest(controllers: Map<string, AbortController>, projectId: string, ctrl: AbortController) {
+  if (controllers.get(projectId) === ctrl) controllers.delete(projectId);
+}
+
 interface PlanningGenerationState {
   candidateRunning: Record<string, boolean>;
   lastFixedResult: Record<string, FixedTopicAnalysisResult | null>;
@@ -72,10 +97,10 @@ export const usePlanningGenerationStore = create<PlanningGenerationState>((set) 
     })),
 
   resetAllPlanningGenerationState: () => {
-    for (const ctrl of candidateControllers.values()) ctrl.abort();
-    for (const ctrl of stageControllers.values()) ctrl.abort();
+    const active = [...candidateControllers.values(), ...stageControllers.values()];
     candidateControllers.clear();
     stageControllers.clear();
+    for (const ctrl of active) ctrl.abort();
     set({
       candidateRunning: {},
       lastFixedResult: {},
@@ -87,28 +112,29 @@ export const usePlanningGenerationStore = create<PlanningGenerationState>((set) 
   },
 
   startCandidateGeneration: async ({ projectId, queryClient, mode, payload }) => {
-    candidateControllers.get(projectId)?.abort();
-    const ctrl = new AbortController();
-    candidateControllers.set(projectId, ctrl);
+    const ctrl = beginRequest(candidateControllers, projectId);
+    const isCurrent = () => ownsRequest(candidateControllers, projectId, ctrl);
     set((state) => ({
       candidateRunning: { ...state.candidateRunning, [projectId]: true },
     }));
 
     try {
       const res = await generateCandidates(projectId, payload, ctrl.signal);
-      if (candidateControllers.get(projectId) === ctrl) {
-        candidateControllers.delete(projectId);
-      }
+      if (!isCurrent()) return;
       set((state) => ({
         candidateRunning: { ...state.candidateRunning, [projectId]: false },
         lastCandMeta: { ...state.lastCandMeta, [projectId]: res.meta },
       }));
+      if (!isCurrent()) return;
       void queryClient.invalidateQueries({ queryKey: ['p', projectId, 'candidates'] });
+      if (!isCurrent()) return;
       void queryClient.invalidateQueries({ queryKey: qk.planningConfig(projectId) });
+      if (!isCurrent()) return;
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
 
       const trackLabel = mode === 'academic' ? '学术深造向' : '工程就业向';
       const isMethodRes = res.items.some((item) => item.candidate_kind === 'method');
+      if (!isCurrent()) return;
       useUiStore
         .getState()
         .pushToast(
@@ -120,14 +146,13 @@ export const usePlanningGenerationStore = create<PlanningGenerationState>((set) 
           'success',
         );
     } catch (err) {
-      if (candidateControllers.get(projectId) === ctrl) {
-        candidateControllers.delete(projectId);
-      }
+      if (!isCurrent()) return;
       set((state) => ({
         candidateRunning: { ...state.candidateRunning, [projectId]: false },
       }));
-      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (!isCurrent() || (err instanceof DOMException && err.name === 'AbortError')) return;
       const action = classifyApiError(err, { scene: 'planning' });
+      if (!isCurrent()) return;
       useUiStore
         .getState()
         .pushToast(
@@ -136,28 +161,30 @@ export const usePlanningGenerationStore = create<PlanningGenerationState>((set) 
             : 'AI 推荐方案生成失败',
           'error',
         );
+    } finally {
+      finishRequest(candidateControllers, projectId, ctrl);
     }
   },
 
   startFixedTopicAnalysis: async ({ projectId, queryClient, payload }) => {
-    candidateControllers.get(projectId)?.abort();
-    const ctrl = new AbortController();
-    candidateControllers.set(projectId, ctrl);
+    const ctrl = beginRequest(candidateControllers, projectId);
+    const isCurrent = () => ownsRequest(candidateControllers, projectId, ctrl);
     set((state) => ({
       candidateRunning: { ...state.candidateRunning, [projectId]: true },
     }));
 
     try {
       const res = await analyzeFixedTopic(projectId, payload, ctrl.signal);
-      if (candidateControllers.get(projectId) === ctrl) {
-        candidateControllers.delete(projectId);
-      }
+      if (!isCurrent()) return;
       set((state) => ({
         candidateRunning: { ...state.candidateRunning, [projectId]: false },
         lastFixedResult: { ...state.lastFixedResult, [projectId]: res },
       }));
+      if (!isCurrent()) return;
       void queryClient.invalidateQueries({ queryKey: qk.planningConfig(projectId) });
+      if (!isCurrent()) return;
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      if (!isCurrent()) return;
       useUiStore
         .getState()
         .pushToast(
@@ -165,14 +192,13 @@ export const usePlanningGenerationStore = create<PlanningGenerationState>((set) 
           'success',
         );
     } catch (err) {
-      if (candidateControllers.get(projectId) === ctrl) {
-        candidateControllers.delete(projectId);
-      }
+      if (!isCurrent()) return;
       set((state) => ({
         candidateRunning: { ...state.candidateRunning, [projectId]: false },
       }));
-      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (!isCurrent() || (err instanceof DOMException && err.name === 'AbortError')) return;
       const action = classifyApiError(err, { scene: 'planning' });
+      if (!isCurrent()) return;
       useUiStore
         .getState()
         .pushToast(
@@ -181,14 +207,13 @@ export const usePlanningGenerationStore = create<PlanningGenerationState>((set) 
             : '分析指定课题失败，请先补全老师指定的课题内容',
           'error',
         );
+    } finally {
+      finishRequest(candidateControllers, projectId, ctrl);
     }
   },
 
   stopCandidateGeneration: (projectId) => {
-    const ctrl = candidateControllers.get(projectId);
-    if (ctrl) {
-      ctrl.abort();
-      candidateControllers.delete(projectId);
+    if (retireRequest(candidateControllers, projectId)) {
       set((state) => ({
         candidateRunning: { ...state.candidateRunning, [projectId]: false },
       }));
@@ -203,26 +228,25 @@ export const usePlanningGenerationStore = create<PlanningGenerationState>((set) 
     unlocked,
     payload,
   }) => {
-    stageControllers.get(projectId)?.abort();
-    const ctrl = new AbortController();
-    stageControllers.set(projectId, ctrl);
+    const ctrl = beginRequest(stageControllers, projectId);
+    const isCurrent = () => ownsRequest(stageControllers, projectId, ctrl);
     set((state) => ({
       stageRunning: { ...state.stageRunning, [projectId]: true },
     }));
 
     try {
       const nextDrafts = await generatePlanningStages(projectId, payload, ctrl.signal);
-      if (stageControllers.get(projectId) === ctrl) {
-        stageControllers.delete(projectId);
-      }
+      if (!isCurrent()) return;
       const normalized = nextDrafts.map((d) => ({ ...d, deliverable: d.deliverable ?? '' }));
-      queryClient.setQueryData(qk.planningStagesDraft(projectId), normalized);
       set((state) => ({
         stageRunning: { ...state.stageRunning, [projectId]: false },
         generatedStageDrafts: { ...state.generatedStageDrafts, [projectId]: normalized },
         stageUnlockedFlag: { ...state.stageUnlockedFlag, [projectId]: Boolean(unlocked) },
       }));
+      if (!isCurrent()) return;
+      queryClient.setQueryData(qk.planningStagesDraft(projectId), normalized);
       const usedModel = normalized[0]?.ai_model || fallbackModelLabel || 'AI';
+      if (!isCurrent()) return;
       useUiStore
         .getState()
         .pushToast(
@@ -230,14 +254,13 @@ export const usePlanningGenerationStore = create<PlanningGenerationState>((set) 
           'success',
         );
     } catch (err) {
-      if (stageControllers.get(projectId) === ctrl) {
-        stageControllers.delete(projectId);
-      }
+      if (!isCurrent()) return;
       set((state) => ({
         stageRunning: { ...state.stageRunning, [projectId]: false },
       }));
-      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (!isCurrent() || (err instanceof DOMException && err.name === 'AbortError')) return;
       const action = classifyApiError(err, { scene: 'planning' });
+      if (!isCurrent()) return;
       useUiStore
         .getState()
         .pushToast(
@@ -246,14 +269,13 @@ export const usePlanningGenerationStore = create<PlanningGenerationState>((set) 
             : 'AI 生成阶段计划失败',
           'error',
         );
+    } finally {
+      finishRequest(stageControllers, projectId, ctrl);
     }
   },
 
   stopStageGeneration: (projectId) => {
-    const ctrl = stageControllers.get(projectId);
-    if (ctrl) {
-      ctrl.abort();
-      stageControllers.delete(projectId);
+    if (retireRequest(stageControllers, projectId)) {
       set((state) => ({
         stageRunning: { ...state.stageRunning, [projectId]: false },
       }));

@@ -631,51 +631,67 @@ func (s *ScheduleManager) GetSchedule(ctx context.Context, projectID string) (Sc
 	return s.GetScheduleWithScope(ctx, projectID, false)
 }
 
-func (s *ScheduleManager) GetScheduleWithScope(ctx context.Context, projectID string, onlySyncedExps bool) (ScheduleResponseDTO, error) {
-	state, err := readScheduleState(s.DB.WithContext(ctx), projectID)
-	if err != nil {
-		return ScheduleResponseDTO{}, err
+// decodeSyncedScheduleSnapshot distinguishes a shared empty list from a missing
+// or invalid snapshot. A mentor view must never substitute the live schedule.
+func decodeSyncedScheduleSnapshot(raw, projectID string) ([]model.PlanStage, bool) {
+	var stages []model.PlanStage
+	if err := json.Unmarshal([]byte(raw), &stages); err != nil || stages == nil {
+		return nil, false
 	}
+	for _, stage := range stages {
+		if strings.TrimSpace(stage.ID) == "" || (stage.ProjectID != "" && stage.ProjectID != projectID) {
+			return nil, false
+		}
+	}
+	return stages, true
+}
+
+func overlaySyncedStageDeliverables(stages, liveStages []model.PlanStage) {
+	// Only already shared stages are eligible. Each caller still filters
+	// individual items through the mentor-visible deliverable policy.
+	liveByID := make(map[string]string, len(liveStages))
+	for _, stage := range liveStages {
+		liveByID[stage.ID] = stage.DeliverablesJSON
+	}
+	for i := range stages {
+		if deliverables, ok := liveByID[stages[i].ID]; ok && strings.TrimSpace(deliverables) != "" {
+			stages[i].DeliverablesJSON = deliverables
+		}
+	}
+}
+
+func (s *ScheduleManager) GetScheduleWithScope(ctx context.Context, projectID string, onlySyncedExps bool) (ScheduleResponseDTO, error) {
+	db := s.DB.WithContext(ctx)
 	if onlySyncedExps {
 		var proj model.Project
-		if err := s.DB.WithContext(ctx).Where("id = ?", projectID).Take(&proj).Error; err != nil {
+		if err := db.Where("id = ?", projectID).Take(&proj).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ScheduleResponseDTO{}, NotFound("课题不存在")
 			}
 			return ScheduleResponseDTO{}, err
 		}
 		if !proj.ScheduleSyncedToMentor {
-			return ScheduleResponseDTO{
-				ProjectID:      projectID,
-				CurrentVersion: "",
-				Stages:         []PlanStageDTO{},
-			}, nil
+			return scheduleResponse(projectID, "", nil), nil
 		}
-		syncedStages := state.stages
-		if raw := strings.TrimSpace(proj.SyncedStagesJSON); raw != "" && raw != "[]" {
-			var snap []model.PlanStage
-			if uerr := json.Unmarshal([]byte(raw), &snap); uerr == nil {
-				// Overlay latest DeliverablesJSON from live stages so newly synced deliverables on already-synced stages appear without requiring full schedule re-sync.
-				liveByID := make(map[string]string, len(state.stages))
-				for _, ls := range state.stages {
-					liveByID[ls.ID] = ls.DeliverablesJSON
-				}
-				for i := range snap {
-					if dj, ok := liveByID[snap[i].ID]; ok && strings.TrimSpace(dj) != "" {
-						snap[i].DeliverablesJSON = dj
-					}
-				}
-				syncedStages = snap
+		stages, valid := decodeSyncedScheduleSnapshot(proj.SyncedStagesJSON, projectID)
+		if !valid {
+			return scheduleResponse(projectID, "", nil), nil
+		}
+		if len(stages) != 0 {
+			var liveStages []model.PlanStage
+			if err := db.Scopes(model.ScopeByProject(projectID)).Find(&liveStages).Error; err != nil {
+				return ScheduleResponseDTO{}, err
 			}
+			overlaySyncedStageDeliverables(stages, liveStages)
+			sortPlanStages(stages)
 		}
-		sortPlanStages(syncedStages)
-		ver := strings.TrimSpace(proj.ScheduleSyncedVersion)
-		if ver == "" {
-			ver = state.currentVersion()
-		}
-		resp := scheduleResponse(projectID, ver, syncedStages)
+		resp := scheduleResponse(projectID, strings.TrimSpace(proj.ScheduleSyncedVersion), stages)
 		s.hydrateScheduleVerification(ctx, projectID, &resp, true)
 		return resp, nil
+	}
+	state, err := readScheduleState(db, projectID)
+	if err != nil {
+		return ScheduleResponseDTO{}, err
 	}
 	sortPlanStages(state.stages)
 	resp := scheduleResponse(projectID, state.currentVersion(), state.stages)
@@ -2010,7 +2026,11 @@ func (s *ScheduleManager) SyncProgressToMentor(ctx context.Context, projectID st
 			return err
 		}
 		if input.SyncSchedule || (!proj.ScheduleSyncedToMentor && syncedFiles > 0 && len(state.stages) > 0) {
-			snapBytes, merr := json.Marshal(state.stages)
+			stages := state.stages
+			if stages == nil {
+				stages = []model.PlanStage{}
+			}
+			snapBytes, merr := json.Marshal(stages)
 			if merr != nil {
 				return merr
 			}
