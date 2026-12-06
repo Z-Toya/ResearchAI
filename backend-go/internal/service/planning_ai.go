@@ -129,13 +129,20 @@ type FixedTopicAnalysisResult struct {
 
 type GenerateStagesInput struct {
 	Prompt                      string `json:"prompt"`
+	StagePrompt                 string `json:"stage_prompt"`
 	TotalWeeks                  int    `json:"total_weeks"`
 	StageCount                  int    `json:"stage_count"`
+	StartDate                   string `json:"start_date"`
+	TargetDeadline              string `json:"target_deadline"`
+	WeeklyHours                 int    `json:"weekly_hours"`
+	TimePlanNote                string `json:"time_plan_note"`
+	ScheduleNotes               string `json:"schedule_notes"`
 	IncludePapers               *bool  `json:"include_papers"`
 	IncludeNotes                *bool  `json:"include_notes"`
 	IncludeQuickValidationPhase *bool  `json:"include_quick_validation_phase"`
 	Model                       string `json:"model"`            // selected model ID
 	ModelPreference             string `json:"model_preference"` // backward compatible
+	OnlyExisting                bool   `json:"only_existing"`
 	ForceRegenerate             bool   `json:"force_regenerate"`
 	ResetLocked                 bool   `json:"reset_locked"`
 }
@@ -790,6 +797,9 @@ func (p *PlanningManager) IdeateProjects(ctx context.Context, traceID string, in
 	)
 
 	raw, modelName, isSimulated, latencyMs, usage, llmErr := p.callPlanningModel(ctx, "", traceID, "project_ideate", selectedModel, tier, llmPrompt)
+	if ctx.Err() != nil {
+		return IdeateProjectsResult{}, ctx.Err()
+	}
 	if llmErr == nil {
 		var proposals []IdeatedProjectProposal
 		parsed := json.Unmarshal([]byte(extractJSONArray(raw)), &proposals) == nil && len(proposals) > 0
@@ -1281,6 +1291,9 @@ func (p *PlanningManager) GenerateCandidates(ctx context.Context, projectID, tra
 	}
 
 	raw, modelName, isSimulated, latencyMs, usage, llmErr := p.callPlanningModel(ctx, projectID, traceID, "planning_candidates_generate", selectedModel, tier, llmPrompt)
+	if ctx.Err() != nil {
+		return GenerateCandidatesResult{}, ctx.Err()
+	}
 	meta.LatencyMs = latencyMs
 	if llmErr == nil {
 		var env generatedCandidatesEnvelope
@@ -1738,6 +1751,9 @@ func (p *PlanningManager) AnalyzeFixedTopic(ctx context.Context, projectID, trac
 	}
 
 	raw, modelName, isSimulated, latencyMs, usage, llmErr := p.callPlanningModel(ctx, projectID, traceID, "planning_fixed_analysis", selectedModel, tier, llmPrompt)
+	if ctx.Err() != nil {
+		return FixedTopicAnalysisResult{}, ctx.Err()
+	}
 	meta.LatencyMs = latencyMs
 	parsedOK := false
 	if llmErr == nil {
@@ -2212,8 +2228,16 @@ func (p *PlanningManager) GenerateStageDrafts(ctx context.Context, projectID, tr
 }
 
 func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, traceID string, input GenerateStagesInput, pctx projectPlanningContext, userPrompt string) ([]PlanningStageDraftDTO, error) {
-	// Fast path for initial page load when the project already has stages and the user didn't request AI regeneration.
-	if !input.ForceRegenerate && !input.ResetLocked && userPrompt == "" && input.StageCount == 0 && input.TotalWeeks == 0 && len(pctx.Stages) > 0 {
+	if strings.TrimSpace(userPrompt) == "" && strings.TrimSpace(input.StagePrompt) != "" {
+		userPrompt = strings.TrimSpace(input.StagePrompt)
+	}
+	if strings.TrimSpace(input.TimePlanNote) == "" && strings.TrimSpace(input.ScheduleNotes) != "" {
+		input.TimePlanNote = strings.TrimSpace(input.ScheduleNotes)
+	}
+	if input.OnlyExisting {
+		if len(pctx.Stages) == 0 {
+			return []PlanningStageDraftDTO{}, nil
+		}
 		existingDrafts := buildTemplateStageDrafts(pctx.Project, pctx.Config, pctx.SelectedTitle, pctx.Stages)
 		for i := range existingDrafts {
 			existingDrafts[i].AISource = "existing"
@@ -2224,24 +2248,85 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 		}
 		return existingDrafts, nil
 	}
-	if p.Cfg.Profile == "production" && !input.ForceRegenerate && !input.ResetLocked && userPrompt == "" && input.StageCount == 0 && input.TotalWeeks == 0 {
+
+	var parsedStart, parsedEnd time.Time
+	hasStart, hasEnd := false, false
+	if s := strings.TrimSpace(input.StartDate); s != "" {
+		if t, err := time.Parse("2006-01-02", s); err == nil {
+			parsedStart, hasStart = t, true
+		} else {
+			return nil, BadRequest("计划开始日期格式无效，请选择正确的年-月-日")
+		}
+	}
+	if s := strings.TrimSpace(input.TargetDeadline); s != "" {
+		if t, err := time.Parse("2006-01-02", s); err == nil {
+			parsedEnd, hasEnd = t, true
+		} else {
+			return nil, BadRequest("目标截止日期格式无效，请选择正确的年-月-日")
+		}
+	}
+	if hasStart && hasEnd && parsedEnd.Before(parsedStart) {
+		return nil, BadRequest("目标截止日期不能早于计划开始日期")
+	}
+	hasTimeConstraint := hasStart || hasEnd || input.WeeklyHours > 0 || strings.TrimSpace(input.TimePlanNote) != ""
+
+	// Fast path for initial page load when the project already has stages and the user didn't request AI regeneration.
+	if !input.ForceRegenerate && !input.ResetLocked && userPrompt == "" && !hasTimeConstraint && input.StageCount == 0 && input.TotalWeeks == 0 && len(pctx.Stages) > 0 {
+		existingDrafts := buildTemplateStageDrafts(pctx.Project, pctx.Config, pctx.SelectedTitle, pctx.Stages)
+		for i := range existingDrafts {
+			existingDrafts[i].AISource = "existing"
+			existingDrafts[i].ContextSummary = pctx.ContextSummary
+			if existingDrafts[i].AcceptanceCriteria == nil {
+				existingDrafts[i].AcceptanceCriteria = inheritStageAcceptanceCriteria(existingDrafts[i], pctx, i)
+			}
+		}
+		return existingDrafts, nil
+	}
+	if p.Cfg.Profile == "production" && !input.ForceRegenerate && !input.ResetLocked && userPrompt == "" && !hasTimeConstraint && input.StageCount == 0 && input.TotalWeeks == 0 {
 		return []PlanningStageDraftDTO{}, nil
 	}
 
 	totalWeeks := input.TotalWeeks
+	if hasStart && hasEnd {
+		days := int(parsedEnd.Sub(parsedStart).Hours()/24) + 1
+		derivedWeeks := (days + 6) / 7
+		if derivedWeeks >= 2 {
+			totalWeeks = derivedWeeks
+		}
+	}
 	if totalWeeks <= 0 {
 		totalWeeks = 10
 	}
-	totalWeeks = clampInt(totalWeeks, 4, 24)
+	totalWeeks = clampInt(totalWeeks, 2, 52)
 
 	stageCount := input.StageCount
 	if stageCount <= 0 {
 		stageCount = 4
 	}
-	stageCount = clampInt(stageCount, 3, 6)
+	stageCount = clampInt(stageCount, 3, 8)
 
 	selectedModel, tier := p.resolveSelectedModel(input.Model, input.ModelPreference)
+	timePlanParts := make([]string, 0, 4)
+	if strings.TrimSpace(input.StartDate) != "" {
+		timePlanParts = append(timePlanParts, "计划起始日期："+strings.TrimSpace(input.StartDate))
+	}
+	if strings.TrimSpace(input.TargetDeadline) != "" {
+		timePlanParts = append(timePlanParts, "目标完成/节点日期："+strings.TrimSpace(input.TargetDeadline))
+	}
+	if input.WeeklyHours > 0 {
+		timePlanParts = append(timePlanParts, fmt.Sprintf("每周可投入科研工时：%d 小时/周", input.WeeklyHours))
+	}
+	if strings.TrimSpace(input.TimePlanNote) != "" {
+		timePlanParts = append(timePlanParts, "额外时间与节奏规划："+strings.TrimSpace(input.TimePlanNote))
+	}
 	extraReq := userPrompt
+	if len(timePlanParts) > 0 {
+		if extraReq != "" {
+			extraReq = extraReq + "\n时间规划约束：" + strings.Join(timePlanParts, "；")
+		} else {
+			extraReq = "时间规划约束：" + strings.Join(timePlanParts, "；")
+		}
+	}
 	if extraReq == "" {
 		extraReq = "请结合选定研究方向、当前算力/数据集条件、文献与实验笔记，生成循序渐进、可执行、可验收的阶段研究规划。"
 	}
@@ -2273,14 +2358,38 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 		methodBindingRule = fmt.Sprintf("\n- 【已选定具体实现方法限制】：本课题题目已锁定为「%s」，学生已选定采用「%s」来实现该项目（实现路线：%s）。所有阶段的排期必须严格围绕「如何搭建、对比验证并消融这套选定实现方法」来建立，不得偏离该实现方法！", pctx.SelectedTitle, pctx.SelectedMethodTitle, truncateRunes(pctx.SelectedMethodHow, 100))
 	}
 
+	hardUserConstraints := ""
+	{
+		var items []string
+		if hasStart && hasEnd {
+			items = append(items, fmt.Sprintf("起止日历区间固定为 %s 至 %s（共约 %d 周），请在 stage_label 与 work_milestones 中对齐对应周次与日期节奏", parsedStart.Format("2006-01-02"), parsedEnd.Format("2006-01-02"), totalWeeks))
+		} else if hasStart {
+			items = append(items, fmt.Sprintf("计划自 %s 启动推进", parsedStart.Format("2006-01-02")))
+		} else if hasEnd {
+			items = append(items, fmt.Sprintf("全部阶段须在目标截止日期 %s 前完成收敛验收", parsedEnd.Format("2006-01-02")))
+		}
+		if input.WeeklyHours > 0 {
+			items = append(items, fmt.Sprintf("每周可投入科研时长严格按 %d 小时/周评估单阶段工作量，禁止安排超出该工时负荷的任务密度", input.WeeklyHours))
+		}
+		if strings.TrimSpace(input.TimePlanNote) != "" {
+			items = append(items, fmt.Sprintf("必须将学生填写的额外时间节点与分配规划纳入对应阶段里程碑：「%s」", strings.TrimSpace(input.TimePlanNote)))
+		}
+		if userPrompt != "" {
+			items = append(items, fmt.Sprintf("必须落实学生填写的阶段任务具体要求：「%s」", userPrompt))
+		}
+		if len(items) > 0 {
+			hardUserConstraints = "\n- 【学生指定时间与阶段要求硬约束（必须逐条体现在生成结果中）】：" + strings.Join(items, "；")
+		}
+	}
+
 	llmPrompt := fmt.Sprintf(
 		`请严格紧扣以下研究生课题的「科研规划结论（做什么研究、怎么做研究、核心创新点与已核实文献）」，判断完成本课题所需的全部核心工作，并制定 %d 个循序渐进的阶段研究计划（总周期约 %d 周）。
 硬性排期限制：
 %s
-%s%s
+%s%s%s
 3. 排期必须严格承接科研规划已明确的主题与创新点，逐阶段回答「对应哪项规划目标（planning_basis）」、「阶段可行性验证/核对方式（quick_validation）」、「按周/半周拆分的细致工作进程（work_milestones，3条具体进程节点）」与「详细工作内容（detailed_work）」。
-4. 严格仅返回 JSON 数组，每项字段如下：`,
-		stageCount, totalWeeks, doneRule, phaseModeRule, methodBindingRule,
+4. week_range 字段请严格使用“第X—Y周”格式（不要在 week_range 内直接写年份数字），严格仅返回 JSON 数组，每项字段如下：`,
+		stageCount, totalWeeks, doneRule, phaseModeRule, methodBindingRule, hardUserConstraints,
 	) + fmt.Sprintf(`
 [
   {
@@ -2319,6 +2428,9 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 	)
 
 	raw, modelName, isSimulated, _, _, llmErr := p.callPlanningModel(ctx, projectID, traceID, "planning_stages", selectedModel, tier, llmPrompt)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if llmErr == nil {
 		var drafts []PlanningStageDraftDTO
 		parsedOK := json.Unmarshal([]byte(extractJSONArray(raw)), &drafts) == nil && len(drafts) > 0
@@ -2437,6 +2549,7 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 				}
 				drafts[i].AcceptanceCriteria = inheritStageAcceptanceCriteria(drafts[i], pctx, i)
 			}
+			enrichStageDraftsWithScheduleConstraints(drafts, parsedStart, hasStart, parsedEnd, hasEnd, input.WeeklyHours, input.TimePlanNote, userPrompt)
 			return drafts, nil
 		}
 	}
@@ -2445,7 +2558,7 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 	}
 
 	notice := formatFallbackReason(p.Cfg.Router.Mode, llmErr)
-	if !input.ForceRegenerate && !input.ResetLocked && userPrompt == "" && input.StageCount == 0 && input.TotalWeeks == 0 {
+	if !input.ForceRegenerate && !input.ResetLocked && userPrompt == "" && !hasTimeConstraint && input.StageCount == 0 && input.TotalWeeks == 0 {
 		fallback := buildTemplateStageDrafts(pctx.Project, pctx.Config, pctx.SelectedTitle, pctx.Stages)
 		ensureNonOverlappingDraftWeeks(fallback)
 		for i := range fallback {
@@ -2459,7 +2572,77 @@ func (p *PlanningManager) generateStageDrafts(ctx context.Context, projectID, tr
 	}
 	customFallback := buildCustomizedFallbackStageDrafts(pctx, input, notice)
 	ensureNonOverlappingDraftWeeks(customFallback)
+	enrichStageDraftsWithScheduleConstraints(customFallback, parsedStart, hasStart, parsedEnd, hasEnd, input.WeeklyHours, input.TimePlanNote, userPrompt)
 	return customFallback, nil
+}
+
+func enrichStageDraftsWithScheduleConstraints(
+	drafts []PlanningStageDraftDTO,
+	startDate time.Time,
+	hasStart bool,
+	endDate time.Time,
+	hasEnd bool,
+	weeklyHours int,
+	timePlanNote string,
+	stagePrompt string,
+) {
+	if len(drafts) == 0 {
+		return
+	}
+	noteTrim := strings.TrimSpace(timePlanNote)
+	promptTrim := strings.TrimSpace(stagePrompt)
+	for i := range drafts {
+		if drafts[i].Status == "done" {
+			continue
+		}
+		matches := draftWeekNumRe.FindAllString(drafts[i].WeekRange, 2)
+		startW, endW := i*2+1, i*2+2
+		if len(matches) >= 1 {
+			if v, err := strconv.Atoi(matches[0]); err == nil && v >= 1 {
+				startW, endW = v, v
+			}
+		}
+		if len(matches) >= 2 {
+			if v, err := strconv.Atoi(matches[1]); err == nil && v >= startW {
+				endW = v
+			}
+		}
+		if hasStart {
+			st := startDate.AddDate(0, 0, (startW-1)*7)
+			ed := startDate.AddDate(0, 0, endW*7-1)
+			if hasEnd && i == len(drafts)-1 {
+				ed = endDate
+			} else if hasEnd && ed.After(endDate) {
+				ed = endDate
+			}
+			calSpan := fmt.Sprintf("%s ~ %s", st.Format("2006-01-02"), ed.Format("2006-01-02"))
+			if !strings.Contains(drafts[i].StageLabel, "~") && !strings.Contains(drafts[i].StageLabel, st.Format("2006-01-02")) {
+				drafts[i].StageLabel = fmt.Sprintf("%s · %s", drafts[i].StageLabel, calSpan)
+			}
+			if !strings.Contains(drafts[i].PlanningBasis, calSpan) {
+				drafts[i].PlanningBasis = strings.TrimSpace(drafts[i].PlanningBasis) + fmt.Sprintf("（排期区间：%s）", calSpan)
+			}
+		} else if hasEnd && i == len(drafts)-1 {
+			deadlineNote := fmt.Sprintf("目标截止：%s", endDate.Format("2006-01-02"))
+			if !strings.Contains(drafts[i].PlanningBasis, endDate.Format("2006-01-02")) {
+				drafts[i].PlanningBasis = strings.TrimSpace(drafts[i].PlanningBasis) + fmt.Sprintf("（%s）", deadlineNote)
+			}
+		}
+		if weeklyHours > 0 && !strings.Contains(drafts[i].PlanningBasis, "小时") {
+			drafts[i].PlanningBasis = strings.TrimSpace(drafts[i].PlanningBasis) + fmt.Sprintf("（每周投入约 %d 小时）", weeklyHours)
+		}
+		if weeklyHours > 0 && !strings.Contains(drafts[i].DetailedWork, "小时") {
+			spanWeeks := max(1, endW-startW+1)
+			drafts[i].DetailedWork = strings.TrimSpace(drafts[i].DetailedWork) + fmt.Sprintf("（按每周 %d 小时投入测算，本阶段约 %d 学时科研工作量）", weeklyHours, weeklyHours*spanWeeks)
+		}
+		if noteTrim != "" && i == len(drafts)-1 && !strings.Contains(drafts[i].DetailedWork, noteTrim) && !strings.Contains(strings.Join(drafts[i].WorkMilestones, " "), noteTrim) {
+			drafts[i].WorkMilestones = append(drafts[i].WorkMilestones, "时间节点协同："+noteTrim)
+		}
+		if promptTrim != "" && i == 0 && !strings.Contains(drafts[i].PlanningBasis, promptTrim) && !strings.Contains(drafts[i].DetailedWork, promptTrim) {
+			drafts[i].PlanningBasis = strings.TrimSpace(drafts[i].PlanningBasis) + " · 落实阶段要求：" + truncateRunes(promptTrim, 80)
+		}
+		drafts[i].Description = drafts[i].DetailedWork
+	}
 }
 
 var draftWeekNumRe = regexp.MustCompile(`\d+`)

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 	"researchai/internal/config"
 	"researchai/internal/model"
@@ -196,21 +198,24 @@ func (m *MentorManager) loadSubmittedReports(ctx context.Context, projectID stri
 
 func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (MentorOverviewDTO, error) {
 	type projStudentRow struct {
-		ProjectID        string
-		ProjectName      string
-		MentorMode       string
-		CompletionPct    int
-		CurrentStageIdx  int
-		ResearchQuestion string
-		StudentID        string
-		StudentName      string
-		Grade            string
+		ProjectID              string
+		ProjectName            string
+		MentorMode             string
+		CompletionPct          int
+		CurrentStageIdx        int
+		ResearchQuestion       string
+		ScheduleSyncedToMentor bool
+		ScheduleSyncedVersion  string
+		SyncedStagesJSON       string
+		StudentID              string
+		StudentName            string
+		Grade                  string
 	}
 	var rows []projStudentRow
 	if err := m.DB.WithContext(ctx).
 		Table("projects AS p").
 		Joins("JOIN users u ON u.id = p.student_id").
-		Select("p.id AS project_id, p.name AS project_name, p.mentor_mode, p.completion_pct, p.current_stage_idx, p.research_question, u.id AS student_id, u.name AS student_name, u.grade").
+		Select("p.id AS project_id, p.name AS project_name, p.mentor_mode, p.completion_pct, p.current_stage_idx, p.research_question, p.schedule_synced_to_mentor, p.schedule_synced_version, p.synced_stages_json, u.id AS student_id, u.name AS student_name, u.grade").
 		Where("p.mentor_id = ?", mentorID).
 		Order("p.id").
 		Scan(&rows).Error; err != nil {
@@ -271,8 +276,27 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 			syncedExpSet[exp.ID] = true
 		}
 
+		var liveStages []model.PlanStage
+		_ = m.DB.WithContext(ctx).Scopes(model.ScopeByProject(r.ProjectID)).Find(&liveStages).Error
 		var stages []model.PlanStage
-		_ = m.DB.WithContext(ctx).Scopes(model.ScopeByProject(r.ProjectID)).Find(&stages).Error
+		if r.ScheduleSyncedToMentor {
+			stages = liveStages
+			if raw := strings.TrimSpace(r.SyncedStagesJSON); raw != "" && raw != "[]" {
+				var snap []model.PlanStage
+				if json.Unmarshal([]byte(raw), &snap) == nil {
+					liveDelivByID := make(map[string]string, len(liveStages))
+					for _, ls := range liveStages {
+						liveDelivByID[ls.ID] = ls.DeliverablesJSON
+					}
+					for i := range snap {
+						if dj, ok := liveDelivByID[snap[i].ID]; ok && strings.TrimSpace(dj) != "" {
+							snap[i].DeliverablesJSON = dj
+						}
+					}
+					stages = snap
+				}
+			}
+		}
 		sortPlanStages(stages)
 		stageFilesByStage := loadProjectStageFiles(m.DB.WithContext(ctx), r.ProjectID)
 		sharedNotes := sharedArchiveProgressNotes(syncedExps)
@@ -706,9 +730,31 @@ func (m *MentorManager) GetProjectInspect(ctx context.Context, projectID string)
 	if err != nil {
 		return MentorInspectDTO{}, err
 	}
-	versions, err := m.Schedule.listVersions(ctx, projectID, sharedArchiveProgressNotes(exps))
-	if err != nil {
-		return MentorInspectDTO{}, err
+	var versions []PlanVersionDTO
+	if proj.ScheduleSyncedToMentor {
+		allVers, verr := m.Schedule.listVersions(ctx, projectID, sharedArchiveProgressNotes(exps))
+		if verr != nil {
+			return MentorInspectDTO{}, verr
+		}
+		syncedVer := strings.TrimSpace(proj.ScheduleSyncedVersion)
+		if syncedVer == "" {
+			versions = allVers
+		} else {
+			smaj, smin, sok := parseScheduleVersionTag(syncedVer)
+			for _, v := range allVers {
+				if v.VersionTag == syncedVer {
+					versions = append(versions, v)
+					continue
+				}
+				if vmaj, vmin, vok := parseScheduleVersionTag(v.VersionTag); sok && vok {
+					if vmaj < smaj || (vmaj == smaj && vmin <= smin) {
+						versions = append(versions, v)
+					}
+				}
+			}
+		}
+	} else {
+		versions = []PlanVersionDTO{}
 	}
 	reps, err := m.loadSubmittedReports(ctx, projectID)
 	if err != nil {
@@ -1071,4 +1117,201 @@ func (m *MentorManager) ConfirmFeedback(ctx context.Context, projectID, feedback
 		CreatedAt:   fb.CreatedAt,
 		ConfirmedAt: strVal(fb.ConfirmedAt),
 	}, nil
+}
+
+type AddMentorStudentInput struct {
+	LoginName         string `json:"login_name"`
+	Name              string `json:"name"`
+	Password          string `json:"password,omitempty"`
+	Grade             string `json:"grade,omitempty"`
+	Major             string `json:"major,omitempty"`
+	ProjectName       string `json:"project_name,omitempty"`
+	MentorMode        string `json:"mentor_mode,omitempty"`
+	MentorTopicDetail string `json:"mentor_topic_detail,omitempty"`
+}
+
+type AddMentorStudentResultDTO struct {
+	StudentID         string `json:"student_id"`
+	LoginName         string `json:"login_name"`
+	StudentName       string `json:"student_name"`
+	Grade             string `json:"grade,omitempty"`
+	Major             string `json:"major,omitempty"`
+	ProjectID         string `json:"project_id"`
+	ProjectName       string `json:"project_name"`
+	CreatedNewAccount bool   `json:"created_new_account"`
+}
+
+func (m *MentorManager) AddMentorStudent(ctx context.Context, mentorID string, in AddMentorStudentInput) (AddMentorStudentResultDTO, error) {
+	loginName := strings.TrimSpace(in.LoginName)
+	name := strings.TrimSpace(in.Name)
+	if loginName == "" {
+		return AddMentorStudentResultDTO{}, BadRequest("请填写学生登录账号（如学号或拼音账号）")
+	}
+	if len(loginName) < 3 || len(loginName) > 48 {
+		return AddMentorStudentResultDTO{}, BadRequest("学生登录账号长度需在 3—48 个字符之间")
+	}
+	mode := strings.TrimSpace(in.MentorMode)
+	switch mode {
+	case "fixed", "scoped", "multiple", "open":
+	default:
+		mode = "open"
+	}
+	topicDetail := strings.TrimSpace(in.MentorTopicDetail)
+
+	var out AddMentorStudentResultDTO
+	err := m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var stu model.User
+		findErr := tx.Where("login_name = ?", loginName).Take(&stu).Error
+		createdNew := false
+
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			createdNew = true
+			pwd := strings.TrimSpace(in.Password)
+			if pwd == "" {
+				pwd = "123456"
+			}
+			if len(pwd) < 6 {
+				return BadRequest("初始登录密码长度不能少于 6 位")
+			}
+			hash, herr := bcrypt.GenerateFromPassword([]byte(pwd), bcrypt.DefaultCost)
+			if herr != nil {
+				return herr
+			}
+			if name == "" {
+				name = loginName
+			}
+			stu = model.User{
+				ID:           "stu-" + model.ID()[:10],
+				LoginName:    loginName,
+				PasswordHash: string(hash),
+				Name:         name,
+				Role:         "student",
+				Grade:        strings.TrimSpace(in.Grade),
+				Major:        strings.TrimSpace(in.Major),
+				AdvisorID:    &mentorID,
+				Onboarded:    false,
+			}
+			if err := tx.Create(&stu).Error; err != nil {
+				return err
+			}
+		} else if findErr != nil {
+			return findErr
+		} else {
+			if stu.Role != "student" {
+				return BadRequest("该账号不是学生身份，无法添加为指导学生")
+			}
+			updates := map[string]any{"advisor_id": mentorID}
+			if name != "" && stu.Name == stu.LoginName {
+				updates["name"] = name
+				stu.Name = name
+			}
+			if g := strings.TrimSpace(in.Grade); g != "" {
+				updates["grade"] = g
+				stu.Grade = g
+			}
+			if mj := strings.TrimSpace(in.Major); mj != "" {
+				updates["major"] = mj
+				stu.Major = mj
+			}
+			if err := tx.Model(&model.User{}).Where("id = ?", stu.ID).Updates(updates).Error; err != nil {
+				return err
+			}
+		}
+
+		// Check if student already has a project under this mentor or an unbound project we can bind.
+		var existingProj model.Project
+		projErr := tx.Where("student_id = ? AND mentor_id = ?", stu.ID, mentorID).Order("id ASC").Take(&existingProj).Error
+		if errors.Is(projErr, gorm.ErrRecordNotFound) {
+			var unboundProj model.Project
+			if uerr := tx.Where("student_id = ? AND (mentor_id IS NULL OR mentor_id = '')", stu.ID).Order("id ASC").Take(&unboundProj).Error; uerr == nil && strings.TrimSpace(in.ProjectName) == "" {
+				if err := tx.Model(&model.Project{}).Where("id = ?", unboundProj.ID).Updates(map[string]any{
+					"mentor_id":   mentorID,
+					"mentor_mode": mode,
+				}).Error; err != nil {
+					return err
+				}
+				if topicDetail != "" {
+					_ = tx.Model(&model.PlanningConfig{}).Where("project_id = ?", unboundProj.ID).Updates(map[string]any{
+						"mentor_mode":         mode,
+						"mentor_topic_detail": topicDetail,
+					}).Error
+				}
+				existingProj = unboundProj
+			} else {
+				pid := "proj-" + model.ID()[:10]
+				projName := strings.TrimSpace(in.ProjectName)
+				if projName == "" {
+					projName = stu.Name + "的科研课题空间"
+				}
+				rq := ""
+				if mode == "fixed" && topicDetail != "" {
+					rq = topicDetail
+				}
+				defaultHours := 20
+				existingProj = model.Project{
+					ID:               pid,
+					Code:             "课题 " + pid[5:11],
+					StudentID:        stu.ID,
+					MentorID:         &mentorID,
+					Name:             projName,
+					Field:            firstNonEmptyStr(stu.Major, "人工智能与计算机科学"),
+					GPUSpec:          "单卡 GPU (24GB)",
+					CareerGoal:       "算法工程与学术研究",
+					MentorMode:       mode,
+					ResearchQuestion: rq,
+					Status:           "active",
+				}
+				if err := tx.Create(&existingProj).Error; err != nil {
+					return err
+				}
+				cfg := model.PlanningConfig{
+					ID:                "config-" + pid,
+					ProjectID:         pid,
+					MentorMode:        mode,
+					MentorTopicDetail: topicDetail,
+					DegreeReq:         "硕士学位论文与实验复现验证",
+					GPUSpec:           existingProj.GPUSpec,
+					WeeklyHours:       &defaultHours,
+					DatasetsJSON:      "[]",
+					CareerGoal:        existingProj.CareerGoal,
+					SkillFocus:        "文献调研、方法实现与实验验证",
+				}
+				if err := tx.Create(&cfg).Error; err != nil {
+					return err
+				}
+			}
+		} else if projErr != nil {
+			return projErr
+		}
+
+		out = AddMentorStudentResultDTO{
+			StudentID:         stu.ID,
+			LoginName:         stu.LoginName,
+			StudentName:       stu.Name,
+			Grade:             stu.Grade,
+			Major:             stu.Major,
+			ProjectID:         existingProj.ID,
+			ProjectName:       existingProj.Name,
+			CreatedNewAccount: createdNew,
+		}
+		return nil
+	})
+	return out, err
+}
+
+func (m *MentorManager) RemoveMentorStudent(ctx context.Context, mentorID, studentID string) error {
+	sid := strings.TrimSpace(studentID)
+	if sid == "" {
+		return BadRequest("缺少学生标识")
+	}
+	return m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.Project{}).
+			Where("student_id = ? AND mentor_id = ?", sid, mentorID).
+			Update("mentor_id", nil).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.User{}).
+			Where("id = ? AND advisor_id = ?", sid, mentorID).
+			Update("advisor_id", nil).Error
+	})
 }

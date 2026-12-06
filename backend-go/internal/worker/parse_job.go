@@ -100,8 +100,20 @@ func (w *Worker) publish(ctx context.Context, paper model.Paper, parsed service.
 	return service.PublishParsedPaper(ctx, w.DB, paper, parsed.Pages, w.Now())
 }
 
+func sanitizeWorkerError(cause error) string {
+	if cause == nil {
+		return ""
+	}
+	raw := cause.Error()
+	lower := strings.ToLower(raw)
+	if strings.Contains(lower, "connection refused") || strings.Contains(lower, "dial tcp") || strings.Contains(lower, "http://") || strings.Contains(lower, "https://") {
+		return "PDF 深度解析服务暂未启动或连接超时，请确认检索解析服务正常后点击「重新解析」"
+	}
+	return raw
+}
+
 func (w *Worker) recordFailure(ctx context.Context, paper model.Paper, cause error) error {
-	message := []rune(cause.Error())
+	message := []rune(sanitizeWorkerError(cause))
 	if len(message) > 500 {
 		message = message[:500]
 	}

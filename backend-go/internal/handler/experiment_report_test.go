@@ -200,7 +200,9 @@ func TestArchiveMaterialSyncEditableScheduleAndMentorVisibility(t *testing.T) {
 		t.Fatalf("POST stage_files failed: %d %s", sfRR.Code, sfRR.Body.String())
 	}
 
-	// 5. Entering schedule does NOT share unsynced E03 or its archive deliverable summary/file with mentor yet!
+	_, sfCreated := decodeEnvelope[model.StageFile](t, sfRR)
+
+	// 5. Entering schedule or archiving stage_files does NOT auto-share unsynced E03 or unsynced stage_files with mentor!
 	dlBeforeSyncReq := httptest.NewRequest("GET", autoDeliv.FileURL, nil)
 	dlBeforeSyncReq.Header.Set("Authorization", "Bearer "+mentor)
 	dlBeforeSyncReq.Header.Set("X-Project-ID", "proj-a")
@@ -210,26 +212,31 @@ func TestArchiveMaterialSyncEditableScheduleAndMentorVisibility(t *testing.T) {
 		t.Fatalf("mentor must NOT download unsynced archive deliverable (%d): %q", dlBeforeSyncRR.Code, dlBeforeSyncRR.Body.String())
 	}
 	_, mInspBefore := decodeEnvelope[service.MentorInspectDTO](t, call("GET", "/projects/proj-a/mentor/experiments", "", mentor, "proj-a"))
-	sawStageFile := false
 	for _, st := range mInspBefore.Stages {
 		if st.TaskCode == "E03" {
 			for _, d := range st.Deliverables {
-				if d.SourceType == "archive" {
-					t.Fatalf("unsynced archive deliverable leaked to mentor inspect: %+v", d)
-				}
-				if d.Filename == "E03_stage_archive_chart.pdf" {
-					sawStageFile = true
+				if d.SourceType == "archive" || d.Filename == "E03_stage_archive_chart.pdf" {
+					t.Fatalf("unsynced deliverable leaked to mentor inspect before explicit upload: %+v", d)
 				}
 			}
 		}
 	}
-	if !sawStageFile {
-		t.Fatalf("expected #9 stage_files upload to appear in mentor stage deliverables")
-	}
 
-	// Once student shares E03 v1.0 via #9's POST /experiments/:eid/sync, mentor can inspect & download it!
-	if rShare := call("POST", "/projects/proj-a/experiments/"+autoDeliv.SourceExpID+"/sync", "{}", stu, "proj-a"); rShare.Code != 200 {
-		t.Fatalf("POST experiments/:eid/sync failed: %d %s", rShare.Code, rShare.Body)
+	// Once student explicitly selects and uploads schedule, stage_files, deliverables, and E03 experiment to mentor, mentor can inspect & download them!
+	_, syncStatusBefore := decodeEnvelope[service.MentorSyncOverviewDTO](t, call("GET", "/projects/proj-a/mentor-sync", "", stu, "proj-a"))
+	delivIDs := make([]string, 0, len(syncStatusBefore.StageFiles))
+	for _, item := range syncStatusBefore.StageFiles {
+		if item.SourceKind == "deliverable" {
+			delivIDs = append(delivIDs, item.ID)
+		}
+	}
+	if rMentorSync := call("POST", "/projects/proj-a/mentor-sync", jsonText(service.MentorSyncInput{
+		SyncSchedule:   true,
+		StageFileIDs:   []string{sfCreated.ID},
+		DeliverableIDs: delivIDs,
+		ExperimentIDs:  []string{autoDeliv.SourceExpID},
+	}), stu, "proj-a"); rMentorSync.Code != 200 {
+		t.Fatalf("POST /projects/proj-a/mentor-sync failed: %d %s", rMentorSync.Code, rMentorSync.Body)
 	}
 
 	dlReq := httptest.NewRequest("GET", autoDeliv.FileURL, nil)
@@ -336,6 +343,7 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 		!strings.Contains(studentHistory.Body.String(), metricText) {
 		t.Fatalf("student history should retain the private experiment summary and metric: %d %s", studentHistory.Code, studentHistory.Body)
 	}
+	// Before explicit schedule sync, mentor history still reflects only previously synced schedule versions (v2.0/v1.0) and hides E55's private summary/metrics.
 	inspectPath := "/projects/" + project + "/mentor/experiments"
 	mentorBefore := call("GET", inspectPath, "", mentor, project)
 	_, privateInspect := decodeEnvelope[service.MentorInspectDTO](t, mentorBefore)

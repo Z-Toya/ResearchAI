@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-const projectFields = "p.id,p.code,p.name,p.field,COALESCE(u.name,'') AS mentor_name,p.mentor_mode,p.completion_pct,p.gpu_spec,p.career_goal,p.current_stage_idx,p.research_question,(SELECT COUNT(*) FROM papers WHERE project_id=p.id AND parse_status NOT IN ('deleted','deleting')) AS paper_count,(SELECT COUNT(DISTINCT exp_code) FROM experiments WHERE project_id=p.id) AS experiment_count"
+const projectFields = "p.id,p.code,p.name,p.field,COALESCE(p.mentor_id,'') AS mentor_id,COALESCE(u.name,'') AS mentor_name,p.mentor_mode,p.completion_pct,p.gpu_spec,p.career_goal,p.current_stage_idx,p.research_question,(SELECT COUNT(*) FROM papers WHERE project_id=p.id AND parse_status NOT IN ('deleted','deleting')) AS paper_count,(SELECT COUNT(DISTINCT exp_code) FROM experiments WHERE project_id=p.id) AS experiment_count"
 
 func (a *API) summaries() *gorm.DB {
 	return a.DB.Table("projects AS p").Joins("LEFT JOIN users u ON u.id=p.mentor_id").Select(projectFields)
@@ -52,6 +52,7 @@ func (a *API) create(c *gin.Context) {
 		MentorMode        string                         `json:"mentor_mode"`
 		DegreeReq         string                         `json:"degree_req"`
 		SkillFocus        string                         `json:"skill_focus"`
+		MentorID          *string                        `json:"mentor_id"`
 		Datasets          []service.DatasetItem          `json:"datasets"`
 		InitialCandidates []service.CreateCandidateInput `json:"initial_candidates"`
 	}
@@ -80,8 +81,30 @@ func (a *API) create(c *gin.Context) {
 
 	id := model.ID()
 	u := middleware.Identity(c)
+	var explicitMentor any
+	hasExplicitMentor := b.MentorID != nil
+	if hasExplicitMentor {
+		mid := strings.TrimSpace(*b.MentorID)
+		if mid != "" {
+			mentor, ok := resolveMentorUser(a.DB, mid)
+			if !ok {
+				response.Fail(c, 404, 40401, "未找到该指导老师账户 ID，请核对导师账户 ID 或登录账号")
+				return
+			}
+			explicitMentor = mentor.ID
+		} else {
+			explicitMentor = nil
+		}
+	}
 	e := a.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(
+		if hasExplicitMentor {
+			if err := tx.Exec(
+				"INSERT INTO projects(id,code,student_id,mentor_id,name,field,gpu_spec,career_goal,mentor_mode,research_question) VALUES(?,?,?,?,?,?,?,?,?,?)",
+				id, "课题 "+id[:6], u.ID, explicitMentor, strings.TrimSpace(b.Name), strings.TrimSpace(b.Field), strings.TrimSpace(b.GPU), strings.TrimSpace(b.Goal), mode, strings.TrimSpace(b.Question),
+			).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Exec(
 			"INSERT INTO projects(id,code,student_id,mentor_id,name,field,gpu_spec,career_goal,mentor_mode,research_question) SELECT ?,?,?,advisor_id,?,?,?,?,?,? FROM users WHERE id=?",
 			id, "课题 "+id[:6], u.ID, strings.TrimSpace(b.Name), strings.TrimSpace(b.Field), strings.TrimSpace(b.GPU), strings.TrimSpace(b.Goal), mode, strings.TrimSpace(b.Question), u.ID,
 		).Error; err != nil {
@@ -124,6 +147,63 @@ func (a *API) create(c *gin.Context) {
 		return
 	}
 	response.Send(c, 201, 0, "ok", out[0])
+}
+
+func (a *API) updateProject(c *gin.Context) {
+	id := c.Param("id")
+	u := middleware.Identity(c)
+	var b struct {
+		Name     *string `json:"name"`
+		Field    *string `json:"field"`
+		MentorID *string `json:"mentor_id"`
+	}
+	if c.ShouldBindJSON(&b) != nil {
+		bad(c)
+		return
+	}
+	var proj model.Project
+	if err := a.DB.Where("id = ? AND student_id = ?", id, u.ID).Take(&proj).Error; err != nil {
+		missing(c)
+		return
+	}
+	updates := map[string]any{}
+	if b.Name != nil {
+		trimmed := strings.TrimSpace(*b.Name)
+		if trimmed == "" {
+			response.Fail(c, 400, 40001, "课题名称不能为空")
+			return
+		}
+		updates["name"] = trimmed
+	}
+	if b.Field != nil {
+		updates["field"] = strings.TrimSpace(*b.Field)
+	}
+	if b.MentorID != nil {
+		mid := strings.TrimSpace(*b.MentorID)
+		if mid == "" {
+			updates["mentor_id"] = nil
+		} else {
+			mentor, ok := resolveMentorUser(a.DB, mid)
+			if !ok {
+				response.Fail(c, 404, 40401, "未找到该指导老师账户 ID，请核对导师账户 ID 或登录账号")
+				return
+			}
+			updates["mentor_id"] = mentor.ID
+			_ = a.DB.Model(&model.User{}).Where("id = ?", u.ID).Update("advisor_id", mentor.ID).Error
+		}
+	}
+	if len(updates) > 0 {
+		if err := a.DB.Model(&model.Project{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			dbError(c)
+			return
+		}
+	}
+	out, e := rows(a.summaries().Where("p.id = ?", id))
+	if e != nil || len(out) != 1 {
+		dbError(c)
+		return
+	}
+	response.OK(c, out[0])
 }
 
 func (a *API) deleteProject(c *gin.Context) {
@@ -292,7 +372,7 @@ func (a *API) overview(c *gin.Context) {
 	response.OK(c, p)
 }
 func (a *API) paperQuery(c *gin.Context) *gorm.DB {
-	return a.DB.Table("papers").Where("project_id=? AND parse_status NOT IN ('deleted','deleting')", c.Param("id")).Select("id,code,title,authors,year,venue,category,parse_status,page_count,dataset_info,compute_info,focus,limitation,last_error,index_version,is_sample, (file_path IS NOT NULL AND file_path <> '') AS has_file")
+	return a.DB.Table("papers").Where("project_id=? AND parse_status NOT IN ('deleted','deleting')", c.Param("id")).Select("id,code,title,authors,year,venue,category,parse_status,page_count,dataset_info,compute_info,focus,limitation,last_error,index_version,is_sample,source_url, (file_path IS NOT NULL AND file_path <> '') AS has_file")
 }
 func (a *API) legacyPapers(c *gin.Context) {
 	v, e := rows(a.paperQuery(c).Order("code"))

@@ -164,6 +164,20 @@ func TestEvidenceLinksInheritanceVersionDiffAndMentorAcceptance(t *testing.T) {
 		t.Fatalf("student should see linked local experiment on E09: %+v", stuE09)
 	}
 
+	// Before student explicitly uploads revised schedule to mentor, mentor stays on the prior synced snapshot and MUST NOT see unsynced E09!
+	inspectUnsyncedSched := call("GET", "/projects/"+project+"/mentor/experiments", "", mentor, project)
+	_, mUnsyncedSched := decodeEnvelope[service.MentorInspectDTO](t, inspectUnsyncedSched)
+	for _, st := range mUnsyncedSched.Stages {
+		if st.TaskCode == "E09" || st.TaskCode == "E10" {
+			t.Fatalf("mentor must NOT see unsynced schedule edits before explicit upload: %+v", st)
+		}
+	}
+
+	// Student explicitly uploads schedule only (without uploading draft experiment exp-e09-draft).
+	if syncSchedRes := call("POST", "/projects/"+project+"/mentor-sync", `{"sync_schedule":true}`, student, project); syncSchedRes.Code != 200 {
+		t.Fatalf("POST mentor-sync schedule failed: %d %s", syncSchedRes.Code, syncSchedRes.Body)
+	}
+
 	inspectBeforeSync := call("GET", "/projects/"+project+"/mentor/experiments", "", mentor, project)
 	if inspectBeforeSync.Code != 200 {
 		t.Fatalf("mentor inspect failed: %d %s", inspectBeforeSync.Code, inspectBeforeSync.Body)

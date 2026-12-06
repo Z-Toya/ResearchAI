@@ -157,12 +157,26 @@ func TestStageFiles_UploadListDownloadDelete(t *testing.T) {
 		t.Fatal("file not stored:", err)
 	}
 
+	// Before student explicitly uploads stage_files to mentor, mentor list is empty and download returns 404.
 	rr = env.call("GET", base, "", env.menTok, "")
-	if rr.Code != 200 || !strings.Contains(rr.Body.String(), "对照结果.xlsx") {
-		t.Fatalf("mentor list: %d %s", rr.Code, rr.Body.String())
+	if rr.Code != 200 || strings.Contains(rr.Body.String(), "对照结果.xlsx") {
+		t.Fatalf("unsynced stage_file must NOT appear in mentor list before explicit sync: %d %s", rr.Code, rr.Body.String())
+	}
+	path := base + "/" + file.ID
+	if rr = env.call("GET", path, "", env.menTok, ""); rr.Code != 404 {
+		t.Fatalf("unsynced stage_file download must be 404 for mentor: %d", rr.Code)
 	}
 
-	path := base + "/" + file.ID
+	// Student explicitly selects and uploads this stage_file to mentor.
+	if rr = env.call("POST", "/projects/proj-a/mentor-sync", `{"stage_file_ids":["`+file.ID+`"]}`, env.stuTok, "proj-a"); rr.Code != 200 {
+		t.Fatalf("mentor-sync failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = env.call("GET", base, "", env.menTok, "")
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), "对照结果.xlsx") {
+		t.Fatalf("mentor list after explicit sync: %d %s", rr.Code, rr.Body.String())
+	}
+
 	rr = env.call("GET", path, "", env.menTok, "")
 	if rr.Code != 200 || rr.Body.String() != "stage result content" {
 		t.Fatalf("download: %d %q", rr.Code, rr.Body.String())
@@ -191,5 +205,79 @@ func TestStageFiles_UploadListDownloadDelete(t *testing.T) {
 	}
 	if rr = env.call("DELETE", path, "", env.stuTok, ""); rr.Code != 404 {
 		t.Fatalf("second delete: %d", rr.Code)
+	}
+
+	// Regression 1: arbitrarily long academic PDF filenames (> 280 chars) keep 100% of their original name with zero character truncation, upload >= 40MB cleanly, and download/delete properly.
+	ultraLongPDFName := strings.Repeat("Deep Reinforcement Learning-Empowered Dynamic Scheduling in Cyber Physical Systems ", 3) + "Case Study on Distributed Generation Systems.pdf"
+	var bigBuf bytes.Buffer
+	mw := multipart.NewWriter(&bigBuf)
+	fw, err := mw.CreateFormFile("file", ultraLongPDFName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pdfPayload := append([]byte("%PDF-1.4\n"), bytes.Repeat([]byte("A"), 40<<20)...)
+	if _, err = fw.Write(pdfPayload); err != nil {
+		t.Fatal(err)
+	}
+	longNote := strings.Repeat("详细实验成果说明无字符限制验证；", 40)
+	_ = mw.WriteField("note", longNote)
+	_ = mw.Close()
+	bigReq := httptest.NewRequest("POST", "/api/v1"+base, &bigBuf)
+	bigReq.Header.Set("Content-Type", mw.FormDataContentType())
+	bigReq.Header.Set("Authorization", "Bearer "+env.stuTok)
+	rrBig := httptest.NewRecorder()
+	env.srv.ServeHTTP(rrBig, bigReq)
+	if rrBig.Code != 201 {
+		t.Fatalf("expected 201 uploading 40MB ultra-long-filename PDF, got %d %s", rrBig.Code, rrBig.Body.String())
+	}
+	_, bigFile := decodeEnvelope[struct {
+		ID       string `json:"id"`
+		FileName string `json:"file_name"`
+		Note     string `json:"note"`
+		Size     int64  `json:"size_bytes"`
+	}](t, rrBig)
+	if bigFile.FileName != ultraLongPDFName || bigFile.Note != longNote || bigFile.Size != int64(len(pdfPayload)) {
+		t.Fatalf("expected full untruncated filename & note and exact size, got %+v", bigFile)
+	}
+	if rrDl := env.call("GET", base+"/"+bigFile.ID, "", env.stuTok, ""); rrDl.Code != 200 || rrDl.Body.Len() != len(pdfPayload) {
+		t.Fatalf("expected 200 downloading compact-path ultra-long PDF, got %d len=%d", rrDl.Code, rrDl.Body.Len())
+	}
+
+	// Regression 2: multi-file batch upload via 'files' field (<= 10 files, <= 100MB total) & >10 files rejection.
+	buildStageBatchReq := func(count int) *httptest.ResponseRecorder {
+		var b bytes.Buffer
+		w := multipart.NewWriter(&b)
+		for i := 0; i < count; i++ {
+			part, pErr := w.CreateFormFile("files", "batch_item_"+strings.Repeat("x", 150)+"_"+string(rune('a'+i))+".pdf")
+			if pErr != nil {
+				t.Fatal(pErr)
+			}
+			_, _ = part.Write([]byte("%PDF-1.4\nbatch content"))
+		}
+		_ = w.WriteField("note", "批量导入阶段成果")
+		_ = w.Close()
+		r := httptest.NewRequest("POST", "/api/v1"+base, &b)
+		r.Header.Set("Content-Type", w.FormDataContentType())
+		r.Header.Set("Authorization", "Bearer "+env.stuTok)
+		rec := httptest.NewRecorder()
+		env.srv.ServeHTTP(rec, r)
+		return rec
+	}
+	if rrTooMany := buildStageBatchReq(11); rrTooMany.Code != 400 {
+		t.Fatalf("expected 400 when batch importing >10 stage files, got %d %s", rrTooMany.Code, rrTooMany.Body.String())
+	}
+	rrBatchOK := buildStageBatchReq(3)
+	if rrBatchOK.Code != 201 {
+		t.Fatalf("expected 201 on 3-file batch import, got %d %s", rrBatchOK.Code, rrBatchOK.Body.String())
+	}
+	_, batchData := decodeEnvelope[struct {
+		UploadedCount int `json:"uploaded_count"`
+		Files         []struct {
+			ID       string `json:"id"`
+			FileName string `json:"file_name"`
+		} `json:"files"`
+	}](t, rrBatchOK)
+	if batchData.UploadedCount != 3 || len(batchData.Files) != 3 || !strings.HasSuffix(batchData.Files[0].FileName, ".pdf") {
+		t.Fatalf("unexpected batch upload response: %+v", batchData)
 	}
 }

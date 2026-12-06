@@ -72,3 +72,35 @@ func (a *API) submitReport(c *gin.Context) {
 	}
 	response.OK(c, item)
 }
+
+func (a *API) freezeReport(c *gin.Context) {
+	var body service.SubmitReportInput
+	if err := c.ShouldBindJSON(&body); err != nil && err != io.EOF {
+		bad(c)
+		return
+	}
+	item, err := a.Reports.FreezeReport(c.Request.Context(), c.Param("id"), c.Param("rid"), body)
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	response.OK(c, item)
+}
+
+func (a *API) unfreezeReport(c *gin.Context) {
+	item, err := a.Reports.UnfreezeReport(c.Request.Context(), c.Param("id"), c.Param("rid"))
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	response.OK(c, item)
+}
+
+func (a *API) syncReport(c *gin.Context) {
+	item, err := a.Reports.SyncReportToMentor(c.Request.Context(), c.Param("id"), c.Param("rid"))
+	if err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	response.OK(c, item)
+}

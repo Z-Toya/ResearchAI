@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -70,9 +71,76 @@ func (s *PaperLibrary) MarkDeleting(ctx context.Context, project, paper string) 
 		if result.Error != nil {
 			return result.Error
 		}
+		if err := cleanupPaperNotesAndAnnotations(tx, project, record.ID, record.Code); err != nil {
+			return err
+		}
 		return tx.Where("project_id=? AND paper_id=?", project, paper).Delete(&model.ChapterCache{}).Error
 	})
 	return status, err
+}
+
+func cleanupPaperNotesAndAnnotations(tx *gorm.DB, projectID, paperID, paperCode string) error {
+	if err := tx.Where("project_id = ? AND paper_id = ?", projectID, paperID).Delete(&model.Annotation{}).Error; err != nil {
+		return err
+	}
+	var notes []model.Note
+	if err := tx.Where("project_id = ?", projectID).Find(&notes).Error; err != nil {
+		return err
+	}
+	codeTrim := strings.TrimSpace(paperCode)
+	anchorPrefix := "[[paper:" + paperID + ":"
+	barePrefix := "paper:" + paperID + ":"
+
+	refMatchesPaper := func(ref string) bool {
+		r := strings.TrimSpace(ref)
+		if r == "" {
+			return false
+		}
+		if strings.Contains(r, anchorPrefix) || strings.HasPrefix(r, barePrefix) || r == paperID {
+			return true
+		}
+		if codeTrim != "" {
+			if r == codeTrim || strings.HasPrefix(r, codeTrim+" ") || strings.HasPrefix(r, codeTrim+"p.") || strings.Contains(r, "|"+codeTrim) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, n := range notes {
+		var refs []string
+		_ = json.Unmarshal([]byte(n.PaperRefsJSON), &refs)
+		matchedInRefs := false
+		keptRefs := make([]string, 0, len(refs))
+		for _, r := range refs {
+			if refMatchesPaper(r) {
+				matchedInRefs = true
+				continue
+			}
+			keptRefs = append(keptRefs, r)
+		}
+		contentCombined := n.Goal + "\n" + n.Setup + "\n" + n.Observation + "\n" + n.NextStep
+		matchedInBody := strings.Contains(contentCombined, anchorPrefix) ||
+			(codeTrim != "" && n.NoteType == "reading" && len(refs) == 0 && strings.Contains(n.Title+" "+contentCombined, codeTrim))
+
+		if matchedInRefs {
+			if len(keptRefs) == 0 {
+				if err := tx.Where("project_id = ? AND id = ?", projectID, n.ID).Delete(&model.Note{}).Error; err != nil {
+					return err
+				}
+			} else {
+				encoded, _ := json.Marshal(keptRefs)
+				if err := tx.Model(&model.Note{}).Where("project_id = ? AND id = ?", projectID, n.ID).Update("paper_refs_json", string(encoded)).Error; err != nil {
+					return err
+				}
+			}
+		} else if matchedInBody && len(refs) == 0 {
+			if err := tx.Where("project_id = ? AND id = ?", projectID, n.ID).Delete(&model.Note{}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // RemoveOriginal accepts only server-owned filenames, including during deletion retries.

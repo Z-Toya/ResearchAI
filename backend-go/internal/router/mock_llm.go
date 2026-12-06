@@ -18,6 +18,7 @@ import (
 // ModelInfo describes a selectable AI model exposed to the frontend studio.
 type ModelInfo struct {
 	ID        string `json:"id"`
+	ModelName string `json:"model_name"`
 	Label     string `json:"label"`
 	Provider  string `json:"provider"`
 	Tier      string `json:"tier"`
@@ -193,11 +194,14 @@ func AvailableModels(cfg config.Config) []ModelInfo {
 			}
 		}
 		info := ModelInfo{
-			ID: p.ID, Label: p.Label, Provider: p.Provider, Tier: p.Tier, Specialty: p.Specialty,
+			ID: p.ID, ModelName: p.ID, Label: p.Label, Provider: p.Provider, Tier: p.Tier, Specialty: p.Specialty,
 			Mode: "simulated", Endpoint: MockChatEndpointPath,
 		}
 		if ep, ok := resolveLiveEndpoint(cfg, p.ID, p.Tier); ok {
 			info.Mode, info.Provider, info.Endpoint = "live", ep.Provider, ""
+			if ep.Model != "" {
+				info.ModelName = ep.Model
+			}
 			if ep.Model != "" && !strings.EqualFold(ep.Model, p.ID) {
 				info.Label = p.Label + " · " + ep.Model
 			}
@@ -224,6 +228,11 @@ func AvailableModels(cfg config.Config) []ModelInfo {
 		out[defaultIndex].IsDefault = true
 	}
 	return out
+}
+
+// ResolveLiveModel resolves an explicit model ID or model name against live router configuration.
+func ResolveLiveModel(cfg config.Config, modelID, tier string) (config.Endpoint, bool) {
+	return resolveLiveEndpoint(cfg, modelID, tier)
 }
 
 func resolveLiveEndpoint(cfg config.Config, modelID, tier string) (config.Endpoint, bool) {

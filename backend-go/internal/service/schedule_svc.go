@@ -24,32 +24,36 @@ func PlanningNotReady(msg string) error {
 }
 
 type StageDeliverableDTO struct {
-	ID          string `json:"id"`
-	StageID     string `json:"stage_id"`
-	Filename    string `json:"filename"`
-	MimeType    string `json:"mime_type"`
-	SizeBytes   int64  `json:"size_bytes"`
-	Note        string `json:"note,omitempty"`
-	TextExcerpt string `json:"text_excerpt,omitempty"`
-	SourceType  string `json:"source_type,omitempty"`
-	SourceExpID string `json:"source_exp_id,omitempty"`
-	VersionTag  string `json:"version_tag,omitempty"`
-	UploadedAt  string `json:"uploaded_at"`
-	FileURL     string `json:"file_url"`
+	ID             string `json:"id"`
+	StageID        string `json:"stage_id"`
+	Filename       string `json:"filename"`
+	MimeType       string `json:"mime_type"`
+	SizeBytes      int64  `json:"size_bytes"`
+	Note           string `json:"note,omitempty"`
+	TextExcerpt    string `json:"text_excerpt,omitempty"`
+	SourceType     string `json:"source_type,omitempty"`
+	SourceExpID    string `json:"source_exp_id,omitempty"`
+	VersionTag     string `json:"version_tag,omitempty"`
+	SyncedToMentor bool   `json:"synced_to_mentor"`
+	SyncedAt       string `json:"synced_at,omitempty"`
+	UploadedAt     string `json:"uploaded_at"`
+	FileURL        string `json:"file_url"`
 }
 
 type storedDeliverable struct {
-	ID          string `json:"id"`
-	Filename    string `json:"filename"`
-	MimeType    string `json:"mime_type"`
-	SizeBytes   int64  `json:"size_bytes"`
-	Note        string `json:"note,omitempty"`
-	TextExcerpt string `json:"text_excerpt,omitempty"`
-	SourceType  string `json:"source_type,omitempty"`
-	SourceExpID string `json:"source_exp_id,omitempty"`
-	VersionTag  string `json:"version_tag,omitempty"`
-	StorageName string `json:"storage_name"`
-	UploadedAt  string `json:"uploaded_at"`
+	ID             string `json:"id"`
+	Filename       string `json:"filename"`
+	MimeType       string `json:"mime_type"`
+	SizeBytes      int64  `json:"size_bytes"`
+	Note           string `json:"note,omitempty"`
+	TextExcerpt    string `json:"text_excerpt,omitempty"`
+	SourceType     string `json:"source_type,omitempty"`
+	SourceExpID    string `json:"source_exp_id,omitempty"`
+	VersionTag     string `json:"version_tag,omitempty"`
+	SyncedToMentor bool   `json:"synced_to_mentor,omitempty"`
+	SyncedAt       string `json:"synced_at,omitempty"`
+	StorageName    string `json:"storage_name"`
+	UploadedAt     string `json:"uploaded_at"`
 }
 
 type LinkedExperimentRefDTO struct {
@@ -383,18 +387,20 @@ func parseStageDeliverables(projectID, stageID, raw string) []StageDeliverableDT
 			srcType = "upload"
 		}
 		out = append(out, StageDeliverableDTO{
-			ID:          it.ID,
-			StageID:     stageID,
-			Filename:    it.Filename,
-			MimeType:    it.MimeType,
-			SizeBytes:   it.SizeBytes,
-			Note:        it.Note,
-			TextExcerpt: it.TextExcerpt,
-			SourceType:  srcType,
-			SourceExpID: it.SourceExpID,
-			VersionTag:  it.VersionTag,
-			UploadedAt:  it.UploadedAt,
-			FileURL:     fmt.Sprintf("/api/v1/projects/%s/stages/%s/deliverables/%s/file", projectID, stageID, it.ID),
+			ID:             it.ID,
+			StageID:        stageID,
+			Filename:       it.Filename,
+			MimeType:       it.MimeType,
+			SizeBytes:      it.SizeBytes,
+			Note:           it.Note,
+			TextExcerpt:    it.TextExcerpt,
+			SourceType:     srcType,
+			SourceExpID:    it.SourceExpID,
+			VersionTag:     it.VersionTag,
+			SyncedToMentor: it.SyncedToMentor,
+			SyncedAt:       it.SyncedAt,
+			UploadedAt:     it.UploadedAt,
+			FileURL:        fmt.Sprintf("/api/v1/projects/%s/stages/%s/deliverables/%s/file", projectID, stageID, it.ID),
 		})
 	}
 	return out
@@ -630,9 +636,50 @@ func (s *ScheduleManager) GetScheduleWithScope(ctx context.Context, projectID st
 	if err != nil {
 		return ScheduleResponseDTO{}, err
 	}
+	if onlySyncedExps {
+		var proj model.Project
+		if err := s.DB.WithContext(ctx).Where("id = ?", projectID).Take(&proj).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ScheduleResponseDTO{}, NotFound("课题不存在")
+			}
+			return ScheduleResponseDTO{}, err
+		}
+		if !proj.ScheduleSyncedToMentor {
+			return ScheduleResponseDTO{
+				ProjectID:      projectID,
+				CurrentVersion: "",
+				Stages:         []PlanStageDTO{},
+			}, nil
+		}
+		syncedStages := state.stages
+		if raw := strings.TrimSpace(proj.SyncedStagesJSON); raw != "" && raw != "[]" {
+			var snap []model.PlanStage
+			if uerr := json.Unmarshal([]byte(raw), &snap); uerr == nil {
+				// Overlay latest DeliverablesJSON from live stages so newly synced deliverables on already-synced stages appear without requiring full schedule re-sync.
+				liveByID := make(map[string]string, len(state.stages))
+				for _, ls := range state.stages {
+					liveByID[ls.ID] = ls.DeliverablesJSON
+				}
+				for i := range snap {
+					if dj, ok := liveByID[snap[i].ID]; ok && strings.TrimSpace(dj) != "" {
+						snap[i].DeliverablesJSON = dj
+					}
+				}
+				syncedStages = snap
+			}
+		}
+		sortPlanStages(syncedStages)
+		ver := strings.TrimSpace(proj.ScheduleSyncedVersion)
+		if ver == "" {
+			ver = state.currentVersion()
+		}
+		resp := scheduleResponse(projectID, ver, syncedStages)
+		s.hydrateScheduleVerification(ctx, projectID, &resp, true)
+		return resp, nil
+	}
 	sortPlanStages(state.stages)
 	resp := scheduleResponse(projectID, state.currentVersion(), state.stages)
-	s.hydrateScheduleVerification(ctx, projectID, &resp, onlySyncedExps)
+	s.hydrateScheduleVerification(ctx, projectID, &resp, false)
 	return resp, nil
 }
 
@@ -1335,7 +1382,7 @@ func saveSourceTask(tx *gorm.DB, projectID string, state scheduleState, payload 
 	return taskID, nil
 }
 
-const maxDeliverableBytes = 32 * 1024 * 1024
+const maxDeliverableBytes = 100 * 1024 * 1024
 
 var allowedDeliverableExts = map[string]bool{
 	".pdf": true, ".md": true, ".txt": true, ".csv": true, ".tsv": true, ".json": true,
@@ -1391,15 +1438,8 @@ func sanitizeDeliverableFilename(name string) (string, string, error) {
 		}
 	}
 	safe := strings.TrimSpace(cleaned.String())
-	runes := []rune(safe)
-	if len(runes) > 120 {
-		ext := filepath.Ext(safe)
-		extRunes := []rune(ext)
-		keep := 120 - len(extRunes)
-		if keep < 8 {
-			keep = 8
-		}
-		safe = string(runes[:keep]) + ext
+	if safe == "" || safe == "." || safe == ".." {
+		return "", "", BadRequest("成果文件名无效")
 	}
 	ext := strings.ToLower(filepath.Ext(safe))
 	if !allowedDeliverableExts[ext] {
@@ -1439,16 +1479,13 @@ func (s *ScheduleManager) UploadDeliverableWithMeta(ctx context.Context, project
 		return PlanStageDTO{}, StageDeliverableDTO{}, BadRequest("上传的成果文件内容为空")
 	}
 	if len(content) > maxDeliverableBytes {
-		return PlanStageDTO{}, StageDeliverableDTO{}, BadRequest("单个阶段成果文件不能超过 32MB")
+		return PlanStageDTO{}, StageDeliverableDTO{}, BadRequest("单次导入阶段成果文件不能超过 100MB")
 	}
 	safeName, ext, err := sanitizeDeliverableFilename(filename)
 	if err != nil {
 		return PlanStageDTO{}, StageDeliverableDTO{}, err
 	}
 	note = strings.TrimSpace(note)
-	if len([]rune(note)) > 300 {
-		note = string([]rune(note)[:300])
-	}
 	if strings.TrimSpace(mimeType) == "" {
 		mimeType = "application/octet-stream"
 	}
@@ -1580,16 +1617,22 @@ func loadProjectStageFiles(db *gorm.DB, projectID string) map[string][]StageDeli
 		return out
 	}
 	for _, sf := range rows {
+		syncedAt := ""
+		if sf.SyncedAt != nil {
+			syncedAt = *sf.SyncedAt
+		}
 		out[sf.StageID] = append(out[sf.StageID], StageDeliverableDTO{
-			ID:         sf.ID,
-			StageID:    sf.StageID,
-			Filename:   sf.FileName,
-			MimeType:   sf.MimeType,
-			SizeBytes:  sf.SizeBytes,
-			Note:       sf.Note,
-			SourceType: "upload",
-			UploadedAt: sf.CreatedAt,
-			FileURL:    fmt.Sprintf("/api/v1/projects/%s/schedule/stages/%s/files/%s", sf.ProjectID, sf.StageID, sf.ID),
+			ID:             sf.ID,
+			StageID:        sf.StageID,
+			Filename:       sf.FileName,
+			MimeType:       sf.MimeType,
+			SizeBytes:      sf.SizeBytes,
+			Note:           sf.Note,
+			SourceType:     "upload",
+			SyncedToMentor: sf.SyncedToMentor,
+			SyncedAt:       syncedAt,
+			UploadedAt:     sf.CreatedAt,
+			FileURL:        fmt.Sprintf("/api/v1/projects/%s/schedule/stages/%s/files/%s", sf.ProjectID, sf.StageID, sf.ID),
 		})
 	}
 	return out
@@ -1630,10 +1673,13 @@ func filterDeliverablesForScope(delivs []StageDeliverableDTO, onlySyncedExps boo
 	for _, d := range delivs {
 		expID := strings.TrimSpace(d.SourceExpID)
 		if d.SourceType == "archive" || expID != "" {
-			if expID == "" || !syncedExpIDs[expID] {
+			if !d.SyncedToMentor && (expID == "" || !syncedExpIDs[expID]) {
 				hidUnsynced = true
 				continue
 			}
+		} else if !d.SyncedToMentor {
+			hidUnsynced = true
+			continue
 		}
 		kept = append(kept, d)
 	}
@@ -1657,15 +1703,19 @@ func (s *ScheduleManager) OpenDeliverableWithScope(ctx context.Context, projectI
 		if onlySyncedExps {
 			expID := strings.TrimSpace(item.SourceExpID)
 			if item.SourceType == "archive" || expID != "" {
-				if expID == "" {
-					return "", "", "", NotFound("阶段成果文件不存在")
+				if !item.SyncedToMentor {
+					if expID == "" {
+						return "", "", "", NotFound("阶段成果文件不存在")
+					}
+					var syncedCount int64
+					if err := s.DB.WithContext(ctx).Model(&model.Experiment{}).
+						Where("project_id = ? AND id = ? AND synced_to_mentor = ?", projectID, expID, true).
+						Count(&syncedCount).Error; err != nil || syncedCount == 0 {
+						return "", "", "", NotFound("阶段成果文件不存在")
+					}
 				}
-				var syncedCount int64
-				if err := s.DB.WithContext(ctx).Model(&model.Experiment{}).
-					Where("project_id = ? AND id = ? AND synced_to_mentor = ?", projectID, expID, true).
-					Count(&syncedCount).Error; err != nil || syncedCount == 0 {
-					return "", "", "", NotFound("阶段成果文件不存在")
-				}
+			} else if !item.SyncedToMentor {
+				return "", "", "", NotFound("阶段成果文件尚未上传至导师端")
 			}
 		}
 		if item.StorageName == "" || filepath.Base(item.StorageName) != item.StorageName {
@@ -1684,6 +1734,9 @@ func (s *ScheduleManager) OpenDeliverableWithScope(ctx context.Context, projectI
 	}
 	var sf model.StageFile
 	if err := s.DB.WithContext(ctx).Where("project_id = ? AND stage_id = ? AND id = ?", projectID, stage.ID, deliverableID).Take(&sf).Error; err == nil {
+		if onlySyncedExps && !sf.SyncedToMentor {
+			return "", "", "", NotFound("阶段成果文件尚未上传至导师端")
+		}
 		expectedStored := fmt.Sprintf("%s/stage-files/%s/%s-%s", projectID, stage.ID, sf.ID, sf.FileName)
 		if strings.ReplaceAll(sf.StoredPath, "\\", "/") == expectedStored {
 			if rel, lerr := filepath.Localize(expectedStored); lerr == nil {
@@ -1714,4 +1767,313 @@ func parseScheduleVersionTag(tag string) (int, int, bool) {
 		minor, _ = strconv.Atoi(m[2])
 	}
 	return major, minor, true
+}
+
+type MentorSyncScheduleStateDTO struct {
+	CurrentVersion string `json:"current_version"`
+	StageCount     int    `json:"stage_count"`
+	SyncedToMentor bool   `json:"synced_to_mentor"`
+	SyncedVersion  string `json:"synced_version"`
+	SyncedAt       string `json:"synced_at,omitempty"`
+	NeedsSync      bool   `json:"needs_sync"`
+}
+
+type MentorSyncFileItemDTO struct {
+	ID             string `json:"id"`
+	StageID        string `json:"stage_id"`
+	TaskCode       string `json:"task_code"`
+	Filename       string `json:"filename"`
+	SizeBytes      int64  `json:"size_bytes"`
+	SourceKind     string `json:"source_kind"` // "stage_file" | "deliverable"
+	SyncedToMentor bool   `json:"synced_to_mentor"`
+	SyncedAt       string `json:"synced_at,omitempty"`
+	UploadedAt     string `json:"uploaded_at"`
+}
+
+type MentorSyncExperimentItemDTO struct {
+	ID             string `json:"id"`
+	ExpCode        string `json:"exp_code"`
+	VersionTag     string `json:"version_tag"`
+	Title          string `json:"title"`
+	SyncedToMentor bool   `json:"synced_to_mentor"`
+	SyncedAt       string `json:"synced_at,omitempty"`
+}
+
+type MentorSyncReportItemDTO struct {
+	ID             string `json:"id"`
+	StageID        string `json:"stage_id,omitempty"`
+	Title          string `json:"title"`
+	ReviewStatus   string `json:"review_status"`
+	SyncedToMentor bool   `json:"synced_to_mentor"`
+	SyncedAt       string `json:"synced_at,omitempty"`
+}
+
+type MentorSyncOverviewDTO struct {
+	ProjectID   string                        `json:"project_id"`
+	Schedule    MentorSyncScheduleStateDTO    `json:"schedule"`
+	StageFiles  []MentorSyncFileItemDTO       `json:"stage_files"`
+	Experiments []MentorSyncExperimentItemDTO `json:"experiments"`
+	Reports     []MentorSyncReportItemDTO     `json:"reports"`
+}
+
+type MentorSyncInput struct {
+	SyncSchedule   bool     `json:"sync_schedule"`
+	StageFileIDs   []string `json:"stage_file_ids,omitempty"`
+	DeliverableIDs []string `json:"deliverable_ids,omitempty"`
+	ExperimentIDs  []string `json:"experiment_ids,omitempty"`
+	ReportIDs      []string `json:"report_ids,omitempty"`
+}
+
+type MentorSyncResultDTO struct {
+	SyncedSchedule    bool                  `json:"synced_schedule"`
+	SyncedFilesCount  int                   `json:"synced_files_count"`
+	SyncedExpsCount   int                   `json:"synced_exps_count"`
+	SyncedReportCount int                   `json:"synced_report_count"`
+	SyncedAt          string                `json:"synced_at"`
+	Status            MentorSyncOverviewDTO `json:"status"`
+}
+
+func (s *ScheduleManager) GetMentorSyncStatus(ctx context.Context, projectID string) (MentorSyncOverviewDTO, error) {
+	var proj model.Project
+	if err := s.DB.WithContext(ctx).Where("id = ?", projectID).Take(&proj).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return MentorSyncOverviewDTO{}, NotFound("课题不存在")
+		}
+		return MentorSyncOverviewDTO{}, err
+	}
+	state, err := readScheduleState(s.DB.WithContext(ctx), projectID)
+	if err != nil {
+		return MentorSyncOverviewDTO{}, err
+	}
+	curVer := state.currentVersion()
+	if len(state.stages) == 0 {
+		curVer = ""
+	}
+	schedSyncedAt := ""
+	if proj.ScheduleSyncedAt != nil {
+		schedSyncedAt = *proj.ScheduleSyncedAt
+	}
+	needsSync := len(state.stages) > 0 && (!proj.ScheduleSyncedToMentor || proj.ScheduleSyncedVersion != curVer)
+
+	stageCodeByID := make(map[string]string, len(state.stages))
+	files := []MentorSyncFileItemDTO{}
+	sortPlanStages(state.stages)
+	for _, st := range state.stages {
+		stageCodeByID[st.ID] = st.TaskCode
+		for _, dlv := range parseStoredDeliverables(st.DeliverablesJSON) {
+			files = append(files, MentorSyncFileItemDTO{
+				ID:             dlv.ID,
+				StageID:        st.ID,
+				TaskCode:       st.TaskCode,
+				Filename:       dlv.Filename,
+				SizeBytes:      dlv.SizeBytes,
+				SourceKind:     "deliverable",
+				SyncedToMentor: dlv.SyncedToMentor,
+				SyncedAt:       dlv.SyncedAt,
+				UploadedAt:     dlv.UploadedAt,
+			})
+		}
+	}
+	var sfRows []model.StageFile
+	_ = s.DB.WithContext(ctx).Where("project_id = ?", projectID).Order("created_at ASC, id ASC").Find(&sfRows).Error
+	for _, sf := range sfRows {
+		sa := ""
+		if sf.SyncedAt != nil {
+			sa = *sf.SyncedAt
+		}
+		files = append(files, MentorSyncFileItemDTO{
+			ID:             sf.ID,
+			StageID:        sf.StageID,
+			TaskCode:       stageCodeByID[sf.StageID],
+			Filename:       sf.FileName,
+			SizeBytes:      sf.SizeBytes,
+			SourceKind:     "stage_file",
+			SyncedToMentor: sf.SyncedToMentor,
+			SyncedAt:       sa,
+			UploadedAt:     sf.CreatedAt,
+		})
+	}
+
+	var expRows []model.Experiment
+	_ = s.DB.WithContext(ctx).Where("project_id = ?", projectID).Order("created_at ASC, id ASC").Find(&expRows).Error
+	exps := make([]MentorSyncExperimentItemDTO, 0, len(expRows))
+	for _, e := range expRows {
+		sa := ""
+		if e.SyncedAt != nil {
+			sa = *e.SyncedAt
+		}
+		exps = append(exps, MentorSyncExperimentItemDTO{
+			ID:             e.ID,
+			ExpCode:        e.ExpCode,
+			VersionTag:     e.VersionTag,
+			Title:          e.Title,
+			SyncedToMentor: e.SyncedToMentor,
+			SyncedAt:       sa,
+		})
+	}
+
+	var repRows []model.StageReport
+	_ = s.DB.WithContext(ctx).Where("project_id = ?", projectID).Order("id ASC").Find(&repRows).Error
+	reps := make([]MentorSyncReportItemDTO, 0, len(repRows))
+	for _, r := range repRows {
+		sa := ""
+		if r.SyncedAt != nil {
+			sa = *r.SyncedAt
+		}
+		reps = append(reps, MentorSyncReportItemDTO{
+			ID:             r.ID,
+			StageID:        r.StageID,
+			Title:          r.Title,
+			ReviewStatus:   r.ReviewStatus,
+			SyncedToMentor: r.SyncedToMentor,
+			SyncedAt:       sa,
+		})
+	}
+
+	return MentorSyncOverviewDTO{
+		ProjectID: projectID,
+		Schedule: MentorSyncScheduleStateDTO{
+			CurrentVersion: curVer,
+			StageCount:     len(state.stages),
+			SyncedToMentor: proj.ScheduleSyncedToMentor,
+			SyncedVersion:  proj.ScheduleSyncedVersion,
+			SyncedAt:       schedSyncedAt,
+			NeedsSync:      needsSync,
+		},
+		StageFiles:  files,
+		Experiments: exps,
+		Reports:     reps,
+	}, nil
+}
+
+func (s *ScheduleManager) SyncProgressToMentor(ctx context.Context, projectID string, input MentorSyncInput) (MentorSyncResultDTO, error) {
+	now := model.Now()
+	syncedSchedule := false
+	syncedFiles := 0
+	syncedExps := 0
+	syncedReps := 0
+
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockProject(tx, projectID); err != nil {
+			return err
+		}
+		state, err := readScheduleState(tx, projectID)
+		if err != nil {
+			return err
+		}
+		sortPlanStages(state.stages)
+
+		if len(input.DeliverableIDs) > 0 {
+			want := make(map[string]bool, len(input.DeliverableIDs))
+			for _, id := range input.DeliverableIDs {
+				if trimmed := strings.TrimSpace(id); trimmed != "" {
+					want[trimmed] = true
+				}
+			}
+			for i := range state.stages {
+				list := parseStoredDeliverables(state.stages[i].DeliverablesJSON)
+				changed := false
+				for j := range list {
+					if want[list[j].ID] {
+						list[j].SyncedToMentor = true
+						list[j].SyncedAt = now
+						changed = true
+						syncedFiles++
+					}
+				}
+				if changed {
+					if enc, merr := json.Marshal(list); merr == nil {
+						state.stages[i].DeliverablesJSON = string(enc)
+						if err := tx.Model(&model.PlanStage{}).
+							Where("project_id = ? AND id = ?", projectID, state.stages[i].ID).
+							Update("deliverables_json", string(enc)).Error; err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+
+		if len(input.StageFileIDs) > 0 {
+			res := tx.Model(&model.StageFile{}).
+				Where("project_id = ? AND id IN ?", projectID, input.StageFileIDs).
+				Updates(map[string]any{"synced_to_mentor": true, "synced_at": now})
+			if res.Error != nil {
+				return res.Error
+			}
+			syncedFiles += int(res.RowsAffected)
+		}
+
+		// If syncing stage files/deliverables when schedule has never been synced yet, or when sync_schedule is explicitly requested, snapshot schedule.
+		var proj model.Project
+		if err := tx.Where("id = ?", projectID).Take(&proj).Error; err != nil {
+			return err
+		}
+		if input.SyncSchedule || (!proj.ScheduleSyncedToMentor && syncedFiles > 0 && len(state.stages) > 0) {
+			snapBytes, merr := json.Marshal(state.stages)
+			if merr != nil {
+				return merr
+			}
+			curVer := state.currentVersion()
+			if err := tx.Model(&model.Project{}).Where("id = ?", projectID).Updates(map[string]any{
+				"schedule_synced_to_mentor": true,
+				"schedule_synced_version":   curVer,
+				"schedule_synced_at":        now,
+				"synced_stages_json":        string(snapBytes),
+			}).Error; err != nil {
+				return err
+			}
+			syncedSchedule = true
+		}
+
+		if len(input.ExperimentIDs) > 0 {
+			res := tx.Model(&model.Experiment{}).
+				Where("project_id = ? AND id IN ?", projectID, input.ExperimentIDs).
+				Updates(map[string]any{"synced_to_mentor": true, "synced_at": now})
+			if res.Error != nil {
+				return res.Error
+			}
+			syncedExps = int(res.RowsAffected)
+		}
+
+		if len(input.ReportIDs) > 0 {
+			var draftCnt int64
+			if err := tx.Model(&model.StageReport{}).
+				Where("project_id = ? AND id IN ? AND review_status = 'draft'", projectID, input.ReportIDs).
+				Count(&draftCnt).Error; err != nil {
+				return err
+			}
+			if draftCnt > 0 {
+				return BadRequest("草稿状态的阶段报告请先点击「内容确认冻结报告」后再上传至导师端")
+			}
+			res := tx.Model(&model.StageReport{}).
+				Where("project_id = ? AND id IN ?", projectID, input.ReportIDs).
+				Updates(map[string]any{
+					"review_status":    "submitted",
+					"synced_to_mentor": true,
+					"synced_at":        now,
+					"submitted_at":     now,
+				})
+			if res.Error != nil {
+				return res.Error
+			}
+			syncedReps = int(res.RowsAffected)
+		}
+		return nil
+	})
+	if err != nil {
+		return MentorSyncResultDTO{}, err
+	}
+	status, err := s.GetMentorSyncStatus(ctx, projectID)
+	if err != nil {
+		return MentorSyncResultDTO{}, err
+	}
+	return MentorSyncResultDTO{
+		SyncedSchedule:    syncedSchedule,
+		SyncedFilesCount:  syncedFiles,
+		SyncedExpsCount:   syncedExps,
+		SyncedReportCount: syncedReps,
+		SyncedAt:          now,
+		Status:            status,
+	}, nil
 }

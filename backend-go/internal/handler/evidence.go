@@ -23,11 +23,13 @@ type scope struct {
 }
 
 type question struct {
-	Query     string `json:"query"`
-	Scope     scope  `json:"scope"`
-	Tier      string `json:"model_tier_override"`
-	RequestID string `json:"client_request_id"`
-	Session   string `json:"session_id"`
+	Query               string `json:"query"`
+	Scope               scope  `json:"scope"`
+	Tier                string `json:"model_tier_override"`
+	Model               string `json:"model_override"`
+	RegenerateMessageID string `json:"regenerate_message_id"`
+	RequestID           string `json:"client_request_id"`
+	Session             string `json:"session_id"`
 }
 
 func hash(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }

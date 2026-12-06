@@ -540,6 +540,21 @@ func (s *NoteSvc) SearchStructured(ctx context.Context, projectID, query string,
 	return hits, nil
 }
 
+func (s *NoteSvc) DeleteNote(ctx context.Context, projectID, noteID string) error {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return BadRequest("note_id 不能为空")
+	}
+	res := s.DB.WithContext(ctx).Scopes(model.ScopeByProject(projectID)).Where("id = ?", id).Delete(&model.Note{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return NotFound("找不到已授权的研究笔记")
+	}
+	return nil
+}
+
 func deterministicQANoteID(projectID, messageID string) string {
 	sum := sha256.Sum256([]byte(projectID + ":" + messageID))
 	return "note-qa-" + hex.EncodeToString(sum[:8])

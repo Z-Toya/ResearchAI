@@ -22,8 +22,11 @@ type DispatchRequest struct {
 	TraceID      string
 	Scene        string // qa | simulate | recommendation | planning | reading | report
 	Tier         string
+	ModelID      string
 	SystemPrompt string
+	History      []ChatMessage
 	UserPrompt   string
+	OnKeepAlive  func()
 }
 
 // AttemptLog mirrors a single primary or backup attempt row in model_call_logs.
@@ -53,6 +56,8 @@ type AttemptLog struct {
 type DispatchResult struct {
 	Text         string
 	Tier         string
+	ModelName    string
+	ProviderUsed string
 	UsedFallback bool
 	IsMock       bool
 	TokensIn     *int
@@ -107,6 +112,9 @@ func (e *Engine) DispatchStream(
 	usedFallback := false
 	var finalErr error
 
+	_, isChannel := e.Model.(Channel)
+	var primaryEpUsed config.Endpoint
+
 	for i, side := range []string{"primary", "backup"} {
 		if i == 1 {
 			usedFallback = true
@@ -117,6 +125,8 @@ func (e *Engine) DispatchStream(
 		at := time.Now()
 		var usage *service.Usage
 		var err error
+		ep := e.endpointFor(req.Tier, side)
+		attemptMock := isMock
 
 		wrappedDelta := func(s string) error {
 			if ctx.Err() != nil {
@@ -129,7 +139,15 @@ func (e *Engine) DispatchStream(
 			return nil
 		}
 
-		if req.SystemPrompt != "" {
+		if chatCh, ok := e.Model.(interface {
+			StreamChat(context.Context, string, string, string, string, []ChatMessage, string, func(), func(string) error) (*service.Usage, config.Endpoint, bool, error)
+		}); ok && (req.ModelID != "" || len(req.History) > 0 || req.OnKeepAlive != nil || isChannel) {
+			var usedEp config.Endpoint
+			usage, usedEp, attemptMock, err = chatCh.StreamChat(ctx, req.ModelID, req.Tier, side, req.SystemPrompt, req.History, req.UserPrompt, req.OnKeepAlive, wrappedDelta)
+			if usedEp.Model != "" || usedEp.Provider != "" {
+				ep = usedEp
+			}
+		} else if req.SystemPrompt != "" {
 			if sysModel, ok := e.Model.(interface {
 				StreamWithSystem(context.Context, string, string, string, string, func(string) error) (*service.Usage, error)
 			}); ok {
@@ -141,11 +159,14 @@ func (e *Engine) DispatchStream(
 			usage, err = e.Model.Stream(ctx, req.Tier, side, req.UserPrompt, wrappedDelta)
 		}
 
-		ep := e.endpointFor(req.Tier, side)
-		attempt := e.buildAttemptLog(req, i+1, side, ep, isMock, usage, err, time.Since(at).Milliseconds())
+		if i == 0 {
+			primaryEpUsed = ep
+		}
+		isMock = attemptMock
+		attempt := e.buildAttemptLog(req, i+1, side, ep, attemptMock, usage, err, time.Since(at).Milliseconds())
 		attempts = append(attempts, attempt)
 
-		if isMock {
+		if attemptMock {
 			complete = false
 		} else if usage != nil {
 			sumCost += *attempt.CostCNY
@@ -162,14 +183,35 @@ func (e *Engine) DispatchStream(
 		finalErr = err
 		// Strict failover rule: only on primary attempt, BEFORE any body delta is written, on temporary errors, while ctx alive.
 		if i == 0 && content.Len() == 0 && errors.Is(err, ErrTemporary) && ctx.Err() == nil {
+			if isChannel {
+				backupCandidate := e.endpointFor(req.Tier, "backup")
+				if req.ModelID != "" && sameModelTarget(backupCandidate, primaryEpUsed) {
+					backupCandidate = e.endpointFor(req.Tier, "primary")
+				}
+				if !backupCandidate.Configured() || (primaryEpUsed.Configured() && sameModelTarget(primaryEpUsed, backupCandidate)) {
+					break
+				}
+			}
 			continue
 		}
 		break
 	}
 
+	resolvedModel := ""
+	resolvedProvider := ""
+	for idx := len(attempts) - 1; idx >= 0; idx-- {
+		if strings.TrimSpace(attempts[idx].ModelName) != "" {
+			resolvedModel = strings.TrimSpace(attempts[idx].ModelName)
+			resolvedProvider = strings.TrimSpace(attempts[idx].ProviderUsed)
+			break
+		}
+	}
+
 	res := DispatchResult{
 		Text:         content.String(),
 		Tier:         req.Tier,
+		ModelName:    resolvedModel,
+		ProviderUsed: resolvedProvider,
 		UsedFallback: usedFallback,
 		IsMock:       isMock,
 		LatencyMS:    time.Since(started).Milliseconds(),
@@ -229,14 +271,32 @@ func (e *Engine) DispatchComplete(ctx context.Context, req DispatchRequest) Disp
 			}
 			finalErr = err
 			if i == 0 && errors.Is(err, ErrTemporary) && ctx.Err() == nil {
+				if _, isCh := e.Model.(Channel); isCh {
+					bEp := e.endpointFor(req.Tier, "backup")
+					if !bEp.Configured() || (ep.Configured() && sameModelTarget(ep, bEp)) {
+						break
+					}
+				}
 				continue
 			}
 			break
 		}
 
+		resolvedModel := ""
+		resolvedProvider := ""
+		for idx := len(attempts) - 1; idx >= 0; idx-- {
+			if strings.TrimSpace(attempts[idx].ModelName) != "" {
+				resolvedModel = strings.TrimSpace(attempts[idx].ModelName)
+				resolvedProvider = strings.TrimSpace(attempts[idx].ProviderUsed)
+				break
+			}
+		}
+
 		res := DispatchResult{
 			Text:         text,
 			Tier:         req.Tier,
+			ModelName:    resolvedModel,
+			ProviderUsed: resolvedProvider,
 			UsedFallback: usedFallback,
 			IsMock:       isMock,
 			LatencyMS:    time.Since(started).Milliseconds(),

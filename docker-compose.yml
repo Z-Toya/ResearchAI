@@ -5,6 +5,8 @@ x-go: &go
     context: .
     dockerfile: backend-go/Dockerfile
   user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   env_file: .env
   environment:
     CONFIG_PATH: /app/config.yaml

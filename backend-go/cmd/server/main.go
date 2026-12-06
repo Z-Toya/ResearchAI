@@ -11,6 +11,7 @@ import (
 	"researchai/internal/config"
 	"researchai/internal/handler"
 	"researchai/internal/model"
+	"researchai/internal/service"
 	"researchai/internal/worker"
 	"syscall"
 	"time"
@@ -53,7 +54,20 @@ func main() {
 		}
 	}()
 	api := handler.New(db, c)
-	jobs := worker.New(db, api.RAG, api.Library, time.Duration(c.RAG.Timeout)*time.Second)
+	var workerRAG service.PaperService = api.RAG
+	if c.Profile != "production" {
+		fallbackRAG := service.NewLocalFallbackRAG(api.RAG, api.Library)
+		workerRAG = fallbackRAG
+		api.Search.Backend = fallbackRAG
+		if api.PaperSvc != nil {
+			api.PaperSvc.Papers = fallbackRAG
+		}
+		// Recover any paper previously stuck in failed state due to local rag-python being offline.
+		_ = db.Model(&model.Paper{}).
+			Where("parse_status = 'failed' AND (last_error LIKE '%connection refused%' OR last_error LIKE '%dial tcp%' OR last_error LIKE '%暂未启动%')").
+			Updates(map[string]any{"parse_status": "pending", "lease_until": nil, "last_error": ""}).Error
+	}
+	jobs := worker.New(db, workerRAG, api.Library, time.Duration(c.RAG.Timeout)*time.Second)
 	go jobs.Run(ctx)
 	srv := &http.Server{Addr: fmt.Sprintf("%s:%d", c.Server.Bind, c.Server.Port), Handler: api.Routes(), ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 70 * time.Second}
 	go func() {
