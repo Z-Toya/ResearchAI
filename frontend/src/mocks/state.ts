@@ -3,6 +3,7 @@ import type {
   MentorOverviewResponse,
   PlanStageItem,
   RouterMetricsResponse,
+  RecommendationItem,
   StageDeliverable,
   StageFileItem,
   TopicChangeItem,
@@ -14,6 +15,7 @@ import { PROJECT_B_SEED } from './fixtures/projectB';
 import { ROUTER_METRICS_SEED } from './fixtures/router';
 
 export interface MockDbState {
+  favorites: Record<string, RecommendationItem[]>;
   current_user: UserProfile;
   projects: Record<string, ProjectSeed>;
   mentor_overview: MentorOverviewResponse;
@@ -53,6 +55,7 @@ export const DEMO_USERS: Record<'student_lin' | 'mentor_zhu' | 'admin', UserProf
 
 function createInitialState(): MockDbState {
   return {
+    favorites: {},
     current_user: deepClone(DEMO_USERS.student_lin),
     projects: {
       'proj-a': deepClone(PROJECT_A_SEED),

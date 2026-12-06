@@ -13,13 +13,36 @@ export const qaHandlers = [
   http.get('/api/v1/projects/:id/qa/sessions', ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
-    return ok(resolved.project.qa_sessions);
+    const archived = new URL(request.url).searchParams.get('archived') === 'true';
+    return ok(resolved.project.qa_sessions.filter((s) => !s.deleted_at && Boolean(s.archived) === archived));
+  }),
+
+  http.patch('/api/v1/projects/:id/qa/sessions/:sid', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const s = resolved.project.qa_sessions.find((s) => s.id === params.sid && !s.deleted_at);
+    if (!s) return fail(404, API_ERROR_CODES.NOT_FOUND, '会话不存在');
+    const body = await request.json() as { archived: boolean };
+    if (typeof body.archived !== 'boolean') return fail(400, API_ERROR_CODES.BAD_REQUEST, '归档参数无效');
+    s.archived = body.archived;
+    s.updated_at = new Date().toISOString();
+    return ok(s);
+  }),
+
+  http.delete('/api/v1/projects/:id/qa/sessions/:sid', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const s = resolved.project.qa_sessions.find((s) => s.id === params.sid && !s.deleted_at);
+    if (!s) return fail(404, API_ERROR_CODES.NOT_FOUND, '会话不存在');
+    s.deleted_at = new Date().toISOString();
+    return ok({ id: s.id, deleted: true });
   }),
 
   http.get('/api/v1/projects/:id/qa/sessions/:sid/messages', ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
     const sid = params.sid as string;
+    if (!resolved.project.qa_sessions.some((s) => s.id === sid && !s.deleted_at)) return fail(404, API_ERROR_CODES.NOT_FOUND, '会话不存在');
     return ok(resolved.project.qa_messages[sid] || []);
   }),
 
@@ -113,7 +136,12 @@ export const qaHandlers = [
 
     db.in_flight_qa_keys.add(requestKey);
 
-    const sessionId = body.session_id || project.qa_sessions[0]?.id || `qs-${Date.now().toString(36)}`;
+    const sessionId = body.session_id || `qs-${crypto.randomUUID()}`;
+    if (body.session_id && !project.qa_sessions.some((s) => s.id === sessionId && !s.deleted_at && !s.archived)) {
+      db.in_flight_qa_keys.delete(requestKey);
+      return fail(404, API_ERROR_CODES.NOT_FOUND, '会话不存在或已归档');
+    }
+    if (!body.session_id) project.qa_sessions.unshift({ id: sessionId, project_id: project.overview.id, title: queryText.slice(0, 50), updated_at: new Date().toISOString(), archived: false });
     if (!project.qa_messages[sessionId]) {
       project.qa_messages[sessionId] = [];
     }
@@ -186,6 +214,8 @@ export const qaHandlers = [
         try {
           push('trace', {
             step: 1,
+            session_id: sessionId,
+            message_id: assistantMsgId,
             name: '任务识别',
             status: 'done',
             detail: `识别通道：${tier}`,

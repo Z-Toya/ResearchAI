@@ -172,13 +172,21 @@ func (ch Channel) streamEndpoint(ctx context.Context, e config.Endpoint, side, s
 	scan.Buffer(make([]byte, 4096), 2<<20)
 	var usage *service.Usage
 	emitted := false
+	finished := false
+	var incompleteErr error
 	for scan.Scan() {
 		line := scan.Text()
 		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
 		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" {
+			continue
+		}
 		if payload == "[DONE]" {
+			if incompleteErr != nil {
+				return usage, incompleteErr
+			}
 			if !emitted {
 				return usage, ErrTemporary
 			}
@@ -186,7 +194,8 @@ func (ch Channel) streamEndpoint(ctx context.Context, e config.Endpoint, side, s
 		}
 		var chunk struct {
 			Choices []struct {
-				Delta struct {
+				FinishReason *string `json:"finish_reason"`
+				Delta        struct {
 					Content          string `json:"content"`
 					ReasoningContent string `json:"reasoning_content"`
 				} `json:"delta"`
@@ -197,11 +206,25 @@ func (ch Channel) streamEndpoint(ctx context.Context, e config.Endpoint, side, s
 			} `json:"usage"`
 			Error json.RawMessage `json:"error"`
 		}
-		if json.Unmarshal([]byte(payload), &chunk) != nil || (len(chunk.Error) > 0 && string(chunk.Error) != "null") {
-			return usage, ErrTemporary
+		if json.Unmarshal([]byte(payload), &chunk) != nil {
+			if incompleteErr != nil {
+				return usage, incompleteErr
+			}
+			return usage, fmt.Errorf("%w: invalid stream JSON", ErrTemporary)
+		}
+		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+			if incompleteErr != nil {
+				return usage, incompleteErr
+			}
+			return usage, fmt.Errorf("%w: provider stream error", ErrTemporary)
 		}
 		if chunk.Usage != nil {
 			usage = &service.Usage{In: chunk.Usage.In, Out: chunk.Usage.Out}
+		}
+		if incompleteErr != nil {
+			// Keep draining provider accounting packets under the existing idle/budget timeout.
+			// Never append further text or clear the incomplete-output failure.
+			continue
 		}
 		if len(chunk.Choices) > 0 {
 			d := chunk.Choices[0].Delta
@@ -216,9 +239,29 @@ func (ch Channel) streamEndpoint(ctx context.Context, e config.Endpoint, side, s
 				}
 			}
 		}
+		if len(chunk.Choices) > 0 && chunk.Choices[0].FinishReason != nil {
+			reason := *chunk.Choices[0].FinishReason
+			if reason == "length" || reason == "content_filter" {
+				incompleteErr = fmt.Errorf("model output incomplete: %s", reason)
+				timer.Reset(time.Duration(idleSeconds) * time.Second)
+				continue
+			}
+			finished = reason == "stop"
+		}
 	}
 	if ctx.Err() != nil {
 		return usage, ctx.Err()
+	}
+	if incompleteErr != nil {
+		return usage, incompleteErr
+	}
+	if scan.Err() != nil {
+		return usage, fmt.Errorf("%w: stream read: %v", ErrTemporary, scan.Err())
+	}
+	// Some compatible providers end with finish_reason=stop and close without [DONE].
+	// Only an explicit terminal marker permits success; a partial EOF stays a failure.
+	if finished && emitted {
+		return usage, nil
 	}
 	return usage, fmt.Errorf("%w: %v", ErrTemporary, io.ErrUnexpectedEOF)
 }
@@ -283,7 +326,7 @@ func (ch Channel) Complete(ctx context.Context, tier, side, systemPrompt, userPr
 		} `json:"usage"`
 		Error json.RawMessage `json:"error"`
 	}
-	if err := json.NewDecoder(res.Body).Decode(&parsed); err != nil || len(parsed.Error) > 0 || len(parsed.Choices) == 0 {
+	if err := json.NewDecoder(res.Body).Decode(&parsed); err != nil || (len(parsed.Error) > 0 && string(parsed.Error) != "null") || len(parsed.Choices) == 0 {
 		return "", nil, fmt.Errorf("%w: invalid response", ErrTemporary)
 	}
 	var usage *service.Usage

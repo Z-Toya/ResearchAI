@@ -21,6 +21,7 @@ import (
 func jsonText(v any) string { raw, _ := json.Marshal(v); return string(raw) }
 
 type message struct {
+	ErrorMessage                                                                                                                string
 	ID, ProjectID, SessionID, ClientRequestID, InputHash, StartedAt, Role, Status, Content, CitationsJSON, TraceJSON, ModelTier string
 	LatencyMs                                                                                                                   int64
 	TokensIn, TokensOut                                                                                                         *int
@@ -40,6 +41,7 @@ func (m message) done() gin.H {
 		"cost_cny":      m.CostCny,
 		"cost_complete": m.CostComplete,
 		"is_mock":       m.IsMock,
+		"error_message": m.ErrorMessage,
 	}
 }
 
@@ -60,7 +62,8 @@ func (m message) view(cites []router.Citation) gin.H {
 }
 
 func (a *API) sessions(c *gin.Context) {
-	v, e := rows(a.DB.Table("qa_sessions").Where("project_id=?", c.Param("id")).Order("updated_at DESC"))
+	archived := c.Query("archived") == "true"
+	v, e := rows(a.DB.Table("qa_sessions").Where("project_id=? AND deleted_at IS NULL AND archived=?", c.Param("id"), archived).Order("updated_at DESC"))
 	if e != nil {
 		dbError(c)
 		return
@@ -68,10 +71,43 @@ func (a *API) sessions(c *gin.Context) {
 	response.OK(c, v)
 }
 
+func (a *API) updateSession(c *gin.Context) {
+	var body struct {
+		Archived *bool `json:"archived"`
+	}
+	if c.ShouldBindJSON(&body) != nil || body.Archived == nil {
+		bad(c)
+		return
+	}
+	r := a.DB.Table("qa_sessions").Where("project_id=? AND id=? AND deleted_at IS NULL", c.Param("id"), c.Param("sid")).Updates(map[string]any{"archived": *body.Archived, "updated_at": model.Now()})
+	if r.Error != nil {
+		dbError(c)
+		return
+	}
+	if r.RowsAffected == 0 {
+		missing(c)
+		return
+	}
+	response.OK(c, gin.H{"id": c.Param("sid"), "archived": *body.Archived})
+}
+
+func (a *API) deleteSession(c *gin.Context) {
+	r := a.DB.Table("qa_sessions").Where("project_id=? AND id=? AND deleted_at IS NULL", c.Param("id"), c.Param("sid")).Update("deleted_at", model.Now())
+	if r.Error != nil {
+		dbError(c)
+		return
+	}
+	if r.RowsAffected == 0 {
+		missing(c)
+		return
+	}
+	response.OK(c, gin.H{"id": c.Param("sid"), "deleted": true})
+}
+
 func (a *API) messages(c *gin.Context) {
 	pid, sid := c.Param("id"), c.Param("sid")
 	var n int64
-	if a.DB.Table("qa_sessions").Where("id=? AND project_id=?", sid, pid).Count(&n).Error != nil {
+	if a.DB.Table("qa_sessions").Where("id=? AND project_id=? AND deleted_at IS NULL", sid, pid).Count(&n).Error != nil {
 		dbError(c)
 		return
 	}
@@ -127,7 +163,14 @@ func (a *API) reserve(pid string, b question, digest, tier string) (m message, r
 	find := func(tx *gorm.DB) error {
 		return tx.Table("qa_messages").Where("project_id=? AND client_request_id=? AND role='assistant'", pid, b.RequestID).Take(&m).Error
 	}
-	check := func() error {
+	check := func(tx *gorm.DB) error {
+		var n int64
+		if e := tx.Table("qa_sessions").Where("id=? AND project_id=? AND deleted_at IS NULL AND archived=FALSE", m.SessionID, pid).Count(&n).Error; e != nil {
+			return e
+		}
+		if n == 0 {
+			return gorm.ErrRecordNotFound
+		}
 		if m.InputHash != digest || b.Session != "" && m.SessionID != b.Session || m.Status != "completed" {
 			return conflict
 		}
@@ -136,7 +179,7 @@ func (a *API) reserve(pid string, b question, digest, tier string) (m message, r
 	}
 	err = a.DB.Transaction(func(tx *gorm.DB) error {
 		if e := find(tx); e == nil {
-			return check()
+			return check(tx)
 		} else if !errors.Is(e, gorm.ErrRecordNotFound) {
 			return e
 		}
@@ -153,7 +196,7 @@ func (a *API) reserve(pid string, b question, digest, tier string) (m message, r
 			}
 		} else {
 			var n int64
-			if e := tx.Table("qa_sessions").Where("id=? AND project_id=?", sid, pid).Count(&n).Error; e != nil {
+			if e := tx.Table("qa_sessions").Where("id=? AND project_id=? AND deleted_at IS NULL AND archived=FALSE", sid, pid).Count(&n).Error; e != nil {
 				return e
 			}
 			if n == 0 {
@@ -193,7 +236,7 @@ func (a *API) reserve(pid string, b question, digest, tier string) (m message, r
 		return find(tx)
 	})
 	if errors.Is(err, conflict) && find(a.DB) == nil {
-		err = check()
+		err = check(a.DB)
 	}
 	return
 }
@@ -268,6 +311,8 @@ func (a *API) qa(c *gin.Context) {
 		var tr []gin.H
 		_ = json.Unmarshal([]byte(m.TraceJSON), &tr)
 		for _, t := range tr {
+			t["session_id"] = m.SessionID
+			t["message_id"] = m.ID
 			_ = frame(c, "trace", t)
 		}
 		_ = frame(c, "delta", gin.H{"text": m.Content})
@@ -286,6 +331,8 @@ func (a *API) qa(c *gin.Context) {
 	traceOrder := []int{}
 	emitTrace := func(step int, name, status, detail string, hit bool, latencyMS int64) {
 		v := gin.H{
+			"session_id": m.SessionID,
+			"message_id": m.ID,
 			"step":       step,
 			"name":       name,
 			"status":     status,
@@ -447,6 +494,14 @@ func (a *API) qa(c *gin.Context) {
 
 			if dispatchRes.Err != nil {
 				code = 50301
+				m.ErrorMessage = "模型连接中断，已保留部分回答，请重新生成。"
+				if strings.Contains(dispatchRes.Err.Error(), "invalid stream JSON") {
+					m.ErrorMessage = "模型返回了无效的流式数据，请重新生成。"
+				}
+				if strings.Contains(dispatchRes.Err.Error(), "length") {
+					m.ErrorMessage = "模型输出达到长度限制，回答未完成，请缩小问题范围后重试。"
+				}
+				emitTrace(3, "模型分析", "failed", m.ErrorMessage, false, dispatchRes.LatencyMS)
 			} else {
 				step3Detail := "模型输出结束"
 				if dispatchRes.UsedFallback {
@@ -486,6 +541,7 @@ func (a *API) qa(c *gin.Context) {
 		m.Status = "cancelled"
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			m.Status = "failed"
+			m.ErrorMessage = "本轮生成超时，已保留部分回答，请重新生成。"
 		}
 		code = 50301
 	}
@@ -513,6 +569,7 @@ func (a *API) qa(c *gin.Context) {
 			cites = rechecked
 		}
 		values := map[string]any{
+			"error_message":  m.ErrorMessage,
 			"status":         m.Status,
 			"content":        answerText,
 			"trace_json":     jsonText(finalTraces),

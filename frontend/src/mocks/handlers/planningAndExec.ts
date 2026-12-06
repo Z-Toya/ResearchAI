@@ -2576,7 +2576,33 @@ export const planningAndExecHandlers = [
   http.get('/api/v1/projects/:id/recommendations', ({ request, params }) => {
     const resolved = resolveProjectOrError(request, params.id as string);
     if ('error' in resolved) return resolved.error;
-    return ok(resolved.project.recommendations);
+    const recs = resolved.project.recommendations;
+    if (new URL(request.url).searchParams.get('discover') === '1' && recs.length > 1) recs.push(recs.shift()!);
+    const favorites = getMockDb().favorites[params.id as string] ?? [];
+    return ok(recs.map((r) => ({ ...r, favorited: favorites.some((f) => f.id === r.id) })));
+  }),
+
+  http.get('/api/v1/projects/:id/favorites', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    return ok(getMockDb().favorites[params.id as string] ?? []);
+  }),
+  http.post('/api/v1/projects/:id/recommendations/:rid/favorite', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const rec = resolved.project.recommendations.find((r) => r.id === params.rid);
+    if (!rec) return fail(404, API_ERROR_CODES.NOT_FOUND, '推荐不存在');
+    const favorites = getMockDb().favorites[params.id as string] ??= [];
+    const saved = { ...structuredClone(rec), favorited: true };
+    if (!favorites.some((r) => r.id === rec.id)) favorites.unshift(saved);
+    return ok(saved);
+  }),
+  http.delete('/api/v1/projects/:id/favorites/:fid', ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const db = getMockDb();
+    db.favorites[params.id as string] = (db.favorites[params.id as string] ?? []).filter((r) => r.id !== params.fid);
+    return ok({ id: params.fid, removed: true });
   }),
 
   http.post('/api/v1/projects/:id/recommendations/:rid/adopt', async ({ request, params }) => {

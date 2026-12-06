@@ -13,6 +13,8 @@ import type {
   MentorStudentProjectOption,
   MentorSubmissionNotification,
   RouterSimulateRequest,
+  RouterRouteAnalysis,
+  ModelTier,
   TopicChangeItem,
 } from '@/types/domain';
 import { fail, ok, resolveProjectOrError } from './common';
@@ -459,6 +461,31 @@ export const mentorAndRouterHandlers = [
     const scenario = body.scenario || 'case-reasoning';
     const preset = ROUTER_SIMULATION_PRESETS[scenario] || ROUTER_SIMULATION_PRESETS['case-reasoning'];
     const dryRun = body.dry_run !== false;
+
+    if (body.planning) {
+      if (!dryRun) return fail(400, API_ERROR_CODES.BAD_REQUEST, '离线规划必须使用 dry_run');
+      const input = body.planning;
+      const output = input.output_tokens || 512;
+      const window = input.context_window || 8192;
+      if (input.context_tokens < 0 || output < 1 || output + 256 >= window) return fail(400, API_ERROR_CODES.BAD_REQUEST, '规划预算无效');
+      const text = body.prompt?.trim() ?? '';
+      // Deliberately small mock fixture. The Go rules engine is the source of decisions in real mode.
+      const tier: ModelTier = /代码|脚本|python|code|script/i.test(text) ? 'code' : /对比|综述|compare|extract/i.test(text) ? 'long_context' : /原因|归因|消融|为什么|why/i.test(text) ? 'reasoning' : /分类|检索词|classify|rewrite/i.test(text) ? 'light' : preset.active_tier;
+      const cjk = (text.match(/[\u3400-\u9fff]/g) ?? []).length;
+      const tokens = cjk + Math.ceil((text.length-cjk)/4) + input.context_tokens + 256;
+      const rates: { tier: ModelTier; input: number; output: number }[] = [{ tier: 'light', input: .3, output: .6 }, { tier: 'long_context', input: .5, output: 2 }, { tier: 'reasoning', input: 4, output: 16 }, { tier: 'code', input: 1.5, output: 4.5 }];
+      const over = tokens > window-output-256;
+      const analysis: RouterRouteAnalysis = {
+        policy_version: 'mock-rules-v2', matched_by: 'mock_fixture', matched_hits: [], scores: { [tier]: 1 }, ambiguous: !text,
+        estimated_input_tokens: tokens, planned_output_tokens: output, input_budget_tokens: window-output-256, over_budget: over,
+        context_action: over ? '预计超出输入预算：建议检索、去重并减少无关资料；本次不实际截断。' : '预计输入在规划预算内，最终以真实 tokenizer 为准。',
+        warnings: ['Mock 离线示例；真实规则和预算校验由 Go 服务执行。', '费用仅为参考折算，不是实际账单。'], price_version: 'mock-reference',
+        cost_estimates: rates.map((rate) => ({ tier: rate.tier, input_price_per_1m: rate.input, output_price_per_1m: rate.output, cost_cny: (tokens*rate.input+output*rate.output)/1e6 })),
+      };
+      return ok({ ...preset, active_tier: tier, analysis, dry_run: true, is_mock: true,
+        steps: preset.steps.map((step) => ({ ...step, cache_hit: undefined, ...(step.step_no === 2 ? { detail: `Mock 规则示例选择 ${tier} 通道。` } : step.step_no === 3 ? { title: '上下文预算规划', detail: analysis.context_action } : step.step_no === 4 ? { title: tier, selected_tier: tier, detail: '仅规划任务通道，本次不调用模型。' } : step.step_no === 5 ? { title: '引用核验待集成', detail: '未生成答案或核验原文。' } : {}) })),
+      });
+    }
 
     if (!dryRun) {
       const db = getMockDb();
