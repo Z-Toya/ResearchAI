@@ -6,6 +6,7 @@
 #   scripts/backup.sh --dry-run       # 只打印将要做什么，不落盘
 #   scripts/backup.sh --keep 14       # 保留最近 14 个归档（默认 7）
 #   scripts/backup.sh --offline       # 仅用于已停写的离线数据目录；不操作服务
+#   scripts/backup.sh --no-start      # 部署维护窗口：快照后继续保持停写
 #   BACKUP_DIR=/mnt/nas/ra scripts/backup.sh
 #
 # 环境变量（优先级：环境变量 > .env > 默认值）：
@@ -35,6 +36,7 @@ PATH_FILE=""
 SKIP_INDEXES=${SKIP_INDEXES:-0}
 OFFLINE=0
 WRITERS=()
+START_WRITERS=1
 
 die() { printf '[FAIL] %s\n' "$*" >&2; exit "${2:-1}"; }
 info() { printf '[ .. ] %s\n' "$*"; }
@@ -48,6 +50,7 @@ while [ $# -gt 0 ]; do
 	--keep) KEEP=${2:?--keep 需要数字}; shift ;;
 	--skip-indexes) SKIP_INDEXES=1 ;;
 	--offline) OFFLINE=1 ;;
+	--no-start) START_WRITERS=0 ;;
 	-h | --help)
 		sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
@@ -103,7 +106,7 @@ info "归档输出    $ARCHIVE"
 [ "$SKIP_INDEXES" = "1" ] && warn "按参数跳过索引目录（恢复后需要重建索引）"
 
 if [ "$DRY_RUN" = "1" ]; then
-	info "dry-run：不做任何写入。实际执行会先停止写入服务，再快照 SQLite/PDF/索引，校验归档后恢复原来运行的服务；--offline 要求调用者已停止写入"
+	info "dry-run：不做任何写入。实际执行会先停止写入服务，再快照 SQLite/PDF/索引；默认结束后恢复原服务，--no-start 保持停写；--offline 要求调用者已停止写入"
 	exit 0
 fi
 
@@ -119,7 +122,9 @@ cleanup() {
 	if [ -n "$STAGE" ]; then rm -rf "$STAGE" || result=2; fi
 	rm -f "$BACKUP_DIR/$PART_NAME" || result=2
 	if [ "${#WRITERS[@]}" -gt 0 ]; then
-		if ! ( cd "$ROOT" && docker compose start "${WRITERS[@]}" ); then
+		if [ "$START_WRITERS" != "1" ]; then
+			warn "按 --no-start 要求保持写入服务停止：${WRITERS[*]}"
+		elif ! ( cd "$ROOT" && docker compose start "${WRITERS[@]}" ); then
 			warn "备份结束后恢复服务失败，请手动 docker compose start ${WRITERS[*]}"
 			result=2
 		fi
@@ -250,6 +255,7 @@ fi
 	printf 'sqlite_path=%s\n' "$SQLITE_PATH"
 	printf 'db_driver=%s\n' "$DB_DRIVER"
 	printf 'snapshot_mode=%s\n' "$([ "$OFFLINE" = "1" ] && echo offline || echo stopped-writers)"
+	printf 'restart_writers=%s\n' "$START_WRITERS"
 	printf 'db_bytes=%s\n' "$(wc -c <"$STAGE/db/$(basename "$SQLITE_PATH")")"
 	printf 'indexes_included=%s\n' "$([ -f "$STAGE/indexes.tar.gz" ] && echo yes || echo no)"
 	printf 'config_included=%s\n' "$([ -f "$STAGE/config.tar.gz" ] && echo yes || echo no)"

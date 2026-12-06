@@ -108,7 +108,9 @@ case "${1:-}" in
     [ "${STUB_DOCKER_START_RC:-0}" = "0" ] || exit "$STUB_DOCKER_START_RC"
     [ -z "${STUB_DOCKER_STATE:-}" ] || rm -f "$STUB_DOCKER_STATE"
     echo "stub: compose start" ;;
-  up)    echo "stub: compose up"; exit "${STUB_DOCKER_UP_RC:-0}" ;;
+  up)
+    if [ -n "${STUB_DOCKER_UP_HOOK:-}" ]; then "$PYTHON" "$STUB_DOCKER_UP_HOOK" || exit 1; fi
+    echo "stub: compose up"; exit "${STUB_DOCKER_UP_RC:-0}" ;;
   config) exit 0 ;;
   version) exit 0 ;;
   image)  exit "${STUB_DOCKER_IMAGE_RC:-0}" ;;
@@ -124,6 +126,7 @@ esac
 
 NPM_STUB = """#!/usr/bin/env bash
 if [ "${1:-}" = "run" ] && [ "${2:-}" = "build" ]; then
+  if [ -n "${STUB_NPM_BUILD_HOOK:-}" ]; then "$PYTHON" "$STUB_NPM_BUILD_HOOK" || exit 1; fi
   mkdir -p "$NPM_DIST"
   printf '%s' "${NPM_PAGE_VERSION:-built}" >"$NPM_DIST/index.html"
   echo "stub: npm run build -> ${NPM_PAGE_VERSION:-built}"
@@ -410,6 +413,26 @@ def test_backup_unique_and_independent(box):
             ok_all = False
             report("B1-{} 独立恢复".format(archive.name), False, out)
     report("B1 每份归档都能独立恢复", ok_all, "")
+
+
+def test_deploy_keeps_final_snapshot_write_barrier(box, state):
+    box.reset()
+    (box.repo / ".env").write_text(
+        "DATA_ROOT={}\nSQLITE_PATH={}\nDB_NAME=research_ai.db\nBACKUP_DIR={}\nHTTP_PORT={}\nHTTP_BIND=127.0.0.1\n".format(
+            box.data, box.data / "db/research_ai.db", box.backups, state.port), encoding="utf-8")
+    hook = box.dir / "assert-maintenance.py"
+    hook.write_text(
+        "import os\nfrom pathlib import Path\n"
+        "assert Path(os.environ['STUB_DOCKER_STATE']).exists(), 'writers resumed after final snapshot'\n"
+        "with open(os.environ['MAINTENANCE_PROBES'],'a') as f: f.write('stopped\\n')\n", encoding="utf-8")
+    probes = box.dir / "maintenance-probes"
+    rc, out = run(["bash", str(box.repo / "scripts/deploy.sh")], box.env(
+        NPM_DIST=str(box.repo / "frontend/dist"), NPM_PAGE_VERSION="new", HEALTH_TIMEOUT="10",
+        STUB_NPM_BUILD_HOOK=str(hook), STUB_DOCKER_UP_HOOK=str(hook), MAINTENANCE_PROBES=str(probes)))
+    calls = box.docker_calls()
+    report("D8 最终备份后前端构建及新容器启动前持续停写",
+           rc == 0 and probes.exists() and probes.read_text().splitlines() == ["stopped", "stopped"]
+           and not any(call.startswith("compose start") for call in calls), out + str(calls))
 
 
 def test_backup_rejects_postgres(box):
@@ -836,6 +859,7 @@ def main():
         test_restore_live_no_start_keeps_services_down(box, state)
         test_drill_sse(box, state)
         test_deploy_port_and_dist_rollback(box, state)
+        test_deploy_keeps_final_snapshot_write_barrier(box, state)
         test_rollback_requires_database_archive(box)
         for test in (test_final_backup_includes_shutdown_write, test_final_backup_failure_keeps_services_stopped,
                      test_stop_failure_prevents_final_backup, test_live_restore_requires_docker):

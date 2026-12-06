@@ -171,7 +171,9 @@ EOF
 if [ "$DO_BACKUP" = "1" ]; then
 	info "部署前备份…"
 	BACKUP_PATH_FILE="$ROOT/.runtime/deploy-backup-path"
-	"$ROOT/scripts/backup.sh" --path-file "$BACKUP_PATH_FILE" || die "备份失败，已中止部署" 2
+	# Keep the writers stopped from this final snapshot through build/migration/start.
+	# Ordinary backups restart the original services; deployments must not do so.
+	"$ROOT/scripts/backup.sh" --no-start --path-file "$BACKUP_PATH_FILE" || die "备份失败，已中止部署；若已停服则保持停止" 2
 	PRE_DEPLOY_ARCHIVE=$(cat "$BACKUP_PATH_FILE")
 	[ -f "$PRE_DEPLOY_ARCHIVE" ] || die "备份结果不存在，已中止部署" 2
 	# Pin the rollback archive outside the rotating backup directory.
@@ -181,7 +183,9 @@ if [ "$DO_BACKUP" = "1" ]; then
 	printf 'prev_data_backup=%s\n' "$PINNED_BACKUP" >>"$STATE"
 else
 	warn "已跳过部署前备份"
+	compose stop go-server rag-python migrate || die "停止写入失败，已中止部署" 2
 fi
+info "维护窗口已开始：新版本启动前保持 Go、RAG 和后台任务停止"
 
 # ---------- 前端 ----------
 if [ "$DO_FRONTEND" = "1" ]; then

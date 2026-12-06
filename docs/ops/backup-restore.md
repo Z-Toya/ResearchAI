@@ -32,6 +32,7 @@ scripts/backup.sh --dry-run       # 只看计划，不落盘
 BACKUP_DIR=/mnt/nas/ra scripts/backup.sh   # 备份到异地挂载盘
 scripts/backup.sh --keep 14       # 保留最近 14 份（默认 7）
 scripts/backup.sh --offline       # 原生服务已停写或独立离线目录；不操作 Compose
+scripts/backup.sh --no-start      # 最终快照后保持停写，用于部署维护窗口
 SKIP_INDEXES=1 scripts/backup.sh  # 跳过索引（体积小很多，恢复后需重建检索）
 ```
 
@@ -193,6 +194,21 @@ scripts/restore.sh <pre_upgrade_archive.tar.gz> --target <isolated_restore_direc
 新增回归在模拟优雅停服完成前真实提交一条SQLite记录，然后验证：旧库恢复成功，这条已被回滚撤销的记录仍存在于最终安全备份中。旧顺序会报告成功却丢失该记录，修复顺序必须保全。另覆盖最终备份失败保持停止、停服失败不调用备份、无Docker拒绝覆盖，以及离线目标不触碰运行服务。
 
 隔离演练应检查：恢复后最大迁移版本为9，v10新增字段/收藏表不存在，旧课题/消息和原件仍在；v10期间的新写入能在恢复前安全备份中找到。然后用真实旧版程序检查启动、会话读取与引用回跳。`tests/ops/test_ops.py` 使用真实001～010迁移SQL与SQLite文件演练v9备份→v10→恢复v9，同时验证停服先于旧程序启动、旧PDF/页面恢复、缺归档拒绝回滚；Docker/健康服务使用测试桩，此测试不等同于已在部署主机完成真实容器恢复验收。
+
+### v10 → v12 → v10 文献回滚验收
+
+`deploy.sh` 的最终备份使用 `backup.sh --no-start`，从最终快照开始，前端构建、镜像构建和迁移期间都不恢复旧写入服务，只在新版本启动时恢复提供服务。普通独立备份仍恢复原来运行的服务。构建或备份失败会保持已经停止的服务，需要在排查后选择恢复或回滚；不得在维护窗口中并行部署或手工拉起其他写入者。
+
+本轮可执行验收固定 v10 基线 `5714159`，提取该提交的 Go/RAG 源码并实际构建运行 v10 与当前 v12，使用真实 SQLite、Chroma/BM25、PDF 和恢复脚本：
+
+```bash
+git fetch origin dev
+RESEARCHAI_ROLLBACK_BASE_REF=5714159 python -m pytest -q tests/e2e/test_upgrade_rollback.py
+```
+
+验收检查：v10 上传文献有正文命中及第2页定位 → 停写快照 → 迁移并运行 v12、产生新上传 → 停写、生成最终安全备份并恢复 v10 → 原版 Go/RAG 能启动，原 PDF、检索及页码正常 → 将安全备份单独恢复为 v12，新增文献的 PDF 和正文仍可找回。v10 尚未绑定独立全文搜索路由，所以旧版阶段通过内部检索接口核对命中，并检查旧版原页读取及问答入口；v12 的对外检索链路由文献生命周期验收覆盖。
+
+该用例在临时目录启动真实原生进程，Compose 控制调用使用测试桩；它不等同于生产主机上的真实容器发布。上线仍须以实际部署的旧提交及镜像，在独立部署环境复核同样的维护窗口和回滚点。部署停写及恢复最后一笔写入的脚本保护另由 `tests/ops/test_ops.py` 的 D8、R11～R15 验证。
 
 ### 常见故障表
 
