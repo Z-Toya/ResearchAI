@@ -212,6 +212,8 @@ RESEARCHAI_ROLLBACK_BASE_REF=5714159 python -m pytest -q tests/e2e/test_upgrade_
 
 ### 常见故障表
 
+PDF 超过 1 MiB 时，Go 的 multipart 解析会将文件暂存到临时目录。Go 的 scratch 镜像必须提供可写的 `/tmp`（1777 权限，`TMPDIR=/tmp`）；缺失、权限不足或磁盘空间不足会导致上传失败。此类服务端存储错误返回 HTTP 500，并在服务日志中记录带 trace 的原因；真正的表单格式错误仍返回 400，超过上传上限返回 413。更新 Dockerfile 后需要重新构建并替换 Go 镜像，仅刷新页面或重启旧镜像不会生效。验收应至少包含约 13.30 MiB 的 PDF 上传、解析、原件下载和全文检索。
+
 | 现象 | 排查 |
 | --- | --- |
 | `backup.sh` 报 `DATA_ROOT 未设置` | 先 `make init-local`，或显式 `DATA_ROOT=<数据根目录> scripts/backup.sh` |
