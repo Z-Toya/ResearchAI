@@ -245,3 +245,29 @@ func TestRepairEarlierPR10Database(t *testing.T) {
 		t.Fatalf("second migrate: %v", err)
 	}
 }
+
+// Earlier member-3 uploads used versions 2 and 3 for the paper queue and tags.
+// Applying the shared dev migrations must retain both the paper data and new planning columns.
+func TestUpgradeEarlierMember3Database(t *testing.T) {
+	db := openTestDB(t, "member3-v3.db")
+	applySQL(t, db, migrations.Initial)
+	applySQL(t, db, migrations.PaperJobs)
+	applySQL(t, db, migrations.PaperTags)
+	applySQL(t, db, "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY); INSERT INTO schema_migrations(version) VALUES(1),(2),(3)")
+	applySQL(t, db, `INSERT INTO users(id,login_name,name,role) VALUES('u1','u1','学生','student');
+ INSERT INTO projects(id,code,student_id,name) VALUES('p1','P1','u1','课题');
+ INSERT INTO papers(id,project_id,code,title,parse_status,index_version,parse_version,tags_json,tags_version) VALUES('paper1','p1','P1','已有文献','ready',2,2,'["信息检索"]',2)`)
+	for i := 0; i < 2; i++ {
+		if err := Migrate(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertPlanningAndScheduleColumns(t, db)
+	var paper Paper
+	if err := db.Where("id=?", "paper1").Take(&paper).Error; err != nil {
+		t.Fatal(err)
+	}
+	if paper.IndexVersion != 2 || paper.ParseVersion != 2 || paper.TagsVersion != 2 || paper.TagsJSON != `["信息检索"]` {
+		t.Fatalf("paper data changed: %+v", paper)
+	}
+}

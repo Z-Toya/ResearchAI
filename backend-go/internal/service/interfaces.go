@@ -32,10 +32,33 @@ type PaperService interface {
 	Parse(context.Context, string, string, string, string, int) (Parsed, error)
 	Delete(context.Context, string, string, string) error
 }
+
+// PaperCatalog is the business-facing interface for reading, evidence and recommendations.
+// PaperService above is the internal Go-to-RAG transport interface.
+type PaperCatalog interface {
+	List(context.Context, string) ([]PaperItem, error)
+	Get(context.Context, string, string) (PaperItem, error)
+	Pages(context.Context, string, string, int, int) (PaperPages, error)
+	CreatePlaceholder(context.Context, string, string, string) (PaperItem, error)
+	Count(context.Context, string) (int64, error)
+}
+
+// PlanningMaterialService supplies source material to member 2's planning service.
+// Callers must pass a project already authorized for the current student.
+type PlanningMaterialService interface {
+	GetPlanningMaterials(context.Context, string, PlanningMaterialOptions) (PlanningMaterialBundle, error)
+}
+
+// NoteSearcher is the structured read adapter used by the paper library.
+type NoteSearcher interface {
+	Search(context.Context, string, string) ([]SearchHit, error)
+}
+
 type Usage struct{ In, Out int }
 type ModelRouter interface {
 	Stream(context.Context, string, string, string, func(string) error) (*Usage, error)
 }
+
 // --- 成员 4 导出通用 DTO（与 frontend/src/types/domain.ts 字段精确一致） ---
 
 type CitationRef struct {
@@ -50,13 +73,14 @@ type CitationRef struct {
 }
 
 type SearchHit struct {
-	ID          string `json:"id"`
-	Layer       string `json:"layer"` // paper | annotation | note
-	TargetID    string `json:"target_id"`
-	Label       string `json:"label"`
-	PageNo      int    `json:"page_no,omitempty"`
-	HighlightID string `json:"highlight_id,omitempty"`
-	Excerpt     string `json:"excerpt"`
+	Tags        []string `json:"tags,omitempty"`
+	ID          string   `json:"id"`
+	Layer       string   `json:"layer"` // paper | annotation | note
+	TargetID    string   `json:"target_id"`
+	Label       string   `json:"label"`
+	PageNo      int      `json:"page_no,omitempty"`
+	HighlightID string   `json:"highlight_id,omitempty"`
+	Excerpt     string   `json:"excerpt"`
 }
 
 type ExperimentMetricDTO struct {

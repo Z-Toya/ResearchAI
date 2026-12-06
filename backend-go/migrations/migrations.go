@@ -28,3 +28,9 @@ var StageSortOrder string
 
 //go:embed 009_planning_guard_and_schedule_detail.sql
 var PlanningGuardAndScheduleDetail string
+
+//go:embed 010_paper_jobs.sql
+var PaperJobs string
+
+//go:embed 011_paper_tags.sql
+var PaperTags string

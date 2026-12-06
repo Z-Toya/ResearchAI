@@ -226,6 +226,11 @@
   },
   {
     "method": "GET",
+    "path": "/api/v1/projects/:id/papers/planning-materials",
+    "access": "student"
+  },
+  {
+    "method": "GET",
     "path": "/api/v1/projects/:id/papers/:pid",
     "access": "student"
   },

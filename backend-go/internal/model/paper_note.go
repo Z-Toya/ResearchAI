@@ -9,6 +9,8 @@ type Paper struct {
 	Year         string  `gorm:"column:year" json:"year"`
 	Venue        string  `gorm:"column:venue" json:"venue"`
 	Category     string  `gorm:"column:category" json:"category"`
+	TagsJSON     string  `gorm:"column:tags_json;default:[]" json:"-"`
+	TagsVersion  int     `gorm:"column:tags_version" json:"-"`
 	FileSHA256   *string `gorm:"column:file_sha256" json:"-"`
 	FilePath     *string `gorm:"column:file_path" json:"-"`
 	PageCount    *int    `gorm:"column:page_count" json:"page_count"`
@@ -18,6 +20,7 @@ type Paper struct {
 	Limitation   string  `gorm:"column:limitation" json:"limitation"`
 	ParseStatus  string  `gorm:"column:parse_status" json:"parse_status"`
 	IndexVersion int     `gorm:"column:index_version" json:"index_version"`
+	ParseVersion int     `gorm:"column:parse_version" json:"-"`
 	LeaseUntil   *string `gorm:"column:lease_until" json:"lease_until"`
 	LastError    string  `gorm:"column:last_error" json:"last_error"`
 	IsSample     bool    `gorm:"column:is_sample" json:"is_sample"`

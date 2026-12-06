@@ -2,5 +2,6 @@
   "parse_request":{"project_id":"proj-a","paper_id":"paper1","paper_code":"论文A","file_path":"proj-a/paper1.pdf","index_version":1},
   "parse_response":{"page_count":1,"pages":[{"page_no":1,"text":"retrieval evidence"}],"chunk_count":1,"index_version":1},
   "search_request":{"project_id":"proj-a","query":"retrieval","top_k":5,"paper_ids":["paper1"],"paper_versions":{"paper1":1}},
-  "search_response":{"hits":[{"paper_id":"paper1","paper_code":"论文A","page_no":1,"excerpt":"retrieval evidence","score":0.0327868852,"index_version":1}]}
+  "search_response":{"hits":[{"paper_id":"paper1","paper_code":"论文A","page_no":1,"excerpt":"retrieval evidence","score":0.0327868852,"index_version":1}]},
+  "lifecycle":{"index_version":"SQL published version; stays readable during a reparse","parse_version":"SQL-only claim generation; late results cannot publish","delete":"DELETE /internal/papers/{project_id}/{paper_id} permanently tombstones the paper ID and removes all versions; repeat returns 204","prune":"DELETE /internal/papers/{project_id}/{paper_id}?keep_version=N removes only versions lower than N, without tombstoning or touching newer in-flight versions"}
 }
