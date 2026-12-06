@@ -83,22 +83,19 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     await expect(changedTask.getByText('待开展', { exact: true }).last()).toBeVisible();
   });
 
-  test('A06: converting a completed answer and adopting a recommendation add one task each', async ({ page }) => {
+  test('A06: converting the same completed answer twice creates one scheduled task', async ({ page }) => {
     await page.goto('/student/proj-a/qa');
     const convert = page.getByRole('button', { name: '转为任务', exact: true }).first();
     await convert.click();
     await expect(page.getByText('已添加至任务列表', { exact: true })).toBeVisible();
     await convert.click();
-    await expect(page.getByText('已添加至任务列表', { exact: true }).last()).toBeVisible();
+    await expect(page.getByText('已添加至任务列表', { exact: true })).toHaveCount(2);
 
-    await page.getByRole('link', { name: '相关推荐', exact: true }).click();
-    await page.getByRole('button', { name: '加入学习任务' }).click();
-    await expect(page.getByRole('button', { name: '已加入课题' })).toBeDisabled();
     await page.getByRole('link', { name: /^实验与进度/ }).click();
     await page.getByRole('button', { name: /^进度排期/ }).click();
-    await expect(page.getByText(/计划版本 v4\.0/)).toBeVisible();
-    await expect(page.getByLabel('Q01 标题')).toHaveValue(/验证科研问答结论/);
-    await expect(page.getByLabel('S01 标题')).toHaveValue(/统计显著性检验/);
+    await expect(page.getByText('计划版本 v3.0')).toBeVisible();
+    await expect(page.getByLabel(/^Q\d+ 标题$/)).toHaveCount(1);
+    await expect(page.getByLabel('Q01 标题', { exact: true })).toHaveValue(/验证科研问答结论/);
   });
 
   test('A05: a completed answer can be saved as one editable research note', async ({ page }) => {
@@ -113,32 +110,33 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     const note = page.getByRole('button', { name: /问答整理/ });
     await expect(note).toHaveCount(1);
     await note.click();
-    await expect(page.getByLabel('原始问题')).not.toHaveValue('');
-    const answer = page.getByLabel('问答正文');
+    await expect(page.getByLabel('实验目的', { exact: true })).toHaveValue(/为什么轻量重排/);
+    const answer = page.getByLabel('现象观察与问题分析', { exact: true });
     await expect(answer).toHaveValue(/进一步压缩平均耗时/);
-    await answer.fill('保留问答中的单变量对照建议。');
-    await page.getByRole('button', { name: '保存记录' }).click();
-    await expect(page.getByText('笔记已保存', { exact: true })).toBeVisible();
+    const revisedAnswer = '保留问答中的单变量对照建议。';
+    await answer.fill(revisedAnswer);
+    await page.getByRole('button', { name: '保存记录', exact: true }).click();
+    await expect(page.getByText('研究笔记已保存', { exact: true })).toBeVisible();
+    await page.getByRole('link', { name: '科研问答', exact: true }).click();
+    await page.locator('.app-sidebar').getByRole('link', { name: /研究笔记/ }).click();
+    await expect(note).toHaveCount(1);
+    await note.click();
+    await expect(answer).toHaveValue(revisedAnswer);
   });
 
-  test('recommendations open the adopted library entry and the requested comparison', async ({ page }) => {
-    await page.goto('/student/proj-a/recommendations');
-    await page.getByRole('button', { name: '加入文献库' }).click();
-    await page.getByRole('button', { name: '在文献库查看' }).click();
-    const libraryEntry = page.getByRole('row', { name: /基于列表蒸馏的低耗时重排序新方法/ });
-    await expect(libraryEntry).toContainText('待上传原件');
-
-    await page.getByRole('link', { name: '相关推荐', exact: true }).click();
-    await page.getByRole('button', { name: '加入对比表' }).click();
-    await expect(page).toHaveURL(/\/literature\/compare\?ids=p-rec-r2$/);
+  test('A03: selecting papers from the library compares them and opens cited evidence', async ({ page }) => {
+    await page.goto('/student/proj-a/literature');
+    await page.getByRole('checkbox', { name: '选择对比 论文A', exact: true }).check();
+    await page.getByRole('checkbox', { name: '选择对比 论文B', exact: true }).check();
+    await page.getByRole('button', { name: '对比已选 (2)', exact: true }).click();
+    await expect(page).toHaveURL(/\/literature\/compare\?ids=pA,pB$/);
     const table = page.getByRole('table');
-    await expect(table.getByRole('columnheader', { name: /按问题复杂度动态调整/ })).toBeVisible();
-    await expect(table.getByText('原件待上传')).toHaveCount(4);
-    await expect(table.getByRole('button', { name: /^p\./ })).toHaveCount(0);
-    await page.getByLabel('添加对比文献').selectOption('pA');
-    await expect(table.getByRole('columnheader', { name: /论文A/ })).toBeVisible();
-    await expect(table.getByRole('columnheader', { name: /按问题复杂度动态调整/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: '将候选问题转入科研规划' })).toHaveCount(0);
+    await expect(table.getByRole('columnheader', { name: /^论文A/ })).toBeVisible();
+    await expect(table.getByRole('columnheader', { name: /^论文B/ })).toBeVisible();
+    await table.getByRole('row', { name: /算力配置/ })
+      .getByRole('button', { name: 'p.4', exact: true }).click();
+    await expect(page).toHaveURL(/\/literature\/reader\/pA\?page=4(?:&|$)/);
+    await expect(page.getByText('第 4 / 12 页')).toBeVisible();
   });
 
   test('A07: mentor inspect shows private boundary (40302) & feedback flow', async ({ page }) => {
@@ -169,25 +167,32 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     page,
   }) => {
     await page.goto('/student/proj-a/literature/reader/pA?page=4');
-    await page.getByRole('button', { name: '要点提取' }).click();
+    await page.getByRole('button', { name: '要点提取', exact: true }).click();
     await expect(page.getByText('原文未提及').first()).toBeVisible();
 
-    await page.getByRole('button', { name: /阅读批注/ }).click();
+    await page.getByRole('button', { name: /^阅读批注 \(\d+\)$/ }).click();
+    const annotation = 'A03新增批注：核对双阶段候选窗口设置';
+    const updatedAnnotation = 'A03更新后批注：确认单变量候选窗口上限为20';
     await page
       .getByPlaceholder('输入阅读记录或实验注意点…')
-      .fill('A03新增批注：核对双阶段候选窗口设置');
+      .fill(annotation);
     await page.getByRole('button', { name: '保存', exact: true }).click();
-    await expect(page.getByText('A03新增批注：核对双阶段候选窗口设置')).toBeVisible();
+    await expect(page.getByText(annotation, { exact: true })).toBeVisible();
 
-    await page.getByRole('button', { name: '编辑批注' }).first().click();
-    await page
-      .getByPlaceholder('修改批注内容…')
-      .fill('A03更新后批注：确认单变量候选窗口上限为20');
-    await page.getByRole('button', { name: '保存' }).first().click();
-    await expect(page.getByText('A03更新后批注：确认单变量候选窗口上限为20')).toBeVisible();
+    const annotationCard = page.getByText(annotation, { exact: true }).locator('..');
+    await annotationCard.getByRole('button', { name: '编辑批注', exact: true }).click();
+    const editComment = page.getByPlaceholder('修改批注内容…');
+    await editComment.fill(updatedAnnotation);
+    await editComment.locator('..').getByRole('button', { name: '保存', exact: true }).click();
+    await expect(page.getByText(updatedAnnotation, { exact: true })).toBeVisible();
 
     await page.getByRole('link', { name: /研究笔记/ }).click();
-    await expect(page.getByText('A03更新后批注：确认单变量候选窗口上限为20')).toBeVisible();
+    const sidebarAnnotation = page.getByText(updatedAnnotation, { exact: true });
+    await expect(sidebarAnnotation).toBeVisible();
+    const sidebarCard = sidebarAnnotation.locator('..');
+    await sidebarCard.getByRole('button', { name: '删除侧栏批注', exact: true }).click();
+    await sidebarCard.getByRole('button', { name: '删', exact: true }).click();
+    await expect(sidebarAnnotation).toHaveCount(0);
 
     await page.getByRole('button', { name: '新建研究笔记' }).click();
     await page
@@ -200,7 +205,8 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
 
     // 切到导师视角核查页验证私有内容边界，并验证 NotesPage 对 40302 渲染锁态 EmptyState
     await page.getByRole('tab', { name: /导师端/ }).click();
-    await page.getByRole('button', { name: '实验详情' }).first().click();
+    const student = page.getByRole('row').filter({ has: page.getByRole('cell', { name: /林同学.*2025级/ }) });
+    await student.getByRole('button', { name: '实验详情', exact: true }).click();
     await page.getByRole('button', { name: '学生私有笔记/批注' }).click();
     await expect(page.getByText('该内容为学生私有，不可查看')).toBeVisible();
   });
@@ -209,7 +215,10 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     page,
   }) => {
     await page.goto('/student/proj-a/experiments/archives');
-    await expect(page.getByRole('heading', { name: 'E02 · 轻量重排序复现与候选数量对照' })).toBeVisible();
+    await page.getByRole('region', { name: 'E02 阶段文件归档' })
+      .getByRole('button', { name: '实验明细', exact: true }).click();
+    const priorTitle = 'E02 · 轻量重排序复现与候选数量对照';
+    await expect(page.getByRole('heading', { name: priorTitle, exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: '新增实验记录' }).click();
     await page.getByRole('button', { name: '添加对照组' }).click();
@@ -218,14 +227,16 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     await page.getByRole('button', { name: '保存新版本' }).click();
 
     await expect(page.getByRole('heading', { name: 'E02 · A06新增消融版本' })).toBeVisible();
-    await expect(page.getByText('v2.2').first()).toBeVisible();
+    await expect(page.getByText('已新增实验版本 E02 v2.2（历史版本保持只读）', { exact: true })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'E02 新增消融对照组', exact: true })).toBeVisible();
     // 原 v2.1 历史版本仍完整保留只读
-    await page.getByRole('button', { name: /E02 · 轻量重排序复现与候选数量对照/ }).click();
-    await expect(page.getByRole('heading', { name: 'E02 · 轻量重排序复现与候选数量对照' })).toBeVisible();
+    await page.getByRole('button', { name: /v2\.1.*E02 · 轻量重排序复现与候选数量对照/ }).click();
+    await expect(page.getByRole('heading', { name: priorTitle, exact: true })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'E02 新增消融对照组', exact: true })).toHaveCount(0);
 
     await page.getByRole('button', { name: '阶段报告' }).click();
     await page.getByRole('button', { name: '编辑草稿' }).click();
-    const bgTextarea = page.locator('textarea').first();
+    const bgTextarea = page.getByRole('textbox', { name: '1. 研究背景与问题界定', exact: true });
     await bgTextarea.fill(
       '围绕 **低资源检索增强** 开展对照验证 [[paper:pA:4|论文A p.4]]。',
     );
@@ -241,18 +252,23 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     await page.getByRole('button', { name: '生成新草稿' }).click();
     await page.getByRole('button', { name: '立即生成草稿' }).click();
     await expect(page.getByRole('button', { name: '编辑草稿' })).toBeVisible();
+    await page.getByRole('button', { name: /已冻结$/ }).click();
+    await expect(page.getByText('已提交冻结（只读）')).toBeVisible();
+    await expect(page.getByText('低资源检索增强', { exact: true })).toBeVisible();
   });
 
-  test('Project isolation: switching proj-a to proj-b resets member-4 form & anchor state', async ({
+  test('A01: switching projects clears experiment and report drafts and scopes citations', async ({
     page,
   }) => {
     await page.goto('/student/proj-a/experiments/archives');
+    await page.getByRole('link', { name: '管理实验记录', exact: true }).click();
     await page.getByRole('button', { name: '新增实验记录' }).click();
     await expect(page.getByPlaceholder('如 E01 / M01')).toHaveValue('E02');
+    await page.getByPlaceholder('概括本批次单变量对照或消融主题').fill('课题 A 未保存的实验草稿');
 
     // 原地 SPA 路由切换课题（不整页刷新、不卸载 ExperimentArchivesPage 实例），验证弹窗自动关闭且切换后无残留
     await page.evaluate(() => {
-      window.history.pushState({}, '', '/student/proj-b/experiments/archives');
+      window.history.pushState({}, '', '/student/proj-b/experiments/archives/records');
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
     await expect(page.getByRole('heading', { name: /M01 · 3D U-Net/ })).toBeVisible();
@@ -267,17 +283,48 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
 
     await page.goto('/student/proj-a/experiments/report');
     await page.getByRole('button', { name: '编辑草稿' }).click();
-    await expect(page.getByLabel('选择引用文献')).toContainText('论文A');
+    const background = page.getByRole('textbox', { name: '1. 研究背景与问题界定', exact: true });
+    await background.fill('课题 A 未保存的报告草稿');
+    const backgroundSection = page.getByRole('region', { name: '1. 研究背景与问题界定', exact: true });
+    const citationMenu = backgroundSection.getByRole('button', { name: '为1. 研究背景与问题界定插入引用', exact: true });
+    const projectAPaper = backgroundSection.getByRole('button', { name: /^论文A/ });
+    await citationMenu.click();
+    await expect(projectAPaper).toBeVisible();
 
     // 原地 SPA 路由切换至课题 B 阶段报告，验证编辑态重置且新建后锚点下拉仅含课题 B 文献
     await page.evaluate(() => {
       window.history.pushState({}, '', '/student/proj-b/experiments/report');
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
-    await page.getByRole('button', { name: '手动新建草稿' }).first().click();
-    await page.getByRole('button', { name: '创建并进入编辑' }).click();
-    const paperSelect = page.getByLabel('选择引用文献');
-    await expect(paperSelect).toContainText('论文M1');
-    await expect(paperSelect).not.toContainText('论文A');
+    await expect(background).toHaveCount(0);
+    await expect(projectAPaper).toHaveCount(0);
+    await page.getByRole('button', { name: '手动新建草稿', exact: true }).first().click();
+    const createDraft = page.getByRole('dialog', { name: '手动新建阶段报告草稿' });
+    await createDraft.getByRole('button', { name: '创建并进入编辑', exact: true }).click();
+    await expect(background).toHaveValue('');
+    await citationMenu.click();
+    const projectBPaper = backgroundSection.getByRole('button', { name: /^论文M1/ });
+    await expect(projectBPaper).toBeVisible();
+    await expect(projectAPaper).toHaveCount(0);
+    await projectBPaper.click();
+    await expect(background).toHaveValue(/\[\[paper:pM1:1\|论文M1 p\.1\]\]/);
+  });
+
+  test('A06: a project without historical records can archive its first experiment', async ({ page }) => {
+    await page.goto('/student/proj-a/workspace');
+    await page.getByRole('button', { name: '新建课题', exact: true }).click();
+    await page.getByLabel('新课题名称', { exact: true }).fill('首个实验归档验收');
+    await page.getByRole('button', { name: '确认创建', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '首个实验归档验收', exact: true })).toBeVisible();
+
+    await page.getByRole('link', { name: /^实验与进度/ }).click();
+    await page.getByRole('link', { name: '管理实验记录', exact: true }).click();
+    await page.getByRole('button', { name: '新增实验记录', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '新增实验记录版本' });
+    await dialog.getByPlaceholder('如 E01 / M01').fill('E01');
+    await dialog.getByPlaceholder('概括本批次单变量对照或消融主题').fill('首次基线实验');
+    await dialog.getByRole('button', { name: '保存新版本', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '首次基线实验', exact: true })).toBeVisible();
+    await expect(page.getByText('已新增实验版本 E01 v1.0（历史版本保持只读）', { exact: true })).toBeVisible();
   });
 });

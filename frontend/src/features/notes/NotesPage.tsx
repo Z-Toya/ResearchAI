@@ -589,10 +589,11 @@ export function NotesPage() {
 
             <div className="mb-3.5 grid grid-cols-2 gap-3.5">
               <div>
-                <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                <label htmlFor="note-goal" className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
                   {editNoteType === 'reading' ? '阅读目的与关注问题' : '实验目的'}
                 </label>
                 <textarea
+                  id="note-goal"
                   rows={3}
                   value={goal}
                   onChange={(e) => setGoal(e.target.value)}
@@ -600,10 +601,11 @@ export function NotesPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+                <label htmlFor="note-setup" className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
                   {editNoteType === 'reading' ? '原文实验条件与背景' : '环境与数据版本'}
                 </label>
                 <textarea
+                  id="note-setup"
                   rows={3}
                   value={setup}
                   onChange={(e) => setSetup(e.target.value)}
@@ -613,10 +615,11 @@ export function NotesPage() {
             </div>
 
             <div className="mb-3.5">
-              <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+              <label htmlFor="note-observation" className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
                 {editNoteType === 'reading' ? '核心要点摘记与方法优劣分析' : '现象观察与问题分析'}
               </label>
               <textarea
+                id="note-observation"
                 rows={5}
                 value={observation}
                 onChange={(e) => setObservation(e.target.value)}
@@ -625,10 +628,11 @@ export function NotesPage() {
             </div>
 
             <div>
-              <label className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
+              <label htmlFor="note-next-step" className="mb-1 block text-[12px] font-semibold text-[var(--ink-secondary)]">
                 后续安排与验证计划
               </label>
               <input
+                id="note-next-step"
                 value={nextStep}
                 onChange={(e) => setNextStep(e.target.value)}
                 className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-2 text-[12.5px] outline-none focus:border-[var(--primary-navy)]"
