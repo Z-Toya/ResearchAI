@@ -1,3 +1,4 @@
+import { CollapsibleAsideLayout } from '@/components/common/CollapsibleAsideLayout';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -255,127 +256,7 @@ export function PaperReaderPage() {
   };
 
   return (
-    <div className="grid grid-cols-[minmax(0,1.06fr)_minmax(0,1fr)] items-start gap-4">
-      {taskSuggestions.length > 0 && (
-        <datalist id={taskDatalistId}>
-          {taskSuggestions.map((t) => (
-            <option key={t.id} value={t.task_code}>
-              {t.title}（{t.week_range}）
-            </option>
-          ))}
-        </datalist>
-      )}
-
-      {/* 左侧原文阅读窗格 / 来源已移除引导态 */}
-      {isSourceRemoved || isNotFoundError(pagesError) ? (
-        <div className="rounded-[12px] border border-[var(--line)] bg-white px-6 py-10 text-center shadow-[var(--shadow-sm)]">
-          <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-[#fff1f2] text-[var(--crimson)]">
-            <FileWarning className="h-5 w-5" />
-          </div>
-          <h2 className="text-[15.5px] font-bold text-[var(--navy-dark)]">文献来源已移除</h2>
-          <p className="mx-auto mt-1.5 max-w-md text-[12.5px] leading-[1.65] text-[var(--muted)]">
-            该文献原件已从当前课题文献库中移除，无法继续浏览分页原文或新增批注；右侧仍保留您此前记录的历史批注供查阅或清理。
-          </p>
-          <button
-            type="button"
-            onClick={() => navigate(`/student/${projectId}/literature`)}
-            className="mt-4 inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--navy-dark)] hover:bg-[var(--surface-hover)]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            返回课题文献列表
-          </button>
-        </div>
-      ) : paper?.has_file && paper.parse_status === 'ready' ? (
-        <PdfViewerPane
-          projectId={projectId}
-          paperId={paperId}
-          pageNo={currentPageNo}
-          highlightText={resolvedPdfHighlight}
-          onPageChange={jumpToPage}
-          onSelectQuote={setSelectedQuote}
-        />
-      ) : (
-        <div className="paper-sheet">
-          <div className="mb-4 flex items-center justify-between border-b border-[var(--line)] pb-2 font-sans text-[11.5px] text-[var(--muted)]">
-            <span>
-              {paper?.is_sample && '演示样例 · '}
-              {paper?.code || pagesData?.paper_code} · {paper?.venue || pagesData?.venue}{' '}
-              {paper?.year || pagesData?.year}
-            </span>
-            <div className="flex items-center gap-2">
-              {pages.map((pg) => (
-                <button
-                  key={pg.page_no}
-                  type="button"
-                  onClick={() => jumpToPage(pg.page_no)}
-                  className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${
-                    (activePage?.page_no ?? currentPageNo) === pg.page_no
-                      ? 'bg-[var(--primary-soft)] font-semibold text-[var(--primary-navy)]'
-                      : 'hover:bg-[var(--surface-hover)]'
-                  }`}
-                >
-                  p.{pg.page_no}
-                </button>
-              ))}
-              <button
-                type="button"
-                disabled={currentPageNo <= 1}
-                onClick={() => jumpToPage(Math.max(1, currentPageNo - 1))}
-                className="rounded border border-[var(--line)] p-0.5 disabled:opacity-40"
-                aria-label="上一页"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <span className="font-mono tabular-nums">
-                第 {activePage?.page_no ?? currentPageNo} / {totalPages || 1} 页
-              </span>
-              <button
-                type="button"
-                disabled={Boolean(totalPages && currentPageNo >= totalPages)}
-                onClick={() => {
-                  const nextIdx = pages.findIndex((p) => p.page_no > (activePage?.page_no ?? 0));
-                  const nextPg = nextIdx >= 0 ? pages[nextIdx]?.page_no : currentPageNo + 1;
-                  if (nextPg) jumpToPage(nextPg);
-                }}
-                className="rounded border border-[var(--line)] p-0.5 disabled:opacity-40"
-                aria-label="下一页"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <h2 className="mb-1.5 text-center text-[16.5px] font-bold text-[var(--navy-dark)]">
-            {paper?.title || pagesData?.title}
-          </h2>
-          <p className="mb-4 text-center text-[11.5px] text-[var(--muted)]">
-            {paper?.authors || pagesData?.authors}
-          </p>
-
-          {activePage ? (
-            <div>
-              {activePage.heading && (
-                <h4 className="mb-2 text-[13.5px] font-bold text-[var(--navy-dark)]">
-                  {activePage.heading}
-                </h4>
-              )}
-              <p className="mb-3 text-[12.5px] leading-[1.85] text-[var(--ink)]">
-                {renderHighlightedContent(activePage.content)}
-              </p>
-              <p className="text-[12px] text-[var(--ink-secondary)]">
-                提示：当前为演示样例纸面降级视图；上传真实 PDF 原件后将自动启用逐页 Canvas 渲染与选区摘录。
-              </p>
-            </div>
-          ) : (
-            <p className="text-center text-[12.5px] text-[var(--muted)]">
-              暂无第 {currentPageNo} 页文本，请点击上方页码切换。
-            </p>
-          )}
-        </div>
-      )}
-
-      {/* 右侧阅读批注与要点提取面板 */}
-      <div className="rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
+    <CollapsibleAsideLayout label="阅读批注与要点提取" columnsClassName="xl:grid-cols-[minmax(0,1.25fr)_minmax(320px,0.75fr)]" header={<h2 className="font-semibold text-[var(--navy-dark)]">阅读批注与要点提取</h2>} aside={<>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex gap-[3px] rounded-[8px] bg-[#eaeff5] p-[3px]">
             <button
@@ -701,7 +582,126 @@ export function PaperReaderPage() {
             )}
           </div>
         )}
-      </div>
-    </div>
+
+    </>}>
+      {taskSuggestions.length > 0 && (
+        <datalist id={taskDatalistId}>
+          {taskSuggestions.map((t) => (
+            <option key={t.id} value={t.task_code}>
+              {t.title}（{t.week_range}）
+            </option>
+          ))}
+        </datalist>
+      )}
+
+      {/* 左侧原文阅读窗格 / 来源已移除引导态 */}
+      {isSourceRemoved || isNotFoundError(pagesError) ? (
+        <div className="rounded-[12px] border border-[var(--line)] bg-white px-6 py-10 text-center shadow-[var(--shadow-sm)]">
+          <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-[#fff1f2] text-[var(--crimson)]">
+            <FileWarning className="h-5 w-5" />
+          </div>
+          <h2 className="text-[15.5px] font-bold text-[var(--navy-dark)]">文献来源已移除</h2>
+          <p className="mx-auto mt-1.5 max-w-md text-[12.5px] leading-[1.65] text-[var(--muted)]">
+            该文献原件已从当前课题文献库中移除，无法继续浏览分页原文或新增批注；右侧仍保留您此前记录的历史批注供查阅或清理。
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate(`/student/${projectId}/literature`)}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--navy-dark)] hover:bg-[var(--surface-hover)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            返回课题文献列表
+          </button>
+        </div>
+      ) : paper?.has_file && paper.parse_status === 'ready' ? (
+        <PdfViewerPane
+          projectId={projectId}
+          paperId={paperId}
+          pageNo={currentPageNo}
+          highlightText={resolvedPdfHighlight}
+          onPageChange={jumpToPage}
+          onSelectQuote={setSelectedQuote}
+        />
+      ) : (
+        <div className="paper-sheet">
+          <div className="mb-4 flex items-center justify-between border-b border-[var(--line)] pb-2 font-sans text-[11.5px] text-[var(--muted)]">
+            <span>
+              {paper?.is_sample && '演示样例 · '}
+              {paper?.code || pagesData?.paper_code} · {paper?.venue || pagesData?.venue}{' '}
+              {paper?.year || pagesData?.year}
+            </span>
+            <div className="flex items-center gap-2">
+              {pages.map((pg) => (
+                <button
+                  key={pg.page_no}
+                  type="button"
+                  onClick={() => jumpToPage(pg.page_no)}
+                  className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${
+                    (activePage?.page_no ?? currentPageNo) === pg.page_no
+                      ? 'bg-[var(--primary-soft)] font-semibold text-[var(--primary-navy)]'
+                      : 'hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  p.{pg.page_no}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={currentPageNo <= 1}
+                onClick={() => jumpToPage(Math.max(1, currentPageNo - 1))}
+                className="rounded border border-[var(--line)] p-0.5 disabled:opacity-40"
+                aria-label="上一页"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="font-mono tabular-nums">
+                第 {activePage?.page_no ?? currentPageNo} / {totalPages || 1} 页
+              </span>
+              <button
+                type="button"
+                disabled={Boolean(totalPages && currentPageNo >= totalPages)}
+                onClick={() => {
+                  const nextIdx = pages.findIndex((p) => p.page_no > (activePage?.page_no ?? 0));
+                  const nextPg = nextIdx >= 0 ? pages[nextIdx]?.page_no : currentPageNo + 1;
+                  if (nextPg) jumpToPage(nextPg);
+                }}
+                className="rounded border border-[var(--line)] p-0.5 disabled:opacity-40"
+                aria-label="下一页"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <h2 className="mb-1.5 text-center text-[16.5px] font-bold text-[var(--navy-dark)]">
+            {paper?.title || pagesData?.title}
+          </h2>
+          <p className="mb-4 text-center text-[11.5px] text-[var(--muted)]">
+            {paper?.authors || pagesData?.authors}
+          </p>
+
+          {activePage ? (
+            <div>
+              {activePage.heading && (
+                <h4 className="mb-2 text-[13.5px] font-bold text-[var(--navy-dark)]">
+                  {activePage.heading}
+                </h4>
+              )}
+              <p className="mb-3 text-[12.5px] leading-[1.85] text-[var(--ink)]">
+                {renderHighlightedContent(activePage.content)}
+              </p>
+              <p className="text-[12px] text-[var(--ink-secondary)]">
+                提示：当前为演示样例纸面降级视图；上传真实 PDF 原件后将自动启用逐页 Canvas 渲染与选区摘录。
+              </p>
+            </div>
+          ) : (
+            <p className="text-center text-[12.5px] text-[var(--muted)]">
+              暂无第 {currentPageNo} 页文本，请点击上方页码切换。
+            </p>
+          )}
+        </div>
+      )}
+
+    </CollapsibleAsideLayout>
   );
 }

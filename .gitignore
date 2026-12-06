@@ -3,6 +3,7 @@
 api-nodes*.yaml
 api-nodes*.yml
 .runtime/
+.idea/
 **/__pycache__/
 **/.pytest_cache/
 **/.venv/
@@ -26,3 +27,7 @@ docs/ops/readiness.md
 
 # 本地原始设计计划稿（不纳入仓库追踪，保留 docs/api 与 docs/ops 正式文档）
 docs/[0-9][0-9]_*.md
+
+# 成员3正式接口文档
+!docs/04_文献资料接口与科研规划对接.md
+!docs/05_全项目接口索引.md

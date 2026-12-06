@@ -11,6 +11,7 @@ import (
 	"researchai/internal/config"
 	"researchai/internal/handler"
 	"researchai/internal/model"
+	"researchai/internal/worker"
 	"syscall"
 	"time"
 )
@@ -51,7 +52,10 @@ func main() {
 			}
 		}
 	}()
-	srv := &http.Server{Addr: fmt.Sprintf("%s:%d", c.Server.Bind, c.Server.Port), Handler: handler.New(db, c).Routes(), ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 70 * time.Second}
+	api := handler.New(db, c)
+	jobs := worker.New(db, api.RAG, api.Library, time.Duration(c.RAG.Timeout)*time.Second)
+	go jobs.Run(ctx)
+	srv := &http.Server{Addr: fmt.Sprintf("%s:%d", c.Server.Bind, c.Server.Port), Handler: api.Routes(), ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 70 * time.Second}
 	go func() {
 		<-ctx.Done()
 		timeout, end := context.WithTimeout(context.Background(), 8*time.Second)

@@ -29,6 +29,7 @@ class Store:
                 id TEXT PRIMARY KEY, project TEXT, paper TEXT, version INTEGER,
                 code TEXT, page INTEGER, body TEXT)""")
             db.execute("CREATE INDEX IF NOT EXISTS scope ON chunks(project,paper,version)")
+            db.execute("CREATE TABLE IF NOT EXISTS deleted_papers (project TEXT, paper TEXT, PRIMARY KEY(project,paper))")
             db.commit()
 
     def collection(self, project, create=False):
@@ -45,6 +46,8 @@ class Store:
         rows = [(f"{project}:{paper}:{version}:{page}:{n}", project, paper, version, request.paper_code, page, body)
                 for page, n, body in page_chunks(pages)]
         with self.lock, closing(sqlite3.connect(self.corpus)) as db, db:
+            if db.execute("SELECT 1 FROM deleted_papers WHERE project=? AND paper=?", (project, paper)).fetchone():
+                raise ValueError("Paper was deleted; upload it again with a new paper_id")
             coll = self.collection(project, create=True)
             for start in range(0, len(rows), 64):
                 batch = rows[start:start + 64]
@@ -94,7 +97,15 @@ class Store:
 
     def delete(self, project, paper):
         with self.lock, closing(sqlite3.connect(self.corpus)) as db, db:
+            db.execute("INSERT OR IGNORE INTO deleted_papers VALUES(?,?)", (project, paper))
             coll = self.collection(project)
             if coll is not None:
                 coll.delete(where={"paper": paper})
             db.execute("DELETE FROM chunks WHERE project=? AND paper=?", (project, paper))
+
+    def prune(self, project, paper, keep_version):
+        with self.lock, closing(sqlite3.connect(self.corpus)) as db, db:
+            coll = self.collection(project)
+            if coll is not None:
+                coll.delete(where={"$and": [{"paper": paper}, {"version": {"$lt": keep_version}}]})
+            db.execute("DELETE FROM chunks WHERE project=? AND paper=? AND version<?", (project, paper, keep_version))

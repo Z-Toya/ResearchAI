@@ -1,6 +1,7 @@
 import type { PlanWeightMode } from '@/types/domain';
 
 export const qk = {
+  planningMaterials: (projectId: string, selection: string[] | undefined, offset: number) => ['p', projectId, 'planning-materials', selection === undefined ? 'all' : selection.join(','), offset] as const,
   me: () => ['global', 'me'] as const,
   aiModels: () => ['global', 'ai-models'] as const,
   projects: () => ['global', 'projects'] as const,

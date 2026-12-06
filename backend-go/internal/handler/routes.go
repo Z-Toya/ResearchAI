@@ -23,26 +23,29 @@ import (
 )
 
 type API struct {
-	DB            *gorm.DB
-	Cfg           config.Config
-	RAG           *ragclient.Client
-	Retrieval     service.RetrievalService
-	Model         service.ModelRouter
-	Cache         *router.ChapterCache
-	Planning      *service.PlanningManager
-	Schedule      *service.ScheduleManager
-	Mentor        *service.MentorManager
-	PaperSvc      *service.PaperManager
-	Evidence      service.EvidenceService
-	EvidenceForTx func(tx *gorm.DB) service.EvidenceService
-	Notes         *service.NoteSvc
-	Reading       *service.ReadingSvc
-	Experiments   *service.ExperimentSvc
-	Reports       *service.ReportSvc
-	RecFixtureDir string
-	RecOnline     service.AcademicFetcher
-	RecAdoptGate  *service.AdoptGate
-	Papers        service.PaperPlaceholderCreator
+	Library           *service.PaperLibrary
+	PlanningMaterials service.PlanningMaterialService
+	Search            *service.RetrievalEngine
+	DB                *gorm.DB
+	Cfg               config.Config
+	RAG               *ragclient.Client
+	Retrieval         service.RetrievalService
+	Model             service.ModelRouter
+	Cache             *router.ChapterCache
+	Planning          *service.PlanningManager
+	Schedule          *service.ScheduleManager
+	Mentor            *service.MentorManager
+	PaperSvc          *service.PaperManager
+	Evidence          service.EvidenceService
+	EvidenceForTx     func(tx *gorm.DB) service.EvidenceService
+	Notes             *service.NoteSvc
+	Reading           *service.ReadingSvc
+	Experiments       *service.ExperimentSvc
+	Reports           *service.ReportSvc
+	RecFixtureDir     string
+	RecOnline         service.AcademicFetcher
+	RecAdoptGate      *service.AdoptGate
+	Papers            service.PaperPlaceholderCreator
 }
 
 func New(db *gorm.DB, c config.Config) *API {
@@ -81,6 +84,9 @@ func New(db *gorm.DB, c config.Config) *API {
 		}
 		api.RecOnline = service.NewOnlineAcademicFetcher(onlineCfg)
 	}
+	library := &service.PaperLibrary{DB: db, UploadDir: c.Server.Upload}
+	search := &service.RetrievalEngine{Library: library, Backend: client, Notes: service.PrivateNoteSearch{DB: db}}
+	api.Library, api.PlanningMaterials, api.Search, api.Retrieval = library, library, search, search
 	return api
 }
 
@@ -103,6 +109,9 @@ func (a *API) evidenceServiceForTx(tx *gorm.DB) service.EvidenceService {
 }
 
 func (a *API) Routes() *gin.Engine {
+	if a.Library != nil && a.Cfg.Server.Upload != "" {
+		a.Library.UploadDir = a.Cfg.Server.Upload
+	}
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery(), middleware.Base(a.Cfg.Origins))
@@ -130,6 +139,8 @@ func (a *API) Routes() *gin.Engine {
 		c.JSON(status, payload)
 	})
 	methods := map[string]gin.HandlerFunc{
+		"GET /projects/:id/papers/planning-materials":                   a.planningMaterials,
+		"GET /projects/:id/search":                                      a.searchProject,
 		"POST /auth/login":                                              a.login,
 		"POST /auth/demo-switch":                                        a.demo,
 		"GET /me":                                                       a.me,

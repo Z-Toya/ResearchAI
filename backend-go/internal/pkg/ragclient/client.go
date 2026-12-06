@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"researchai/internal/service"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -17,6 +18,13 @@ type Client struct {
 	URL, Token string
 	HTTP       *http.Client
 }
+
+type HTTPError struct {
+	Status int
+	Detail string
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("rag HTTP %d: %s", e.Status, e.Detail) }
 
 func New(base, token string, seconds int) *Client {
 	return &Client{base, token, &http.Client{Timeout: time.Duration(seconds) * time.Second}}
@@ -41,7 +49,11 @@ func (c *Client) call(ctx context.Context, method, path, trace string, in, out a
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		return fmt.Errorf("rag HTTP %d", res.StatusCode)
+		var detail struct {
+			Detail string `json:"detail"`
+		}
+		_ = json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&detail)
+		return &HTTPError{Status: res.StatusCode, Detail: strings.TrimSpace(detail.Detail)}
 	}
 	if out != nil {
 		return json.NewDecoder(io.LimitReader(res.Body, 32<<20)).Decode(out)
@@ -68,4 +80,8 @@ func (c *Client) Parse(ctx context.Context, trace, project, paper, code string, 
 }
 func (c *Client) Delete(ctx context.Context, trace, project, paper string) error {
 	return c.call(ctx, "DELETE", "/internal/papers/"+url.PathEscape(project)+"/"+url.PathEscape(paper), trace, nil, nil)
+}
+
+func (c *Client) Prune(ctx context.Context, trace, project, paper string, keep int) error {
+	return c.call(ctx, "DELETE", "/internal/papers/"+url.PathEscape(project)+"/"+url.PathEscape(paper)+fmt.Sprintf("?keep_version=%d", keep), trace, nil, nil)
 }

@@ -44,6 +44,7 @@ export function LiteratureLayout() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button type="button" onClick={() => navigate(`/student/${projectId}/planning/materials`)} className="rounded-[7px] border border-[var(--line)] bg-white px-3 py-1.5 text-[12.5px] text-[var(--teal)]">科研规划资料</button>
           <button
             type="button"
             onClick={() => setUploadOpen(true)}
@@ -86,7 +87,7 @@ export function LiteratureLayout() {
           disabled={!activePaper}
           onClick={() => {
             if (activePaper) {
-              navigate(`/student/${projectId}/literature/reader/${activePaper.id}?page=4`);
+              navigate(`/student/${projectId}/literature/reader/${activePaper.id}?page=1`);
             }
           }}
           className={`rounded-[6px] px-3.5 py-1.5 text-[12.5px] font-semibold ${

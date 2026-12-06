@@ -4,7 +4,7 @@ import type { SearchResponse } from '@/types/domain';
 export function searchProject(
   projectId: string,
   query: string,
-  layers: Array<'paper' | 'annotation' | 'note'> = ['paper', 'annotation', 'note'],
+  layers: Array<'paper' | 'annotation' | 'note' | 'tag'> = ['paper', 'annotation', 'note'],
 ): Promise<SearchResponse> {
   const params = new URLSearchParams({
     q: query,

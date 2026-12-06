@@ -293,7 +293,7 @@ func (a *API) overview(c *gin.Context) {
 func (a *API) paperQuery(c *gin.Context) *gorm.DB {
 	return a.DB.Table("papers").Where("project_id=? AND parse_status NOT IN ('deleted','deleting')", c.Param("id")).Select("id,code,title,authors,year,venue,category,parse_status,page_count,dataset_info,compute_info,focus,limitation,last_error,index_version,is_sample, (file_path IS NOT NULL AND file_path <> '') AS has_file")
 }
-func (a *API) papers(c *gin.Context) {
+func (a *API) legacyPapers(c *gin.Context) {
 	v, e := rows(a.paperQuery(c).Order("code"))
 	if e != nil {
 		dbError(c)
@@ -301,7 +301,7 @@ func (a *API) papers(c *gin.Context) {
 	}
 	response.OK(c, v)
 }
-func (a *API) paper(c *gin.Context) {
+func (a *API) legacyPaper(c *gin.Context) {
 	v, e := rows(a.paperQuery(c).Where("id=?", c.Param("pid")))
 	if e != nil {
 		dbError(c)
@@ -313,7 +313,7 @@ func (a *API) paper(c *gin.Context) {
 	}
 	response.OK(c, v[0])
 }
-func (a *API) pages(c *gin.Context) {
+func (a *API) legacyPages(c *gin.Context) {
 	v, e := rows(a.paperQuery(c).Where("id=?", c.Param("pid")))
 	if e != nil {
 		dbError(c)
@@ -361,7 +361,7 @@ func normalizeStoredPaperRelPath(raw string) (string, bool) {
 	return cleaned, true
 }
 
-func (a *API) original(c *gin.Context) {
+func (a *API) legacyOriginal(c *gin.Context) {
 	project, paper := c.Param("id"), c.Param("pid")
 	if !isSafeProjectPathSegment(project) || !isSafeProjectPathSegment(paper) {
 		missing(c)
