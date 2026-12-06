@@ -2579,11 +2579,10 @@ export const planningAndExecHandlers = [
     const recs = resolved.project.recommendations;
     const query = new URL(request.url).searchParams;
     const discover = query.get('discover') === '1';
-    if (discover && recs.length > 1) recs.push(recs.shift()!);
     const favorites = getMockDb().favorites[params.id as string] ?? [];
     const items = recs.map((r) => ({ ...r, favorited: favorites.some((f) => f.id === r.id) }));
     return discover && query.get('refresh_status') === '1'
-      ? ok({ items, status: items.length ? 'updated' : 'no_results', count: items.length })
+      ? ok({ items, status: 'no_results', count: 0 })
       : ok(items);
   }),
 

@@ -96,6 +96,7 @@ export function App() {
                 <Route path="experiments" element={<ExperimentsLayout />}>
                   <Route index element={<Navigate to="archives" replace />} />
                   <Route path="archives" element={<StageFileArchivesPage />} />
+                  <Route path="archives/records" element={<ExperimentArchivesPage />} />
                   <Route path="archives/:experimentId" element={<ExperimentArchivesPage />} />
                   <Route path="schedule" element={<ExperimentSchedulePage />} />
                   <Route path="report" element={<StageReportPage />} />

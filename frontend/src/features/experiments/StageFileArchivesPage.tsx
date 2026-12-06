@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, BarChart3, FolderOpen, Paperclip, Upload } from 'lucide-react';
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StatusTag, type TagTone } from '@/components/common/StatusTag';
 import { ExperimentMetricsTable } from '@/components/experiments/ExperimentMetricsTable';
@@ -379,14 +379,22 @@ export function StageFileArchivesPage() {
           </StatusTag>
           <StatusTag tone="blue">支持 Word / PDF / 图片 / Excel</StatusTag>
         </div>
-        <button
-          type="button"
-          onClick={goSchedule}
-          className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]"
-        >
-          前往进度排期调整阶段
-          <ArrowRight className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            to={`${m4Routes.experiment(projectId)}/records`}
+            className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]"
+          >
+            管理实验记录
+          </Link>
+          <button
+            type="button"
+            onClick={goSchedule}
+            className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--line-strong)] bg-white px-3 py-1.5 text-[12.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]"
+          >
+            前往进度排期调整阶段
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
       <p className="mt-2 text-[12.5px] text-[var(--ink-secondary)]">
         按时读取「进度排期」中的全部阶段任务，每新增或调整一个排期阶段，即在此处自动生成对应的文件归档板块。可按阶段上传
