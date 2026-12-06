@@ -103,7 +103,7 @@ if [ "$ROLLBACK" = "1" ]; then
 	if [ -n "$PREV_RAG" ]; then
 		docker image inspect "$PREV_RAG" >/dev/null 2>&1 || die "旧RAG镜像不存在，拒绝恢复数据" 2
 	fi
-	# Validate the archive, back up current data, stop writers and restore data first.
+	# Validate the archive, stop writers, back up the final state and restore data.
 	# No old application may be started against the newer schema.
 	info "恢复部署前数据；升级后的新增数据将保存在恢复前安全备份中"
 	"$ROOT/scripts/restore.sh" "$DATA_BACKUP" --no-start ||
