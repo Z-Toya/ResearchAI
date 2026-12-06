@@ -1,9 +1,9 @@
 [
  {"event":"trace","data":{"step":1,"name":"任务识别","status":"done","detail":"light","session_id":"sample-session","message_id":"sample-message"}},
- {"event":"trace","data":{"step":2,"name":"课题检索","status":"done","detail":"缺少证据","cache_hit":false}},
- {"event":"trace","data":{"step":3,"name":"模型分析","status":"running","detail":"light"}},
- {"event":"delta","data":{"text":"本轮缺少可核验的资料。"}},
+ {"event":"trace","data":{"step":2,"name":"课题检索","status":"done","detail":"通用问答（无特定文献限定）","cache_hit":false}},
+ {"event":"trace","data":{"step":3,"name":"模型分析","status":"running","detail":"deepseek-chat","model_name":"deepseek-chat"}},
+ {"event":"delta","data":{"text":"示例回答正文。"}},
  {"event":"trace","data":{"step":4,"name":"来源核对","status":"done","detail":"未引用"}},
  {"event":"citations","data":{"citations":[]}},
- {"event":"done","data":{"status":"completed","session_id":"sample-session","message_id":"sample-message","model_tier":"light","latency_ms":1,"tokens_in":null,"tokens_out":null,"cost_cny":null,"cost_complete":false,"is_mock":true,"error_message":""}}
+ {"event":"done","data":{"status":"completed","session_id":"sample-session","message_id":"sample-message","model_tier":"light","model_name":"deepseek-chat","latency_ms":1,"tokens_in":null,"tokens_out":null,"cost_cny":null,"cost_complete":false,"is_mock":true,"error_message":""}}
 ]

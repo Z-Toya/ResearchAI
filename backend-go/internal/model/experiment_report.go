@@ -43,6 +43,8 @@ type StageReport struct {
 	BoundExpVersionsJSON string  `gorm:"column:bound_exp_versions_json" json:"bound_exp_versions_json"`
 	ReviewStatus         string  `gorm:"column:review_status" json:"review_status"`
 	SubmittedAt          *string `gorm:"column:submitted_at" json:"submitted_at"`
+	SyncedToMentor       bool    `gorm:"column:synced_to_mentor;default:false" json:"synced_to_mentor"`
+	SyncedAt             *string `gorm:"column:synced_at" json:"synced_at,omitempty"`
 	ModelUsed            string  `gorm:"column:model_used;default:''" json:"model_used,omitempty"`
 }
 

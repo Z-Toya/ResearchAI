@@ -37,3 +37,9 @@ var PaperJobs string
 
 //go:embed 012_paper_tags.sql
 var PaperTags string
+
+//go:embed 013_integration_fixes.sql
+var IntegrationFixes string
+
+//go:embed 014_paper_source_url.sql
+var PaperSourceURL string

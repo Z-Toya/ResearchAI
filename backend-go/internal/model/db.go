@@ -17,7 +17,7 @@ import (
 	"researchai/migrations"
 )
 
-const Version = 12
+const Version = 14
 
 // migrationsSQL lists schema versions in order; entry i upgrades the database to version i+1.
 // 001–003 come from dev (#9); 004–009 are the planning/schedule extensions from #10.
@@ -34,6 +34,8 @@ var migrationsSQL = []string{
 	migrations.SessionsFavorites,
 	migrations.PaperJobs,
 	migrations.PaperTags,
+	migrations.IntegrationFixes,
+	migrations.PaperSourceURL,
 }
 
 func ID() string  { return strings.ToLower(rand.Text()) }

@@ -124,6 +124,8 @@ type StageReportDTO struct {
 	PendingExpNote   string        `json:"pending_exp_note,omitempty"`
 	ReviewStatus     string        `json:"review_status"`
 	SubmittedAt      *string       `json:"submitted_at,omitempty"`
+	SyncedToMentor   bool          `json:"synced_to_mentor"`
+	SyncedAt         *string       `json:"synced_at,omitempty"`
 	Citations        []CitationRef `json:"citations"`
 }
 

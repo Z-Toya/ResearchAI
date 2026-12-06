@@ -24,6 +24,7 @@ type Paper struct {
 	LeaseUntil   *string `gorm:"column:lease_until" json:"lease_until"`
 	LastError    string  `gorm:"column:last_error" json:"last_error"`
 	IsSample     bool    `gorm:"column:is_sample" json:"is_sample"`
+	SourceURL    string  `gorm:"column:source_url" json:"source_url,omitempty"`
 }
 
 func (Paper) TableName() string { return "papers" }

@@ -251,6 +251,7 @@ func assertPlanningAndScheduleColumns(t *testing.T, db *gorm.DB) {
 		"candidate_topics": {"pending_scope", "scope_basis", "score_adjustments_json", "focus_mode", "plan_meta_json"},
 		"plan_stages":      {"deliverables_json", "sort_order", "detail_json"},
 		"stage_reports":    {"model_used", "stage_id"},
+		"papers":           {"source_url"},
 	} {
 		for _, col := range cols {
 			if !db.Migrator().HasColumn(table, col) {

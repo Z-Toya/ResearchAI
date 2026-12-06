@@ -55,20 +55,45 @@ func Seed(db *gorm.DB, profile string) error {
 				continue
 			}
 			for _, row := range records[table] {
+				var syncedHash string
+				var userID, loginName string
 				if table == "users" {
-					name := row["login_name"].(string)
-					if name == "student_lin" || name == "mentor_zhu" || name == "admin" {
-						if pwd := os.Getenv("DEMO_PASSWORD_" + strings.ToUpper(name)); pwd != "" {
+					loginName = row["login_name"].(string)
+					userID, _ = row["id"].(string)
+					if loginName == "student_lin" || loginName == "mentor_zhu" || loginName == "admin" {
+						if pwd := os.Getenv("DEMO_PASSWORD_" + strings.ToUpper(loginName)); pwd != "" {
 							hash, err := bcrypt.GenerateFromPassword([]byte(pwd), bcrypt.DefaultCost)
 							if err != nil {
 								return err
 							}
-							row["password_hash"] = string(hash)
+							syncedHash = string(hash)
+							row["password_hash"] = syncedHash
 						}
 					}
 				}
 				if err := tx.Table(table).Clauses(clause.OnConflict{DoNothing: true}).Create(row).Error; err != nil {
 					return fmt.Errorf("seed %s: %w", table, err)
+				}
+				if table == "users" && syncedHash != "" && userID != "" {
+					if err := tx.Table("users").Where("id = ? AND login_name = ?", userID, loginName).Update("password_hash", syncedHash).Error; err != nil {
+						return fmt.Errorf("sync demo password %s: %w", loginName, err)
+					}
+				}
+			}
+		}
+		if !alreadySeeded {
+			// Mark seeded demo projects that already have synced experiments as having their baseline schedule synced.
+			_ = tx.Exec(`UPDATE projects SET schedule_synced_to_mentor = TRUE, schedule_synced_version = COALESCE((SELECT pv.version_tag FROM plan_versions pv WHERE pv.project_id = projects.id ORDER BY pv.created_at DESC, pv.id DESC LIMIT 1), 'v2.0') WHERE EXISTS (SELECT 1 FROM experiments e WHERE e.project_id = projects.id AND e.synced_to_mentor = TRUE)`).Error
+			_ = tx.Exec(`UPDATE stage_reports SET synced_to_mentor = TRUE, synced_at = submitted_at WHERE review_status IN ('submitted', 'reviewed')`).Error
+			var seededProjs []Project
+			if err := tx.Where("schedule_synced_to_mentor = ?", true).Find(&seededProjs).Error; err == nil {
+				for _, p := range seededProjs {
+					var pStages []PlanStage
+					if err := tx.Where("project_id = ?", p.ID).Order("sort_order ASC, id ASC").Find(&pStages).Error; err == nil && len(pStages) > 0 {
+						if raw, merr := json.Marshal(pStages); merr == nil {
+							_ = tx.Model(&Project{}).Where("id = ?", p.ID).Update("synced_stages_json", string(raw)).Error
+						}
+					}
 				}
 			}
 		}

@@ -1,0 +1,12 @@
+ALTER TABLE users ADD COLUMN onboarded BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE projects ADD COLUMN schedule_synced_to_mentor BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE projects ADD COLUMN schedule_synced_version TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN schedule_synced_at TEXT;
+ALTER TABLE projects ADD COLUMN synced_stages_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE stage_files ADD COLUMN synced_to_mentor BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE stage_files ADD COLUMN synced_at TEXT;
+ALTER TABLE stage_reports ADD COLUMN synced_to_mentor BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE stage_reports ADD COLUMN synced_at TEXT;
+ALTER TABLE qa_messages ADD COLUMN model_name TEXT NOT NULL DEFAULT '';
+UPDATE stage_reports SET synced_to_mentor = TRUE, synced_at = submitted_at WHERE review_status IN ('submitted', 'reviewed');
+UPDATE qa_messages SET model_name = COALESCE((SELECT l.model_name FROM model_call_logs l WHERE l.project_id = qa_messages.project_id AND l.message_id = qa_messages.id AND l.model_name <> '' ORDER BY l.attempt_no DESC LIMIT 1), '') WHERE model_name = '';

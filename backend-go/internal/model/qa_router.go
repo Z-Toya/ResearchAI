@@ -25,6 +25,7 @@ type QAMessage struct {
 	CitationsJSON   string   `gorm:"column:citations_json" json:"citations_json"`
 	TraceJSON       string   `gorm:"column:trace_json" json:"trace_json"`
 	ModelTier       string   `gorm:"column:model_tier" json:"model_tier"`
+	ModelName       string   `gorm:"column:model_name;default:''" json:"model_name"`
 	LatencyMS       int      `gorm:"column:latency_ms" json:"latency_ms"`
 	TokensIn        *int     `gorm:"column:tokens_in" json:"tokens_in"`
 	TokensOut       *int     `gorm:"column:tokens_out" json:"tokens_out"`
