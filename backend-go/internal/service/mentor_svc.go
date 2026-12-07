@@ -108,6 +108,7 @@ type MentorInspectDTO struct {
 	CompletionPct          int                             `json:"completion_pct"`
 	CurrentVersion         string                          `json:"current_version"`
 	Stages                 []PlanStageDTO                  `json:"stages"`
+	SharedStageFiles       []StageDeliverableDTO           `json:"shared_stage_files,omitempty"`
 	ScheduleVersions       []PlanVersionDTO                `json:"schedule_versions,omitempty"`
 	PaperCount             int64                           `json:"paper_count"`
 	ProposalDeadline       string                          `json:"proposal_deadline"`
@@ -197,23 +198,21 @@ func (m *MentorManager) loadSubmittedReports(ctx context.Context, projectID stri
 
 func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (MentorOverviewDTO, error) {
 	type projStudentRow struct {
-		ProjectID              string
-		ProjectName            string
-		MentorMode             string
-		CompletionPct          int
-		CurrentStageIdx        int
-		ResearchQuestion       string
-		ScheduleSyncedToMentor bool
-		SyncedStagesJSON       string
-		StudentID              string
-		StudentName            string
-		Grade                  string
+		ProjectID        string
+		ProjectName      string
+		MentorMode       string
+		CompletionPct    int
+		CurrentStageIdx  int
+		ResearchQuestion string
+		StudentID        string
+		StudentName      string
+		Grade            string
 	}
 	var rows []projStudentRow
 	if err := m.DB.WithContext(ctx).
 		Table("projects AS p").
 		Joins("JOIN users u ON u.id = p.student_id").
-		Select("p.id AS project_id, p.name AS project_name, p.mentor_mode, p.completion_pct, p.current_stage_idx, p.research_question, p.schedule_synced_to_mentor, p.synced_stages_json, u.id AS student_id, u.name AS student_name, u.grade").
+		Select("p.id AS project_id, p.name AS project_name, p.mentor_mode, p.research_question, u.id AS student_id, u.name AS student_name, u.grade").
 		Where("p.mentor_id = ?", mentorID).
 		Order("p.id").
 		Scan(&rows).Error; err != nil {
@@ -274,22 +273,31 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 			syncedExpSet[exp.ID] = true
 		}
 
-		var stages []model.PlanStage
-		if r.ScheduleSyncedToMentor {
-			stages, _ = decodeSyncedScheduleSnapshot(r.SyncedStagesJSON, r.ProjectID)
-			if len(stages) != 0 {
-				var liveStages []model.PlanStage
-				_ = m.DB.WithContext(ctx).Scopes(model.ScopeByProject(r.ProjectID)).Find(&liveStages).Error
-				overlaySyncedStageDeliverables(stages, liveStages)
-			}
+		_, stages, _, err := readLatestMentorScheduleRelease(m.DB.WithContext(ctx), r.ProjectID)
+		if err != nil {
+			return MentorOverviewDTO{}, err
+		}
+		if len(stages) != 0 {
+			var liveStages []model.PlanStage
+			_ = m.DB.WithContext(ctx).Select("id", "deliverables_json").Scopes(model.ScopeByProject(r.ProjectID)).Find(&liveStages).Error
+			overlaySyncedStageDeliverables(stages, liveStages)
 		}
 		sortPlanStages(stages)
+		completionPct, currentStageIdx := scheduleProgress(stages)
 		stageFilesByStage := loadProjectStageFiles(m.DB.WithContext(ctx), r.ProjectID)
+		releasedStageIDs := make(map[string]bool, len(stages))
+		for _, st := range stages {
+			releasedStageIDs[st.ID] = true
+		}
+		standaloneFiles, err := listStandaloneSharedStageFiles(m.DB.WithContext(ctx), r.ProjectID, releasedStageIDs, syncedExpSet, stageFilesByStage)
+		if err != nil {
+			return MentorOverviewDTO{}, err
+		}
 		sharedNotes := sharedArchiveProgressNotes(syncedExps)
 		stageSummaries := make([]MentorStageSummaryDTO, 0, len(stages))
 		activeStageNote := ""
 		hasRefining := false
-		deliverableCount := 0
+		deliverableCount := len(standaloneFiles)
 		for _, st := range stages {
 			merged := mergeStageDeliverables(parseStageDeliverables(r.ProjectID, st.ID, st.DeliverablesJSON), stageFilesByStage[st.ID])
 			delivs, hidUnsynced := filterDeliverablesForScope(merged, true, syncedExpSet)
@@ -384,6 +392,21 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 				})
 			}
 		}
+		for _, file := range standaloneFiles {
+			at := firstNonEmptyStr(file.SyncedAt, file.UploadedAt)
+			stuNotifications = append(stuNotifications, MentorSubmissionNotificationDTO{
+				ID:          fmt.Sprintf("deliv:%s:%s:%s", r.ProjectID, file.StageID, file.ID),
+				ProjectID:   r.ProjectID,
+				ProjectName: r.ProjectName,
+				StudentID:   r.StudentID,
+				StudentName: r.StudentName,
+				Kind:        "deliverable",
+				Title:       fmt.Sprintf("共享了成果文件《%s》", file.Filename),
+				TargetPath:  fmt.Sprintf("/mentor/projects/%s/experiments?tab=progress", r.ProjectID),
+				CreatedAt:   at,
+				Unreviewed:  latestFb.CreatedAt == "" || (at != "" && at > latestFb.CreatedAt),
+			})
+		}
 		for _, exp := range syncedExps {
 			unreviewed := latestFb.CreatedAt == "" || (strVal(exp.SyncedAt) != "" && strVal(exp.SyncedAt) > latestFb.CreatedAt)
 			stuNotifications = append(stuNotifications, MentorSubmissionNotificationDTO{
@@ -467,7 +490,7 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 		}
 
 		switch {
-		case (daysLeft < 30 && r.CompletionPct < 50) || (r.CompletionPct < 38 && len(syncedExps) == 0 && len(stages) == 0):
+		case (daysLeft < 30 && completionPct < 50) || (completionPct < 38 && len(syncedExps) == 0 && len(stages) == 0):
 			risk = "lagging"
 			if strings.TrimSpace(r.ResearchQuestion) == "" {
 				statusNote = "尚未完成选题方向与阶段排期确认，需督促尽快锁定开题计划"
@@ -515,7 +538,7 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 		if len(projTopicHistory) > 0 {
 			latestTopicAt = projTopicHistory[0].ChangedAt
 		}
-		weight := deliverableCount*100 + len(syncedExps)*40 + len(submittedReps)*50 + len(stages)*10 + r.CompletionPct
+		weight := deliverableCount*100 + len(syncedExps)*40 + len(submittedReps)*50 + len(stages)*10 + completionPct
 
 		if _, seen := byStudent[r.StudentID]; !seen {
 			studentOrder = append(studentOrder, r.StudentID)
@@ -531,8 +554,8 @@ func (m *MentorManager) GetOverview(ctx context.Context, mentorID string) (Mento
 				ResearchQuestion:      r.ResearchQuestion,
 				SelectedTopicTitle:    selectedTopic,
 				MentorTopicDetail:     cfg.MentorTopicDetail,
-				StageName:             stageIdxName(r.CurrentStageIdx),
-				CompletionPct:         r.CompletionPct,
+				StageName:             stageIdxName(currentStageIdx),
+				CompletionPct:         completionPct,
 				LatestUpdate:          latestUpdate,
 				RiskLevel:             risk,
 				StatusNote:            statusNote,
@@ -716,26 +739,25 @@ func (m *MentorManager) GetProjectInspect(ctx context.Context, projectID string)
 	if err != nil {
 		return MentorInspectDTO{}, err
 	}
-	versions := []PlanVersionDTO{}
-	// The scoped schedule supplies the only trusted version bound. No bound
-	// means we cannot distinguish shared versions from private student edits.
-	if syncedVer := sched.CurrentVersion; syncedVer != "" {
-		allVers, verr := m.Schedule.listVersions(ctx, projectID, sharedArchiveProgressNotes(exps))
-		if verr != nil {
-			return MentorInspectDTO{}, verr
-		}
-		smaj, smin, sok := parseScheduleVersionTag(syncedVer)
-		for _, v := range allVers {
-			if v.VersionTag == syncedVer {
-				versions = append(versions, v)
-				continue
-			}
-			if vmaj, vmin, vok := parseScheduleVersionTag(v.VersionTag); sok && vok {
-				if vmaj < smaj || (vmaj == smaj && vmin <= smin) {
-					versions = append(versions, v)
-				}
-			}
-		}
+	versions, err := m.Schedule.listMentorScheduleReleases(ctx, projectID, sharedArchiveProgressNotes(exps))
+	if err != nil {
+		return MentorInspectDTO{}, err
+	}
+	releasedStageIDs := make(map[string]bool, len(sched.Stages))
+	statuses := make([]string, 0, len(sched.Stages))
+	for _, st := range sched.Stages {
+		releasedStageIDs[st.ID] = true
+		statuses = append(statuses, st.Status)
+	}
+	completionPct, _ := scheduleProgressForStatuses(statuses)
+	syncedExpIDs := make(map[string]bool, len(exps))
+	for _, exp := range exps {
+		syncedExpIDs[exp.ID] = true
+	}
+	sharedFiles, err := listStandaloneSharedStageFiles(m.DB.WithContext(ctx), projectID, releasedStageIDs, syncedExpIDs,
+		loadProjectStageFiles(m.DB.WithContext(ctx), projectID))
+	if err != nil {
+		return MentorInspectDTO{}, err
 	}
 	reps, err := m.loadSubmittedReports(ctx, projectID)
 	if err != nil {
@@ -782,11 +804,19 @@ func (m *MentorManager) GetProjectInspect(ctx context.Context, projectID string)
 		if spTopic == "" {
 			spTopic = firstNonEmptyStr(sp.ResearchQuestion, spCfg.MentorTopicDetail, sp.Name)
 		}
+		sharedPct := completionPct
+		if sp.ID != projectID {
+			_, sharedStages, _, err := readLatestMentorScheduleRelease(m.DB.WithContext(ctx), sp.ID)
+			if err != nil {
+				return MentorInspectDTO{}, err
+			}
+			sharedPct, _ = scheduleProgress(sharedStages)
+		}
 		relatedProjects = append(relatedProjects, MentorStudentProjectOptionDTO{
 			ProjectID:          sp.ID,
 			ProjectName:        sp.Name,
 			SelectedTopicTitle: spTopic,
-			CompletionPct:      sp.CompletionPct,
+			CompletionPct:      sharedPct,
 			IsPrimary:          sp.ID == proj.ID,
 		})
 		spHist := parseTopicHistory(spCfg.LiteratureGuardJSON)
@@ -842,10 +872,11 @@ func (m *MentorManager) GetProjectInspect(ctx context.Context, projectID string)
 		FixedAnalysis:          cfgDTO.FixedAnalysis,
 		TopicHistory:           combinedHistory,
 		RelatedProjects:        relatedProjects,
-		CompletionPct:          proj.CompletionPct,
+		CompletionPct:          completionPct,
 		CurrentVersion:         sched.CurrentVersion,
 		Stages:                 sched.Stages,
 		ScheduleVersions:       versions,
+		SharedStageFiles:       sharedFiles,
 		PaperCount:             paperCount,
 		ProposalDeadline:       cfgDTO.ProposalDeadline,
 		DaysRemaining:          daysRemaining,

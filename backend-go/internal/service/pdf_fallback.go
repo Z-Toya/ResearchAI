@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -63,6 +64,12 @@ func (f *LocalFallbackRAG) Parse(ctx context.Context, trace, project, paper, cod
 	return f.parseLocalPDF(ctx, project, paper, code, version)
 }
 
+// RebuildRemote is used by the worker to retry the Python index without
+// re-publishing local pages when that service is still unavailable.
+func (f *LocalFallbackRAG) RebuildRemote(ctx context.Context, trace, project, paper, code string, version int) (Parsed, error) {
+	return f.Primary.Parse(ctx, trace, project, paper, code, version)
+}
+
 func (f *LocalFallbackRAG) Delete(ctx context.Context, trace, project, paper string) error {
 	err := f.Primary.Delete(ctx, trace, project, paper)
 	if isRAGConnRefused(err) {
@@ -83,11 +90,51 @@ func (f *LocalFallbackRAG) Prune(ctx context.Context, trace, project, paper stri
 }
 
 func (f *LocalFallbackRAG) Search(ctx context.Context, trace, project, query string, versions map[string]int) ([]Hit, error) {
-	hits, err := f.Primary.Search(ctx, trace, project, query, versions)
-	if err == nil || !isRAGConnRefused(err) || f.Library == nil || f.Library.DB == nil {
-		return hits, err
+	if len(versions) == 0 || f.Library == nil || f.Library.DB == nil {
+		return f.Primary.Search(ctx, trace, project, query, versions)
 	}
-	return f.searchSQLitePages(ctx, project, query, versions)
+	localVersions := make(map[string]int)
+	remoteVersions := make(map[string]int)
+	var local []model.Paper
+	if err := f.Library.DB.WithContext(ctx).Model(&model.Paper{}).Scopes(model.ScopeByProject(project)).
+		Where("local_index_version>0 AND parse_status NOT IN ('deleted','deleting')").
+		Select("id, local_index_version").Find(&local).Error; err != nil {
+		return nil, err
+	}
+	for _, paper := range local {
+		if versions[paper.ID] == paper.LocalIndexVersion {
+			localVersions[paper.ID] = paper.LocalIndexVersion
+		}
+	}
+	for id, version := range versions {
+		if _, found := localVersions[id]; !found {
+			remoteVersions[id] = version
+		}
+	}
+	var hits []Hit
+	if len(remoteVersions) > 0 {
+		remoteHits, err := f.Primary.Search(ctx, trace, project, query, remoteVersions)
+		if err != nil {
+			if isRAGConnRefused(err) {
+				return f.searchSQLitePages(ctx, project, query, versions)
+			}
+			if len(localVersions) == 0 {
+				return nil, err
+			}
+			// Local pages remain useful independently of a remote search error.
+		}
+		hits = remoteHits
+	}
+	if len(localVersions) == 0 {
+		return hits, nil
+	}
+	localHits, err := f.searchSQLitePages(ctx, project, query, localVersions)
+	if err != nil {
+		return nil, err
+	}
+	hits = append(hits, localHits...)
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
+	return hits, nil
 }
 
 func (f *LocalFallbackRAG) searchSQLitePages(ctx context.Context, project, query string, versions map[string]int) ([]Hit, error) {
@@ -109,7 +156,7 @@ func (f *LocalFallbackRAG) searchSQLitePages(ctx context.Context, project, query
 	var rows []pageRow
 	if err := f.Library.DB.WithContext(ctx).Table("paper_pages pg").
 		Joins("JOIN papers p ON p.id = pg.paper_id AND p.project_id = pg.project_id").
-		Select("pg.paper_id, p.code, p.index_version AS version, pg.page_no, pg.content").
+		Select("pg.paper_id, p.code, CASE WHEN p.local_index_version>0 THEN p.local_index_version ELSE p.index_version END AS version, pg.page_no, pg.content").
 		Where("pg.project_id = ? AND pg.paper_id IN ? AND p.parse_status NOT IN ('deleted','deleting')", project, paperIDs).
 		Order("pg.paper_id, pg.page_no").
 		Find(&rows).Error; err != nil {
@@ -174,10 +221,8 @@ func splitQueryTokens(q string) []string {
 }
 
 func sliceExactSubstring(content string, byteHint int, maxRunes int) string {
-	if byteHint < 0 {
-		byteHint = 0
-	}
-	for byteHint > 0 && !utf8.RuneStart(content[byteHint]) {
+	byteHint = max(0, min(byteHint, len(content)))
+	for byteHint > 0 && byteHint < len(content) && !utf8.RuneStart(content[byteHint]) {
 		byteHint--
 	}
 	prefixRunes := utf8.RuneCountInString(content[:byteHint])
@@ -203,10 +248,7 @@ func (f *LocalFallbackRAG) parseLocalPDF(ctx context.Context, project, paperID, 
 
 	pages, extractErr := ExtractPDFPages(data, firstNonEmptyStr(rec.Title, code))
 	if extractErr != nil || len(pages) == 0 {
-		pages = []Page{{
-			No:   1,
-			Text: fmt.Sprintf("《%s》（编号：%s）PDF 原件已完成本地归档校验，可点击「阅读」在线翻页查看排版图表与添加批注。", firstNonEmptyStr(rec.Title, code), code),
-		}}
+		return Parsed{}, errors.New("本地未能提取 PDF 原文，请恢复检索服务后重试")
 	}
 	if len(pages) > 300 {
 		pages = pages[:300]
@@ -219,12 +261,13 @@ func (f *LocalFallbackRAG) parseLocalPDF(ctx context.Context, project, paperID, 
 		}
 	}
 	if !hasText {
-		pages[0].Text = fmt.Sprintf("《%s》（编号：%s）PDF 原件已完成本地归档校验。", firstNonEmptyStr(rec.Title, code), code)
+		return Parsed{}, errors.New("PDF 没有可提取文本，可能是扫描件")
 	}
 	return Parsed{
-		Count:   len(pages),
-		Version: version,
-		Chunks:  max(1, len(pages)),
-		Pages:   pages,
+		LocalOnly: true,
+		Count:     len(pages),
+		Version:   version,
+		Chunks:    max(1, len(pages)),
+		Pages:     pages,
 	}, nil
 }

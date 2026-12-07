@@ -774,6 +774,10 @@ func TestFixedTopicAnalysisAndMentorSupervision(t *testing.T) {
 		t.Fatalf("incomplete fixed-topic analysis: %+v", fixedRes.Analysis)
 	}
 
+	if rr := call("POST", "/projects/proj-a/mentor-sync", `{"sync_schedule":true}`, stu, "proj-a"); rr.Code != 200 {
+		t.Fatalf("student could not explicitly share stages for supervision: %d %s", rr.Code, rr.Body)
+	}
+
 	// 3. Mentor overview exposes student's selected topic, mentor_mode, and stages_summary.
 	rOv := call("GET", "/mentor/overview", "", mentor, "")
 	if rOv.Code != 200 {

@@ -218,6 +218,7 @@ export function MentorInspectPage() {
 
   const privateAction = privateError ? classifyApiError(privateError) : null;
   const stages = inspect.stages ?? [];
+  const sharedStageFiles = inspect.shared_stage_files ?? [];
   const modeLabel = inspect.mentor_mode ? MODE_LABELS[inspect.mentor_mode] : '课题规划';
   const hasCollapsibleRationale = Boolean(inspect.selected_candidate || inspect.fixed_analysis);
 
@@ -556,18 +557,20 @@ export function MentorInspectPage() {
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-[15px] font-bold text-[var(--navy-dark)]">
-                  阶段工作计划与执行进度（版本 {inspect.current_version || 'v1.0'}）
+                  阶段工作计划与执行进度{inspect.current_version ? `（版本 ${inspect.current_version}）` : ''}
                 </h2>
                 <p className="text-[12px] text-[var(--muted)]">
-                  整体完成度 {inspect.completion_pct ?? 0}% · 点击各阶段「详情」可展开快检、细致进程与归档成果文件
+                  {stages.length > 0
+                    ? `已共享排期完成度 ${inspect.completion_pct ?? 0}% · 点击「详情」查看工作进度与成果文件`
+                    : '仅显示学生明确共享的排期快照'}
                 </p>
               </div>
             </div>
 
             {stages.length === 0 ? (
               <EmptyState
-                title="学生尚未确认阶段计划"
-                description="待学生在「科研规划 · 阶段计划」确认排期后，将在此实时展示各阶段工作进度。"
+                title="暂无已共享的阶段排期"
+                description="学生明确分享排期快照后，将在这里显示；单独分享文件不会公开排期。"
               />
             ) : (
               <div className="overflow-x-auto rounded-[9px] border border-[var(--line)]">
@@ -749,6 +752,19 @@ export function MentorInspectPage() {
               </div>
             )}
           </div>
+
+          {sharedStageFiles.length > 0 && (
+            <section aria-label="单独共享的阶段文件" className="rounded-[12px] border border-[var(--line)] bg-white p-5 shadow-[var(--shadow-sm)]">
+              <h2 className="mb-2 text-[15px] font-bold text-[var(--navy-dark)]">单独共享的阶段文件</h2>
+              <StageDeliverablesBox
+                projectId={projectId}
+                taskCode=""
+                deliverables={sharedStageFiles}
+                mode="mentor"
+                compact
+              />
+            </section>
+          )}
 
           {/* Collapsible Schedule Version History (collapsed by default) */}
           {inspect.schedule_versions && inspect.schedule_versions.length > 0 && (

@@ -396,6 +396,7 @@ export interface AnnotationItem {
   project_id: string;
   paper_id: string;
   paper_code: string;
+  source_removed?: boolean;
   page_no: number;
   quote: string;
   comment: string;
@@ -410,6 +411,7 @@ export interface NoteItem {
   title: string;
   task_ref: string;
   paper_refs: string[];
+  removed_paper_refs?: string[];
   source_message_id?: string;
   goal: string;
   setup: string;
@@ -427,6 +429,7 @@ export interface SearchHitItem {
   label: string;
   page_no?: number;
   highlight_id?: string;
+  source_removed?: boolean;
   excerpt: string;
 }
 
@@ -1041,6 +1044,7 @@ export interface MentorInspectResponse {
   completion_pct?: number;
   current_version?: string;
   stages?: PlanStageItem[];
+  shared_stage_files?: StageDeliverable[];
   schedule_versions?: PlanVersionItem[];
   paper_count: number;
   proposal_deadline: string;

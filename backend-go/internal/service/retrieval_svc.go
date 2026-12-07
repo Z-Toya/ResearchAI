@@ -42,7 +42,7 @@ func (s *RetrievalEngine) Search(ctx context.Context, trace, project, query stri
 		var page struct{ Content, Code string }
 		err := s.Library.DB.WithContext(ctx).Table("paper_pages pg").
 			Joins("JOIN papers p ON p.id=pg.paper_id AND p.project_id=pg.project_id").Select("pg.content,p.code").
-			Where("pg.project_id=? AND pg.paper_id=? AND pg.page_no=? AND p.index_version=? AND p.parse_status NOT IN ('deleted','deleting')", project, hit.PaperID, hit.PageNo, hit.Version).Take(&page).Error
+			Where("pg.project_id=? AND pg.paper_id=? AND pg.page_no=? AND (CASE WHEN p.local_index_version>0 THEN p.local_index_version ELSE p.index_version END)=? AND p.parse_status NOT IN ('deleted','deleting')", project, hit.PaperID, hit.PageNo, hit.Version).Take(&page).Error
 		if err == gorm.ErrRecordNotFound {
 			continue
 		}

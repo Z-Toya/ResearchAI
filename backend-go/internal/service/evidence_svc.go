@@ -41,7 +41,7 @@ func (s *EvidenceSvc) VerifyPage(ctx context.Context, projectID string, hit Hit)
 	if paper.ParseStatus != "ready" {
 		return false, nil
 	}
-	if hit.Version > 0 && paper.IndexVersion != hit.Version {
+	if hit.Version > 0 && paper.PageVersion() != hit.Version {
 		return false, nil
 	}
 	if paper.PageCount != nil && hit.PageNo > *paper.PageCount {

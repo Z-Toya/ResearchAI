@@ -276,6 +276,10 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 	api.Cfg.Server.Upload = t.TempDir()
 	const project = "proj-a"
 
+	if rr := call("POST", "/projects/"+project+"/mentor-sync", `{"sync_schedule":true}`, student, project); rr.Code != 200 {
+		t.Fatalf("could not share the schedule baseline: %d %s", rr.Code, rr.Body)
+	}
+
 	oldExp := model.Experiment{
 		ID:             "exp-e55-v10",
 		ProjectID:      project,
@@ -343,12 +347,12 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 		!strings.Contains(studentHistory.Body.String(), metricText) {
 		t.Fatalf("student history should retain the private experiment summary and metric: %d %s", studentHistory.Code, studentHistory.Body)
 	}
-	// Before explicit schedule sync, mentor history still reflects only previously synced schedule versions (v2.0/v1.0) and hides E55's private summary/metrics.
+	// Until another explicit schedule release, mentor history shows only the initial release.
 	inspectPath := "/projects/" + project + "/mentor/experiments"
 	mentorBefore := call("GET", inspectPath, "", mentor, project)
 	_, privateInspect := decodeEnvelope[service.MentorInspectDTO](t, mentorBefore)
-	if mentorBefore.Code != 200 || len(privateInspect.ScheduleVersions) < 2 ||
-		privateInspect.ScheduleVersions[0].DiffFromPrevious == nil ||
+	if mentorBefore.Code != 200 || len(privateInspect.ScheduleVersions) != 1 ||
+		privateInspect.ScheduleVersions[0].DiffFromPrevious != nil ||
 		strings.Contains(mentorBefore.Body.String(), latestExp.Summary) ||
 		strings.Contains(mentorBefore.Body.String(), metricText) {
 		t.Fatalf("mentor history and differences must hide the private summary and metrics: %d %s", mentorBefore.Code, mentorBefore.Body)
@@ -374,6 +378,28 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 
 	mentorAfter := call("GET", inspectPath, "", mentor, project)
 	_, sharedInspect := decodeEnvelope[service.MentorInspectDTO](t, mentorAfter)
+	if mentorAfter.Code != 200 || sharedInspect.CurrentVersion != privateInspect.CurrentVersion ||
+		len(sharedInspect.ScheduleVersions) != 1 || sharedInspect.ScheduleVersions[0].ID != privateInspect.ScheduleVersions[0].ID {
+		t.Fatalf("archive-only action must not publish a schedule release: %d %s", mentorAfter.Code, mentorAfter.Body)
+	}
+	foundStandaloneArchive := false
+	for _, file := range sharedInspect.SharedStageFiles {
+		if file.SourceType == "archive" && strings.Contains(file.Filename, "E55_v1.1") {
+			foundStandaloneArchive = true
+			result := call("GET", strings.TrimPrefix(file.FileURL, "/api/v1"), "", mentor, project)
+			if result.Code != 200 {
+				t.Fatalf("shared archive is not downloadable: %d %s", result.Code, result.Body)
+			}
+		}
+	}
+	if !foundStandaloneArchive {
+		t.Fatalf("shared archive not listed independently of the schedule: %+v", sharedInspect.SharedStageFiles)
+	}
+	if rr := call("POST", "/projects/"+project+"/mentor-sync", `{"sync_schedule":true}`, student, project); rr.Code != 200 {
+		t.Fatalf("explicit schedule release failed: %d %s", rr.Code, rr.Body)
+	}
+	mentorAfter = call("GET", inspectPath, "", mentor, project)
+	_, sharedInspect = decodeEnvelope[service.MentorInspectDTO](t, mentorAfter)
 	foundSharedNote := false
 	for _, version := range sharedInspect.ScheduleVersions {
 		for _, task := range version.SnapshotTasks {

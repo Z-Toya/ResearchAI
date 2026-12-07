@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -71,76 +70,11 @@ func (s *PaperLibrary) MarkDeleting(ctx context.Context, project, paper string) 
 		if result.Error != nil {
 			return result.Error
 		}
-		if err := cleanupPaperNotesAndAnnotations(tx, project, record.ID, record.Code); err != nil {
-			return err
-		}
+		// Preserve the paper tombstone and user-authored notes/annotations. Only
+		// derived content and the original are removed by the deletion worker.
 		return tx.Where("project_id=? AND paper_id=?", project, paper).Delete(&model.ChapterCache{}).Error
 	})
 	return status, err
-}
-
-func cleanupPaperNotesAndAnnotations(tx *gorm.DB, projectID, paperID, paperCode string) error {
-	if err := tx.Where("project_id = ? AND paper_id = ?", projectID, paperID).Delete(&model.Annotation{}).Error; err != nil {
-		return err
-	}
-	var notes []model.Note
-	if err := tx.Where("project_id = ?", projectID).Find(&notes).Error; err != nil {
-		return err
-	}
-	codeTrim := strings.TrimSpace(paperCode)
-	anchorPrefix := "[[paper:" + paperID + ":"
-	barePrefix := "paper:" + paperID + ":"
-
-	refMatchesPaper := func(ref string) bool {
-		r := strings.TrimSpace(ref)
-		if r == "" {
-			return false
-		}
-		if strings.Contains(r, anchorPrefix) || strings.HasPrefix(r, barePrefix) || r == paperID {
-			return true
-		}
-		if codeTrim != "" {
-			if r == codeTrim || strings.HasPrefix(r, codeTrim+" ") || strings.HasPrefix(r, codeTrim+"p.") || strings.Contains(r, "|"+codeTrim) {
-				return true
-			}
-		}
-		return false
-	}
-
-	for _, n := range notes {
-		var refs []string
-		_ = json.Unmarshal([]byte(n.PaperRefsJSON), &refs)
-		matchedInRefs := false
-		keptRefs := make([]string, 0, len(refs))
-		for _, r := range refs {
-			if refMatchesPaper(r) {
-				matchedInRefs = true
-				continue
-			}
-			keptRefs = append(keptRefs, r)
-		}
-		contentCombined := n.Goal + "\n" + n.Setup + "\n" + n.Observation + "\n" + n.NextStep
-		matchedInBody := strings.Contains(contentCombined, anchorPrefix) ||
-			(codeTrim != "" && n.NoteType == "reading" && len(refs) == 0 && strings.Contains(n.Title+" "+contentCombined, codeTrim))
-
-		if matchedInRefs {
-			if len(keptRefs) == 0 {
-				if err := tx.Where("project_id = ? AND id = ?", projectID, n.ID).Delete(&model.Note{}).Error; err != nil {
-					return err
-				}
-			} else {
-				encoded, _ := json.Marshal(keptRefs)
-				if err := tx.Model(&model.Note{}).Where("project_id = ? AND id = ?", projectID, n.ID).Update("paper_refs_json", string(encoded)).Error; err != nil {
-					return err
-				}
-			}
-		} else if matchedInBody && len(refs) == 0 {
-			if err := tx.Where("project_id = ? AND id = ?", projectID, n.ID).Delete(&model.Note{}).Error; err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // RemoveOriginal accepts only server-owned filenames, including during deletion retries.
@@ -190,7 +124,7 @@ func (s *PaperLibrary) PublishedVersions(ctx context.Context, project string, se
 		return versions, nil
 	}
 	q := s.DB.WithContext(ctx).Model(&model.Paper{}).Scopes(model.ScopeByProject(project)).
-		Where("parse_status NOT IN ('deleted','deleting') AND index_version>0 AND is_sample=FALSE")
+		Where("parse_status NOT IN ('deleted','deleting') AND (index_version>0 OR local_index_version>0) AND is_sample=FALSE")
 	if selected != nil {
 		ids := make([]string, 0, len(selected))
 		for id := range selected {
@@ -199,12 +133,12 @@ func (s *PaperLibrary) PublishedVersions(ctx context.Context, project string, se
 		q = q.Where("id IN ?", ids)
 	}
 	var papers []model.Paper
-	if err := q.Select("id,index_version").Find(&papers).Error; err != nil {
+	if err := q.Select("id,index_version,local_index_version").Find(&papers).Error; err != nil {
 		return nil, err
 	}
 	for _, paper := range papers {
-		if version, ok := selected[paper.ID]; selected == nil || ok && version == paper.IndexVersion {
-			versions[paper.ID] = paper.IndexVersion
+		if version, ok := selected[paper.ID]; selected == nil || ok && version == paper.PageVersion() {
+			versions[paper.ID] = paper.PageVersion()
 		}
 	}
 	return versions, nil

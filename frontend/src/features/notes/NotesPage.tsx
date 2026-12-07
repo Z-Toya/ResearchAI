@@ -403,16 +403,17 @@ export function NotesPage() {
                   <div
                     key={a.id}
                     onClick={() => {
-                      if (!isConfirmDelete) {
+                      if (!isConfirmDelete && !a.source_removed) {
                         navigate(m4Routes.reader(projectId, a.paper_id, a.page_no, a.id));
                       }
                     }}
-                    className="cursor-pointer rounded-[10px] border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2.5 text-left hover:border-[#93b4dc]"
+                    className={`rounded-[10px] border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2.5 text-left ${a.source_removed ? '' : 'cursor-pointer hover:border-[#93b4dc]'}`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
                       <div className="flex flex-wrap items-center gap-1">
                         <StatusTag tone="amber">
                           {a.paper_code || '已移除文献'} p.{a.page_no}
+                          {a.source_removed && ' · 原文不可用'}
                         </StatusTag>
                         {a.task_ref.trim() && <StatusTag>{a.task_ref}</StatusTag>}
                       </div>
@@ -449,6 +450,9 @@ export function NotesPage() {
                         )}
                       </div>
                     </div>
+                    {a.source_removed && a.quote && (
+                      <blockquote className="mt-1.5 text-[11.5px] text-[var(--muted)]">{a.quote}</blockquote>
+                    )}
                     <div className="mt-1.5 text-[11.5px] text-[var(--ink)]">{a.comment}</div>
                   </div>
                 );
@@ -622,6 +626,7 @@ export function NotesPage() {
                       className="inline-flex items-center gap-1 rounded-[5px] border border-[#c9dbf3] bg-white px-2 py-0.5 text-[11.5px] font-medium text-[var(--primary-navy)]"
                     >
                       {ref}
+                      {activeNote.removed_paper_refs?.includes(ref) && <span>· 原文不可用</span>}
                       <button
                         type="button"
                         aria-label={`移除引用 ${ref}`}
@@ -634,6 +639,9 @@ export function NotesPage() {
                   ))
                 )}
               </div>
+              {(activeNote.removed_paper_refs ?? []).filter((ref) => !activeNote.paper_refs.includes(ref)).map((ref) => (
+                <p key={ref} className="text-[11.5px] text-[var(--muted)]">正文引用：{ref} · 原文不可用</p>
+              ))}
             </div>
 
             <div className="mb-3.5 grid grid-cols-2 gap-3.5">

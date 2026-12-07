@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
@@ -462,16 +463,13 @@ func toSnapshotTasks(stages []model.PlanStage) []SnapshotTaskDTO {
 	return out
 }
 
-func syncProjectProgress(tx *gorm.DB, projectID string, stages []model.PlanStage) error {
-	if len(stages) == 0 {
-		return tx.Table("projects").Where("id = ?", projectID).Updates(map[string]any{
-			"completion_pct":    0,
-			"current_stage_idx": 0,
-		}).Error
+func scheduleProgressForStatuses(statuses []string) (pct, stageIdx int) {
+	if len(statuses) == 0 {
+		return 0, 0
 	}
 	totalScore := 0
-	for _, st := range stages {
-		switch st.Status {
+	for _, status := range statuses {
+		switch status {
 		case "done":
 			totalScore += 100
 		case "in_progress":
@@ -480,8 +478,7 @@ func syncProjectProgress(tx *gorm.DB, projectID string, stages []model.PlanStage
 			totalScore += 25
 		}
 	}
-	pct := totalScore / len(stages)
-	stageIdx := 0
+	pct = totalScore / len(statuses)
 	switch {
 	case pct >= 100:
 		stageIdx = 4
@@ -492,6 +489,19 @@ func syncProjectProgress(tx *gorm.DB, projectID string, stages []model.PlanStage
 	case pct >= 15:
 		stageIdx = 1
 	}
+	return pct, stageIdx
+}
+
+func scheduleProgress(stages []model.PlanStage) (pct, stageIdx int) {
+	statuses := make([]string, 0, len(stages))
+	for _, stage := range stages {
+		statuses = append(statuses, stage.Status)
+	}
+	return scheduleProgressForStatuses(statuses)
+}
+
+func syncProjectProgress(tx *gorm.DB, projectID string, stages []model.PlanStage) error {
+	pct, stageIdx := scheduleProgress(stages)
 	return tx.Table("projects").Where("id = ?", projectID).Updates(map[string]any{
 		"completion_pct":    pct,
 		"current_stage_idx": stageIdx,
@@ -631,17 +641,28 @@ func (s *ScheduleManager) GetSchedule(ctx context.Context, projectID string) (Sc
 	return s.GetScheduleWithScope(ctx, projectID, false)
 }
 
+// Persist explicitly shared details, but never embed live files or permissions
+// in a release. Current file visibility is still checked separately.
+type mentorReleaseStage struct {
+	model.PlanStage
+	ReleasedDetail string `json:"detail_json,omitempty"`
+}
+
 // decodeSyncedScheduleSnapshot distinguishes a shared empty list from a missing
 // or invalid snapshot. A mentor view must never substitute the live schedule.
 func decodeSyncedScheduleSnapshot(raw, projectID string) ([]model.PlanStage, bool) {
-	var stages []model.PlanStage
-	if err := json.Unmarshal([]byte(raw), &stages); err != nil || stages == nil {
+	var released []mentorReleaseStage
+	if err := json.Unmarshal([]byte(raw), &released); err != nil || released == nil {
 		return nil, false
 	}
-	for _, stage := range stages {
+	stages := make([]model.PlanStage, 0, len(released))
+	for _, releasedStage := range released {
+		stage := releasedStage.PlanStage
 		if strings.TrimSpace(stage.ID) == "" || (stage.ProjectID != "" && stage.ProjectID != projectID) {
 			return nil, false
 		}
+		stage.DetailJSON = releasedStage.ReleasedDetail
+		stages = append(stages, stage)
 	}
 	return stages, true
 }
@@ -670,22 +691,22 @@ func (s *ScheduleManager) GetScheduleWithScope(ctx context.Context, projectID st
 			}
 			return ScheduleResponseDTO{}, err
 		}
-		if !proj.ScheduleSyncedToMentor {
-			return scheduleResponse(projectID, "", nil), nil
+		release, stages, valid, err := readLatestMentorScheduleRelease(db, projectID)
+		if err != nil {
+			return ScheduleResponseDTO{}, err
 		}
-		stages, valid := decodeSyncedScheduleSnapshot(proj.SyncedStagesJSON, projectID)
 		if !valid {
 			return scheduleResponse(projectID, "", nil), nil
 		}
 		if len(stages) != 0 {
 			var liveStages []model.PlanStage
-			if err := db.Scopes(model.ScopeByProject(projectID)).Find(&liveStages).Error; err != nil {
+			if err := db.Select("id", "deliverables_json").Scopes(model.ScopeByProject(projectID)).Find(&liveStages).Error; err != nil {
 				return ScheduleResponseDTO{}, err
 			}
 			overlaySyncedStageDeliverables(stages, liveStages)
 			sortPlanStages(stages)
 		}
-		resp := scheduleResponse(projectID, strings.TrimSpace(proj.ScheduleSyncedVersion), stages)
+		resp := scheduleResponse(projectID, release.VersionTag, stages)
 		s.hydrateScheduleVerification(ctx, projectID, &resp, true)
 		return resp, nil
 	}
@@ -715,14 +736,7 @@ func (s *ScheduleManager) listVersions(ctx context.Context, projectID string, sh
 		if strings.TrimSpace(v.SnapshotJSON) != "" {
 			_ = json.Unmarshal([]byte(v.SnapshotJSON), &tasks)
 		}
-		if sharedNotes != nil {
-			for i := range tasks {
-				if note := tasks[i].ProgressNote; note != nil {
-					visible := mentorProgressNote(*note, tasks[i].Status, sharedNotes)
-					tasks[i].ProgressNote = &visible
-				}
-			}
-		}
+		pruneMentorSnapshotNotes(tasks, sharedNotes)
 		out = append(out, PlanVersionDTO{
 			ID:            v.ID,
 			VersionTag:    v.VersionTag,
@@ -731,11 +745,111 @@ func (s *ScheduleManager) listVersions(ctx context.Context, projectID string, sh
 			SnapshotTasks: tasks,
 		})
 	}
-	for i := 0; i+1 < len(out); i++ {
-		diff := computeScheduleVersionDiff(out[i+1], out[i])
-		out[i].DiffFromPrevious = &diff
+	return withScheduleVersionDiffs(out), nil
+}
+
+func pruneMentorSnapshotNotes(tasks []SnapshotTaskDTO, sharedNotes map[string]bool) {
+	if sharedNotes == nil {
+		return
 	}
-	return out, nil
+	for i := range tasks {
+		if note := tasks[i].ProgressNote; note != nil {
+			visible := mentorProgressNote(*note, tasks[i].Status, sharedNotes)
+			tasks[i].ProgressNote = &visible
+		}
+	}
+}
+
+func withScheduleVersionDiffs(versions []PlanVersionDTO) []PlanVersionDTO {
+	for i := 0; i+1 < len(versions); i++ {
+		diff := computeScheduleVersionDiff(versions[i+1], versions[i])
+		versions[i].DiffFromPrevious = &diff
+	}
+	return versions
+}
+
+// No legacy fields prove an explicit share: older file and archive actions
+// could populate the same fields. Require a new explicit release instead.
+func readLatestMentorScheduleRelease(db *gorm.DB, projectID string) (model.MentorScheduleRelease, []model.PlanStage, bool, error) {
+	var release model.MentorScheduleRelease
+	if err := db.Where("project_id = ?", projectID).Order("shared_at DESC, id DESC").Take(&release).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return release, nil, false, nil
+		}
+		return release, nil, false, err
+	}
+	stages, valid := decodeSyncedScheduleSnapshot(release.StagesJSON, projectID)
+	if !valid || strings.TrimSpace(release.VersionTag) == "" {
+		return model.MentorScheduleRelease{}, nil, false, nil
+	}
+	return release, stages, true, nil
+}
+
+func recordMentorScheduleRelease(tx *gorm.DB, projectID string, state scheduleState) error {
+	// Fixed-width timestamps sort chronologically even when adjacent writes
+	// have a different number of significant fractional digits.
+	now := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+	released := make([]mentorReleaseStage, 0, len(state.stages))
+	for _, stage := range state.stages {
+		released = append(released, mentorReleaseStage{PlanStage: stage, ReleasedDetail: stage.DetailJSON})
+	}
+	encoded, err := json.Marshal(released)
+	if err != nil {
+		return err
+	}
+	version := state.currentVersion()
+	prior, _, _, err := readLatestMentorScheduleRelease(tx, projectID)
+	if err != nil {
+		return err
+	}
+	raw := string(encoded)
+	if prior.ID == "" || prior.VersionTag != version || prior.StagesJSON != raw {
+		release := model.MentorScheduleRelease{
+			ID:         "msr-" + model.ID(),
+			ProjectID:  projectID,
+			VersionTag: version,
+			StagesJSON: raw,
+			SharedAt:   now,
+		}
+		if err := tx.Create(&release).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Model(&model.Project{}).Where("id = ?", projectID).Updates(map[string]any{
+		"schedule_synced_to_mentor": true,
+		"schedule_synced_version":   version,
+		"schedule_synced_at":        now,
+		"synced_stages_json":        raw,
+	}).Error
+}
+
+func (s *ScheduleManager) listMentorScheduleReleases(ctx context.Context, projectID string, sharedNotes map[string]bool) ([]PlanVersionDTO, error) {
+	var releases []model.MentorScheduleRelease
+	if err := s.DB.WithContext(ctx).Where("project_id = ?", projectID).
+		Order("shared_at DESC, id DESC").Find(&releases).Error; err != nil {
+		return nil, err
+	}
+	versions := make([]PlanVersionDTO, 0, len(releases))
+	for _, release := range releases {
+		if strings.TrimSpace(release.VersionTag) == "" {
+			continue
+		}
+		stages, valid := decodeSyncedScheduleSnapshot(release.StagesJSON, projectID)
+		if !valid {
+			continue
+		}
+		tasks := toSnapshotTasks(stages)
+		pruneMentorSnapshotNotes(tasks, sharedNotes)
+		versions = append(versions, PlanVersionDTO{
+			ID:            release.ID,
+			VersionTag:    release.VersionTag,
+			ChangeSummary: "共享排期快照",
+			CreatedAt:     release.SharedAt,
+			SnapshotTasks: tasks,
+		})
+	}
+	// Diffs are formed only after validation, between actual shared releases.
+	return withScheduleVersionDiffs(versions), nil
 }
 
 func normalizeTaskTitleKey(code, title string) string {
@@ -1654,6 +1768,43 @@ func loadProjectStageFiles(db *gorm.DB, projectID string) map[string][]StageDeli
 	return out
 }
 
+// listStandaloneSharedStageFiles makes already-authorized file metadata
+// discoverable without returning the contents of any unreleased schedule row.
+func listStandaloneSharedStageFiles(db *gorm.DB, projectID string, releasedStages, syncedExpIDs map[string]bool, stageFiles map[string][]StageDeliverableDTO) ([]StageDeliverableDTO, error) {
+	var live []model.PlanStage
+	if err := db.Model(&model.PlanStage{}).Select("id", "deliverables_json").
+		Where("project_id = ?", projectID).Find(&live).Error; err != nil {
+		return nil, err
+	}
+	byStage := make(map[string][]StageDeliverableDTO, len(stageFiles))
+	for stageID, files := range stageFiles {
+		if !releasedStages[stageID] {
+			byStage[stageID] = files
+		}
+	}
+	for _, st := range live {
+		if !releasedStages[st.ID] {
+			byStage[st.ID] = mergeStageDeliverables(parseStageDeliverables(projectID, st.ID, st.DeliverablesJSON), byStage[st.ID])
+		}
+	}
+	out := []StageDeliverableDTO{}
+	for _, items := range byStage {
+		items, _ = filterDeliverablesForScope(items, true, syncedExpIDs)
+		for _, item := range items {
+			// Only file metadata and its download link belong in the standalone list.
+			item.Note, item.TextExcerpt, item.SourceExpID, item.VersionTag = "", "", "", ""
+			out = append(out, item)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].UploadedAt != out[j].UploadedAt {
+			return out[i].UploadedAt > out[j].UploadedAt
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
 func mergeStageDeliverables(base, extra []StageDeliverableDTO) []StageDeliverableDTO {
 	if len(extra) == 0 {
 		if base == nil {
@@ -1865,11 +2016,12 @@ func (s *ScheduleManager) GetMentorSyncStatus(ctx context.Context, projectID str
 	if len(state.stages) == 0 {
 		curVer = ""
 	}
-	schedSyncedAt := ""
-	if proj.ScheduleSyncedAt != nil {
-		schedSyncedAt = *proj.ScheduleSyncedAt
+	release, sharedStages, alreadyReleased, err := readLatestMentorScheduleRelease(s.DB.WithContext(ctx), projectID)
+	if err != nil {
+		return MentorSyncOverviewDTO{}, err
 	}
-	needsSync := len(state.stages) > 0 && (!proj.ScheduleSyncedToMentor || proj.ScheduleSyncedVersion != curVer)
+	needsSync := (len(state.stages) > 0 || len(sharedStages) > 0) &&
+		(!alreadyReleased || release.VersionTag != state.currentVersion())
 
 	stageCodeByID := make(map[string]string, len(state.stages))
 	files := []MentorSyncFileItemDTO{}
@@ -1951,9 +2103,9 @@ func (s *ScheduleManager) GetMentorSyncStatus(ctx context.Context, projectID str
 		Schedule: MentorSyncScheduleStateDTO{
 			CurrentVersion: curVer,
 			StageCount:     len(state.stages),
-			SyncedToMentor: proj.ScheduleSyncedToMentor,
-			SyncedVersion:  proj.ScheduleSyncedVersion,
-			SyncedAt:       schedSyncedAt,
+			SyncedToMentor: alreadyReleased,
+			SyncedVersion:  release.VersionTag,
+			SyncedAt:       release.SharedAt,
 			NeedsSync:      needsSync,
 		},
 		StageFiles:  files,
@@ -2020,27 +2172,8 @@ func (s *ScheduleManager) SyncProgressToMentor(ctx context.Context, projectID st
 			syncedFiles += int(res.RowsAffected)
 		}
 
-		// If syncing stage files/deliverables when schedule has never been synced yet, or when sync_schedule is explicitly requested, snapshot schedule.
-		var proj model.Project
-		if err := tx.Where("id = ?", projectID).Take(&proj).Error; err != nil {
-			return err
-		}
-		if input.SyncSchedule || (!proj.ScheduleSyncedToMentor && syncedFiles > 0 && len(state.stages) > 0) {
-			stages := state.stages
-			if stages == nil {
-				stages = []model.PlanStage{}
-			}
-			snapBytes, merr := json.Marshal(stages)
-			if merr != nil {
-				return merr
-			}
-			curVer := state.currentVersion()
-			if err := tx.Model(&model.Project{}).Where("id = ?", projectID).Updates(map[string]any{
-				"schedule_synced_to_mentor": true,
-				"schedule_synced_version":   curVer,
-				"schedule_synced_at":        now,
-				"synced_stages_json":        string(snapBytes),
-			}).Error; err != nil {
+		if input.SyncSchedule {
+			if err := recordMentorScheduleRelease(tx, projectID, state); err != nil {
 				return err
 			}
 			syncedSchedule = true

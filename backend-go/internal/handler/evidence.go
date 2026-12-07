@@ -63,11 +63,8 @@ func (a *API) allowed(pid string, s scope) (bool, error) {
 
 func (a *API) collect(c *gin.Context, pid string, b question) (map[string]router.Citation, bool, error) {
 	versions := map[string]int{}
-	var papers []struct {
-		ID           string
-		IndexVersion int
-	}
-	q := a.DB.Table("papers").Where("project_id=? AND parse_status='ready' AND is_sample=FALSE", pid)
+	var papers []model.Paper
+	q := a.DB.Model(&model.Paper{}).Select("id,index_version,local_index_version").Where("project_id=? AND parse_status='ready' AND is_sample=FALSE", pid)
 	if b.Scope.PaperIDs != nil {
 		q = q.Where("id IN ?", b.Scope.PaperIDs)
 	}
@@ -75,7 +72,9 @@ func (a *API) collect(c *gin.Context, pid string, b question) (map[string]router
 		return nil, false, e
 	}
 	for _, p := range papers {
-		versions[p.ID] = p.IndexVersion
+		if p.PageVersion() > 0 {
+			versions[p.ID] = p.PageVersion()
+		}
 	}
 	evidence := map[string]router.Citation{}
 	cached := false

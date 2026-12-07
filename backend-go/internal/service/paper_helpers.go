@@ -4,12 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 	"researchai/internal/model"
@@ -71,51 +67,6 @@ type ImportPlanningPaperResult struct {
 	SourceURL      string    `json:"source_url,omitempty"`
 }
 
-var (
-	reArxivID     = regexp.MustCompile(`(?i)arxiv\.org/(?:abs|pdf|html)/([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?)`)
-	reArxivDOIRef = regexp.MustCompile(`(?i)arxiv\.([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?)`)
-	reOpenReview  = regexp.MustCompile(`(?i)openreview\.net/forum\?id=([A-Za-z0-9_-]+)`)
-	reACLAnth     = regexp.MustCompile(`(?i)^(https://aclanthology\.org/[A-Za-z0-9._-]+?)/?$`)
-)
-
-// ResolveDirectPDFURLs infers direct open-access PDF download URLs when recognizable (arXiv, OpenReview, ACL Anthology, .pdf).
-func ResolveDirectPDFURLs(externalURL, doi string) []string {
-	candidates := make([]string, 0, 2)
-	add := func(u string) {
-		u = strings.TrimSpace(u)
-		if u == "" || !strings.HasPrefix(strings.ToLower(u), "https://") {
-			return
-		}
-		for _, prev := range candidates {
-			if prev == u {
-				return
-			}
-		}
-		candidates = append(candidates, u)
-	}
-
-	ext := strings.TrimSpace(externalURL)
-	d := strings.TrimSpace(doi)
-
-	if m := reArxivID.FindStringSubmatch(ext); len(m) == 2 {
-		add("https://arxiv.org/pdf/" + m[1] + ".pdf")
-	}
-	if m := reArxivDOIRef.FindStringSubmatch(d); len(m) == 2 {
-		add("https://arxiv.org/pdf/" + m[1] + ".pdf")
-	}
-	if m := reOpenReview.FindStringSubmatch(ext); len(m) == 2 {
-		add("https://openreview.net/pdf?id=" + m[1])
-	}
-	if m := reACLAnth.FindStringSubmatch(ext); len(m) == 2 && !strings.HasSuffix(strings.ToLower(m[1]), ".pdf") {
-		add(m[1] + ".pdf")
-	}
-	lowerExt := strings.ToLower(ext)
-	if strings.HasPrefix(lowerExt, "https://") && (strings.HasSuffix(lowerExt, ".pdf") || strings.Contains(lowerExt, ".pdf?")) {
-		add(ext)
-	}
-	return candidates
-}
-
 // ResolveLandingSourceURL guarantees a safe, clickable external link so students can visit and download non-OA papers.
 func ResolveLandingSourceURL(title, externalURL, doi string) string {
 	ext := strings.TrimSpace(externalURL)
@@ -131,39 +82,6 @@ func ResolveLandingSourceURL(title, externalURL, doi string) string {
 		return "https://scholar.google.com/scholar?q=" + url.QueryEscape(strings.TrimSpace(title))
 	}
 	return ""
-}
-
-func tryDownloadOpenAccessPDF(ctx context.Context, pdfURLs []string) ([]byte, error) {
-	if len(pdfURLs) == 0 {
-		return nil, fmt.Errorf("no direct pdf url")
-	}
-	client := &http.Client{Timeout: 12 * time.Second}
-	for _, u := range pdfURLs {
-		dctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		req, err := http.NewRequestWithContext(dctx, http.MethodGet, u, nil)
-		if err != nil {
-			cancel()
-			continue
-		}
-		req.Header.Set("User-Agent", "ResearchAI-AcademicFetcher/1.0")
-		req.Header.Set("Accept", "application/pdf,*/*")
-		resp, err := client.Do(req)
-		if err != nil {
-			cancel()
-			continue
-		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxPaperUploadBytes+1))
-		_ = resp.Body.Close()
-		cancel()
-		if readErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			continue
-		}
-		if int64(len(data)) > MaxPaperUploadBytes || len(data) < 8 || string(data[:5]) != "%PDF-" {
-			continue
-		}
-		return data, nil
-	}
-	return nil, fmt.Errorf("open-access pdf unavailable")
 }
 
 func ImportPlanningPaper(ctx context.Context, db *gorm.DB, lib *PaperLibrary, projectID string, in ImportPlanningPaperInput) (ImportPlanningPaperResult, error) {

@@ -17,6 +17,12 @@ func TestEvidenceLinksInheritanceVersionDiffAndMentorAcceptance(t *testing.T) {
 
 	const project = "proj-a"
 
+	// Establish an explicitly shared baseline; lower-numbered private saves are
+	// never treated as previously shared by the version-diff view.
+	if rr := call("POST", "/projects/"+project+"/mentor-sync", `{"sync_schedule":true}`, student, project); rr.Code != 200 {
+		t.Fatalf("could not share the schedule baseline: %d %s", rr.Code, rr.Body)
+	}
+
 	// 1. Candidate generation produces evidence_links anchored to real library paper_pages + verifiable experiment specs.
 	candRes := call("POST", "/projects/"+project+"/planning/candidates/generate", jsonText(map[string]any{
 		"prompt": "紧扣文献库论文B和论文A，设计单卡 RTX 4090 低延迟检索重排序研究方向",

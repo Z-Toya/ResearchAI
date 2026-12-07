@@ -801,19 +801,6 @@ func (s *ScheduleManager) SyncArchiveMaterials(ctx context.Context, projectID st
 		} else {
 			schedResp = scheduleResponse(projectID, state.currentVersion(), finalStages)
 		}
-		if autoSyncMentor {
-			if snapBytes, merr := json.Marshal(finalStages); merr == nil {
-				nowStr := time.Now().Format("2006-01-02 15:04")
-				if err := tx.Model(&model.Project{}).Where("id = ?", projectID).Updates(map[string]any{
-					"schedule_synced_to_mentor": true,
-					"schedule_synced_version":   schedResp.CurrentVersion,
-					"schedule_synced_at":        nowStr,
-					"synced_stages_json":        string(snapBytes),
-				}).Error; err != nil {
-					return err
-				}
-			}
-		}
 		return nil
 	})
 	if err != nil {

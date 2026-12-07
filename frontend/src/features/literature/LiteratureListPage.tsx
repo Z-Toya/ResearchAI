@@ -126,7 +126,7 @@ export function LiteratureListPage() {
       void queryClient.invalidateQueries({ queryKey: qk.notes(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.annotations(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
-      pushToast('已删除文献并同步清理关联批注与单篇阅读笔记', 'default');
+      pushToast('已移除文献，保留关联笔记、批注和历史摘录', 'default');
     },
   });
 
@@ -236,7 +236,9 @@ export function LiteratureListPage() {
                     key={hit.id}
                     type="button"
                     onClick={() => {
-                      if (isPaper || isAnn) {
+                      if (isAnn && hit.source_removed) {
+                        navigate(`/student/${projectId}/notes`);
+                      } else if (isPaper || isAnn) {
                         const page = hit.page_no ?? 1;
                         const hl = hit.highlight_id ? `&hl=${encodeURIComponent(hit.highlight_id)}` : '';
                         navigate(
@@ -260,7 +262,7 @@ export function LiteratureListPage() {
                           hit.layer === 'note' ? 'text-[var(--teal)]' : 'text-[var(--primary-navy)]'
                         }`}
                       >
-                        {isPaper ? '查看原文' : isAnn ? '定位批注' : '打开笔记'}
+                        {isPaper ? '查看原文' : isAnn ? (hit.source_removed ? '原文不可用 · 打开笔记' : '定位批注') : '打开笔记'}
                       </span>
                     </div>
                     <p className="mt-1.5 text-[12px] text-[var(--ink)]">{hit.excerpt}</p>
@@ -443,7 +445,7 @@ export function LiteratureListPage() {
                         <button
                           type="button"
                           disabled={deleteMut.isPending}
-                          onClick={() => { if (window.confirm('确定移除这篇文献吗？历史引用摘录会保留。')) deleteMut.mutate(d.id); }}
+                          onClick={() => { if (window.confirm('确定移除这篇文献吗？已有笔记、批注和历史引用摘录会保留。')) deleteMut.mutate(d.id); }}
                           aria-label={`移除 ${d.code}`}
                           className="rounded-[6px] p-1 text-[var(--muted)] hover:bg-[var(--crimson-soft)] hover:text-[var(--crimson)]"
                         >

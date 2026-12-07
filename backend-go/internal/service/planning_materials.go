@@ -92,7 +92,7 @@ func (s *PaperLibrary) GetPlanningMaterials(ctx context.Context, project string,
 				return ErrPlanningMaterialScope
 			}
 		}
-		q := tx.Model(&model.Paper{}).Scopes(model.ScopeByProject(project)).Where("parse_status NOT IN ('deleted','deleting') AND index_version>0 AND is_sample=FALSE")
+		q := tx.Model(&model.Paper{}).Scopes(model.ScopeByProject(project)).Where("parse_status NOT IN ('deleted','deleting') AND (index_version>0 OR local_index_version>0) AND is_sample=FALSE")
 		if options.PaperIDs != nil {
 			q = q.Where("id IN ?", ids)
 		}
@@ -108,7 +108,7 @@ func (s *PaperLibrary) GetPlanningMaterials(ctx context.Context, project string,
 				ID: paper.ID, Code: paper.Code, Title: paper.Title, Authors: paper.Authors, Year: paper.Year, Venue: paper.Venue,
 				Category: paper.Category, Tags: DecodePaperTags(paper.TagsJSON), TagsReady: paper.TagsVersion >= PaperTagVersion, ParseStatus: paper.ParseStatus, PageCount: paper.PageCount, DatasetInfo: paper.DatasetInfo,
 				ComputeInfo: paper.ComputeInfo, Focus: paper.Focus, Limitation: paper.Limitation, LastError: paper.LastError,
-				IndexVersion: paper.IndexVersion, IsSample: paper.IsSample, HasFile: paper.FilePath != nil && *paper.FilePath != "",
+				IndexVersion: paper.PageVersion(), IsSample: paper.IsSample, HasFile: paper.FilePath != nil && *paper.FilePath != "",
 			}, Pages: []PlanningMaterialPage{}}
 			var pages []model.PaperPage
 			if err := tx.Scopes(model.ScopeByProject(project)).Where("paper_id=?", paper.ID).Order("page_no").Limit(options.PagesPerPaper).Find(&pages).Error; err != nil {
@@ -120,7 +120,7 @@ func (s *PaperLibrary) GetPlanningMaterials(ctx context.Context, project string,
 				if truncated {
 					runes = runes[:MaxMaterialExcerptChars]
 				}
-				material.Pages = append(material.Pages, PlanningMaterialPage{PageNo: page.PageNo, Excerpt: string(runes), IndexVersion: paper.IndexVersion, Truncated: truncated})
+				material.Pages = append(material.Pages, PlanningMaterialPage{PageNo: page.PageNo, Excerpt: string(runes), IndexVersion: paper.PageVersion(), Truncated: truncated})
 			}
 			out.Materials = append(out.Materials, material)
 		}

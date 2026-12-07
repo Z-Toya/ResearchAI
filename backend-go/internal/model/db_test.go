@@ -155,7 +155,7 @@ func TestSchemaAndSeed(t *testing.T) {
 					tables[v] = true
 				}
 			}
-			expected := []string{"users", "projects", "papers", "paper_pages", "annotations", "notes", "planning_configs", "candidate_topics", "plan_stages", "plan_versions", "stage_files", "experiments", "experiment_metrics", "stage_reports", "recommendations", "recommendation_favorites", "qa_sessions", "qa_messages", "mentor_feedbacks", "chapter_caches", "model_call_logs"}
+			expected := []string{"users", "projects", "papers", "paper_pages", "annotations", "notes", "planning_configs", "candidate_topics", "plan_stages", "plan_versions", "mentor_schedule_releases", "stage_files", "experiments", "experiment_metrics", "stage_reports", "recommendations", "recommendation_favorites", "qa_sessions", "qa_messages", "mentor_feedbacks", "chapter_caches", "model_call_logs"}
 			if len(tables) != len(expected) {
 				t.Fatalf("tables: %v", tables)
 			}

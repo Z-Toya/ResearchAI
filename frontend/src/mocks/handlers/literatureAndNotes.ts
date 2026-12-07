@@ -1,4 +1,5 @@
 import { http } from 'msw';
+import { parseCitationSegments } from '@/components/common/CitationText';
 import { recomputeProjectStats } from '@/mocks/state';
 import { API_ERROR_CODES } from '@/types/api';
 import type { AnnotationItem, NoteItem, PaperItem, SearchHitItem } from '@/types/domain';
@@ -303,25 +304,29 @@ export const literatureAndNotesHandlers = [
     if (!paper) return fail(404, API_ERROR_CODES.NOT_FOUND, '文献不存在');
     paper.parse_status = 'deleting';
 
-    // Cascade delete associated annotations & clean up bound notes
-    resolved.project.annotations = resolved.project.annotations.filter((a) => a.paper_id !== pid);
-    const matchPaperRef = (ref: string) => {
-      const r = ref.trim();
-      return (
-        r === pid ||
-        r === paper.code ||
-        r.startsWith(`${paper.code} `) ||
-        r.startsWith(`${paper.code}p.`) ||
-        r.startsWith(`${paper.code}:`)
-      );
-    };
-    resolved.project.notes = resolved.project.notes.flatMap((note) => {
-      const refs = note.paper_refs ?? [];
-      if (!refs.some(matchPaperRef)) return [note];
-      const remaining = refs.filter((r) => !matchPaperRef(r));
-      if (remaining.length === 0) return [];
-      return [{ ...note, paper_refs: remaining }];
-    });
+    // Real deletion preserves user-authored notes and annotations.
+    for (const a of resolved.project.annotations) {
+      if (a.paper_id === pid) a.source_removed = true;
+    }
+    for (const note of resolved.project.notes) {
+      const removed = new Set(note.removed_paper_refs ?? []);
+      for (const raw of note.paper_refs) {
+        const ref = raw.trim();
+        const codePage = /^(.+?)\s+[pP]\.?(\d+)$/.exec(ref);
+        const bare = /^paper:([^:\s]+):(\d+)$/.exec(ref);
+        const anchors = parseCitationSegments(ref);
+        if (ref === pid || ref === paper.code || codePage?.[1] === paper.code || bare?.[1] === pid ||
+            anchors.some((s) => s.type === 'citation' && s.anchor.kind === 'paper' && s.anchor.target_id === pid)) {
+          removed.add(raw);
+        }
+      }
+      for (const body of [note.title, note.goal, note.setup, note.observation, note.next_step]) {
+        for (const s of parseCitationSegments(body)) {
+          if (s.type === 'citation' && s.anchor.kind === 'paper' && s.anchor.target_id === pid) removed.add(s.anchor.label);
+        }
+      }
+      if (removed.size > 0) note.removed_paper_refs = [...removed];
+    }
 
     // Mark historical citations as source_removed
     for (const msgs of Object.values(resolved.project.qa_messages)) {
@@ -467,6 +472,7 @@ export const literatureAndNotesHandlers = [
             label: `${a.paper_code} p.${a.page_no}`,
             page_no: a.page_no,
             excerpt: a.comment,
+            source_removed: a.source_removed,
           });
         }
       }

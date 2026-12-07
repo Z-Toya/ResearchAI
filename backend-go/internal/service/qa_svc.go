@@ -42,7 +42,7 @@ func (s DefaultEvidenceService) VerifyPage(ctx context.Context, projectID string
 		Select("pg.content").
 		Where("p.project_id=? AND p.id=? AND pg.page_no=? AND p.parse_status='ready' AND p.is_sample=FALSE", projectID, hit.PaperID, hit.PageNo)
 	if hit.Version > 0 {
-		q = q.Where("p.index_version=?", hit.Version)
+		q = q.Where("(CASE WHEN p.local_index_version>0 THEN p.local_index_version ELSE p.index_version END)=?", hit.Version)
 	}
 	res := q.Limit(1).Scan(&pg)
 	if res.Error != nil {

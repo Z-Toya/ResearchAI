@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ import (
 	"researchai/internal/worker"
 )
 
-func TestBatchPaperUploadLimitsAndNoteCascadeDelete(t *testing.T) {
+func TestBatchPaperUploadLimitsAndPreservesNotesOnPaperDeletion(t *testing.T) {
 	api, call, stu, _ := setupPlanningAPI(t)
 	api.Cfg.Server.Upload = t.TempDir()
 	api.Library.UploadDir = api.Cfg.Server.Upload
@@ -101,7 +102,7 @@ func TestBatchPaperUploadLimitsAndNoteCascadeDelete(t *testing.T) {
 		"paper_id": targetPaper.ID,
 		"page_no":  1,
 		"quote":    "摘录片段",
-		"comment":  "待随文献级联清理的批注",
+		"comment":  "应保留的批注",
 	}), stu, "proj-a")
 	if rAnn.Code != 201 {
 		t.Fatalf("create annotation failed: %d %s", rAnn.Code, rAnn.Body)
@@ -111,7 +112,7 @@ func TestBatchPaperUploadLimitsAndNoteCascadeDelete(t *testing.T) {
 		"note_type":  "reading",
 		"title":      "仅关联待删文献的阅读笔记",
 		"paper_refs": []string{targetPaper.Code},
-		"goal":       "验证删除文献时级联删除独占笔记",
+		"goal":       "独立撰写的阅读内容",
 	}), stu, "proj-a")
 	if rSoleNote.Code != 201 {
 		t.Fatalf("create sole note failed: %d %s", rSoleNote.Code, rSoleNote.Body)
@@ -122,29 +123,73 @@ func TestBatchPaperUploadLimitsAndNoteCascadeDelete(t *testing.T) {
 		"note_type":  "reading",
 		"title":      "多篇文献联合对比笔记",
 		"paper_refs": []string{targetPaper.Code, "论文A"},
-		"goal":       "验证删除其中一篇文献仅剥离对应引用但保留笔记",
+		"goal":       "保留每个参考来源以及阅读内容",
 	}), stu, "proj-a")
 	if rSharedNote.Code != 201 {
 		t.Fatalf("create shared note failed: %d %s", rSharedNote.Code, rSharedNote.Body)
 	}
 	_, sharedNote := decodeEnvelope[service.NoteDTO](t, rSharedNote)
 
-	// Delete targetPaper -> annotations for targetPaper and soleNote are removed; sharedNote remains with ["论文A"].
+	// A note which only mentions the code and another paper ID with the same
+	// prefix are not matched by substring; a real inline anchor is marked.
+	createReading := func(title, observation string, refs ...string) service.NoteDTO {
+		t.Helper()
+		r := call("POST", "/projects/proj-a/notes", jsonText(map[string]any{
+			"note_type": "reading", "title": title, "paper_refs": refs, "observation": observation,
+		}), stu, "proj-a")
+		if r.Code != 201 {
+			t.Fatalf("create note %s: %d %s", title, r.Code, r.Body)
+		}
+		_, note := decodeEnvelope[service.NoteDTO](t, r)
+		return note
+	}
+	prose := createReading("背景比较 "+targetPaper.Code, "原始笔记内容 "+targetPaper.Code)
+	anchor := "[[paper:" + targetPaper.ID + ":1|原阅读摘录]]"
+	inline := createReading("正文引用", "手写摘录 "+anchor+"；正文保留")
+	exact := createReading("ID 边界", "其他文献 [[paper:"+targetPaper.ID+"-other:1|其他来源]]")
+	withAnchor := createReading("结构化锚点", "保留正文", anchor)
+
 	rDelPaper := call("DELETE", "/projects/proj-a/papers/"+targetPaper.ID, "", stu, "proj-a")
 	if rDelPaper.Code != 202 && rDelPaper.Code != 200 {
 		t.Fatalf("delete paper failed: %d %s", rDelPaper.Code, rDelPaper.Body)
 	}
-	var annCnt int64
-	_ = api.DB.Model(&model.Annotation{}).Where("project_id = 'proj-a' AND paper_id = ?", targetPaper.ID).Count(&annCnt).Error
-	if annCnt != 0 {
-		t.Fatalf("expected 0 annotations left for deleted paper %s, got %d", targetPaper.ID, annCnt)
+	rAnns := call("GET", "/projects/proj-a/annotations?paper_id="+targetPaper.ID, "", stu, "proj-a")
+	_, keptAnns := decodeEnvelope[[]service.AnnotationDTO](t, rAnns)
+	if rAnns.Code != 200 || len(keptAnns) != 1 || keptAnns[0].Quote != "摘录片段" ||
+		keptAnns[0].Comment != "应保留的批注" || !keptAnns[0].SourceRemoved {
+		t.Fatalf("expected intact annotation and removed-source flag: %d %s", rAnns.Code, rAnns.Body)
 	}
-	if rGetSole := call("GET", "/projects/proj-a/notes/"+soleNote.ID, "", stu, "proj-a"); rGetSole.Code != 404 {
-		t.Fatalf("expected sole bound note %s deleted after paper delete, got %d", soleNote.ID, rGetSole.Code)
+	for _, tc := range []struct {
+		original service.NoteDTO
+		removed  string
+	}{
+		{soleNote, targetPaper.Code}, {sharedNote, targetPaper.Code},
+		{prose, ""}, {inline, "原阅读摘录"}, {exact, ""}, {withAnchor, anchor},
+	} {
+		r := call("GET", "/projects/proj-a/notes/"+tc.original.ID, "", stu, "proj-a")
+		_, kept := decodeEnvelope[service.NoteDTO](t, r)
+		if r.Code != 200 || kept.Title != tc.original.Title || kept.Goal != tc.original.Goal ||
+			kept.Observation != tc.original.Observation || !slices.Equal(kept.PaperRefs, tc.original.PaperRefs) {
+			t.Fatalf("note %s not preserved: %d %s", tc.original.Title, r.Code, r.Body)
+		}
+		if tc.removed == "" && len(kept.RemovedPaperRefs) != 0 ||
+			tc.removed != "" && !slices.Equal(kept.RemovedPaperRefs, []string{tc.removed}) {
+			t.Fatalf("wrong removed sources for %s: %+v", tc.original.Title, kept.RemovedPaperRefs)
+		}
 	}
-	_, keptNote := decodeEnvelope[service.NoteDTO](t, call("GET", "/projects/proj-a/notes/"+sharedNote.ID, "", stu, "proj-a"))
-	if len(keptNote.PaperRefs) != 1 || keptNote.PaperRefs[0] != "论文A" {
-		t.Fatalf("expected shared note to strip deleted paper ref and keep 论文A, got %+v", keptNote.PaperRefs)
+
+	updated := call("PUT", "/projects/proj-a/notes/"+sharedNote.ID, jsonText(map[string]any{
+		"goal": "可以继续编辑", "paper_refs": sharedNote.PaperRefs,
+	}), stu, "proj-a")
+	_, edited := decodeEnvelope[service.NoteDTO](t, updated)
+	if updated.Code != 200 || edited.Goal != "可以继续编辑" || !slices.Equal(edited.RemovedPaperRefs, []string{targetPaper.Code}) {
+		t.Fatalf("existing historical refs should not prevent editing a note: %d %s", updated.Code, updated.Body)
+	}
+	createNew := call("POST", "/projects/proj-a/notes", jsonText(map[string]any{
+		"title": "新引用必须验证来源", "paper_refs": []string{anchor},
+	}), stu, "proj-a")
+	if createNew.Code != 400 {
+		t.Fatalf("new references must still pass source validation: %d %s", createNew.Code, createNew.Body)
 	}
 
 	// 5. Direct single note delete (DELETE /projects/:id/notes/:nid).

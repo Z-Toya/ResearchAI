@@ -59,7 +59,7 @@ func TestMentorScheduleSnapshotDoesNotExposeLiveStages(t *testing.T) {
 		wantStages, wantHistory         bool
 	}{
 		{"known snapshot with old shared version", saved.SyncedStagesJSON, "v2.0", "v2.0", true, true},
-		{"known snapshot with no recorded version", saved.SyncedStagesJSON, "", "", true, false},
+		{"release without a recorded version", saved.SyncedStagesJSON, "", "", false, false},
 		{"explicit empty snapshot", " [ ] ", "v2.0", "v2.0", false, true},
 		{"empty snapshot without recorded version", "[]", "", "", false, false},
 		{"missing snapshot", "", "v2.0", "", false, false},
@@ -70,8 +70,8 @@ func TestMentorScheduleSnapshotDoesNotExposeLiveStages(t *testing.T) {
 		{"foreign stage in snapshot", `[{"id":"unrelated","project_id":"proj-b"}]`, "v2.0", "", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := api.DB.Model(&model.Project{}).Where("id = ?", project).
-				Updates(map[string]any{"synced_stages_json": tc.raw, "schedule_synced_version": tc.version}).Error; err != nil {
+			if err := api.DB.Model(&model.MentorScheduleRelease{}).Where("project_id = ?", project).
+				Updates(map[string]any{"stages_json": tc.raw, "version_tag": tc.version}).Error; err != nil {
 				t.Fatal(err)
 			}
 			schedule := call("GET", route+"/schedule", "", mentor, project)
@@ -160,5 +160,162 @@ func TestMentorScheduleSyncStoresAnEmptyArray(t *testing.T) {
 	}
 	if !got.ScheduleSyncedToMentor || got.SyncedStagesJSON != "[]" {
 		t.Fatalf("explicitly synced empty schedule should be stored as []: synced=%t snapshot=%s", got.ScheduleSyncedToMentor, got.SyncedStagesJSON)
+	}
+}
+
+func TestMentorScheduleOnlyShowsExplicitImmutableReleases(t *testing.T) {
+	env := newM4TestEnv(t)
+	const project = "proj-a"
+	const base = "/projects/" + project
+	const privateIntermediate = "Private intermediate version"
+	const releasedTitle = "Explicitly shared later task"
+	const privateAfterRelease = "Current unsynced draft"
+
+	release := func() {
+		t.Helper()
+		resp := env.call("POST", base+"/mentor-sync", `{"sync_schedule":true}`, env.stuTok, project)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("release failed: %d %s", resp.Code, resp.Body)
+		}
+	}
+	inspect := func() service.MentorInspectDTO {
+		t.Helper()
+		resp := env.call("GET", base+"/mentor/experiments", "", env.menTok, project)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("inspect failed: %d %s", resp.Code, resp.Body)
+		}
+		for _, marker := range []string{privateIntermediate, privateAfterRelease} {
+			if strings.Contains(resp.Body.String(), marker) {
+				t.Fatalf("unsynced draft was included in mentor state or diff: %s", resp.Body)
+			}
+		}
+		_, value := decodeEnvelope[service.MentorInspectDTO](t, resp)
+		return value
+	}
+	release()
+	first := inspect()
+	if len(first.ScheduleVersions) != 1 || first.ScheduleVersions[0].VersionTag != "v2.0" ||
+		first.ScheduleVersions[0].DiffFromPrevious != nil {
+		t.Fatalf("initial release exposed an earlier private save: %+v", first.ScheduleVersions)
+	}
+	for _, v := range []model.PlanVersion{
+		{ID: "pv-private-mid", ProjectID: project, VersionTag: "v3.0", ChangeSummary: privateIntermediate, SnapshotJSON: `[{"task_code":"PRIVATE","title":"Private intermediate version"}]`, CreatedAt: model.Now()},
+		{ID: "pv-publish-next", ProjectID: project, VersionTag: "v4.0", ChangeSummary: "Private internal change log", SnapshotJSON: `[]`, CreatedAt: model.Now()},
+	} {
+		if err := env.db.Create(&v).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := env.db.Model(&model.PlanStage{}).Where("project_id = ? AND id = ?", project, "st-e03").
+		Updates(map[string]any{"title": releasedTitle, "plan_version": "v4.0"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	release()
+
+	if err := env.db.Model(&model.PlanStage{}).Where("project_id = ? AND id = ?", project, "st-e03").
+		Updates(map[string]any{"title": privateAfterRelease, "status": "done"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.Model(&model.PlanVersion{}).Where("id = ?", "pv-publish-next").
+		Update("snapshot_json", `[{"task_code":"DRAFT","title":"Current unsynced draft"}]`).Error; err != nil {
+		t.Fatal(err)
+	}
+	got := inspect()
+	if got.CurrentVersion != "v4.0" || len(got.ScheduleVersions) != 2 ||
+		got.ScheduleVersions[0].VersionTag != "v4.0" || got.ScheduleVersions[1].ID != first.ScheduleVersions[0].ID ||
+		got.ScheduleVersions[0].DiffFromPrevious == nil || got.ScheduleVersions[1].DiffFromPrevious != nil {
+		t.Fatalf("only explicit consecutive releases may be compared: %+v", got.ScheduleVersions)
+	}
+	found := false
+	for _, task := range got.ScheduleVersions[0].SnapshotTasks {
+		if task.StageID == "st-e03" && task.Title == releasedTitle && task.Status != "done" {
+			found = true
+		}
+	}
+	if !found || got.CompletionPct != first.CompletionPct {
+		t.Fatalf("a released snapshot must be independent of subsequent live/plan-version edits: %+v", got)
+	}
+}
+
+func TestMentorFileOnlySyncDoesNotReleaseSchedule(t *testing.T) {
+	env := newM4TestEnv(t)
+	const project = "proj-a"
+	const base = "/projects/" + project
+	const filesRoute = "/schedule/stages/st-e03/files"
+	const sharedName = "selected-file.csv"
+	const otherName = "unsynced-file.csv"
+	const privateStageTitle = "Private live schedule stage"
+	const privateLegacyTitle = "Unverifiable legacy schedule"
+
+	// Older versions filled the same columns for both explicit and implicit
+	// shares. Do not infer release permission from that data after upgrade.
+	if err := env.db.Model(&model.Project{}).Where("id = ?", project).Updates(map[string]any{
+		"schedule_synced_to_mentor": true,
+		"schedule_synced_version":   "v2.0",
+		"synced_stages_json":        `[{"id":"ambiguous","project_id":"proj-a","title":"Unverifiable legacy schedule"}]`,
+		"completion_pct":            99,
+		"current_stage_idx":         4,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.Model(&model.PlanStage{}).Where("id = ?", "st-e03").Update("title", privateStageTitle).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{sharedName, otherName} {
+		resp := env.uploadStageFile(base+filesRoute, name, "Not needed for the download", env.stuTok)
+		if resp.Code != http.StatusCreated {
+			t.Fatalf("file upload failed: %d %s", resp.Code, resp.Body)
+		}
+	}
+	var picked model.StageFile
+	if err := env.db.Where("project_id = ? AND file_name = ?", project, sharedName).Take(&picked).Error; err != nil {
+		t.Fatal(err)
+	}
+	sync := env.call("POST", base+"/mentor-sync", jsonText(service.MentorSyncInput{StageFileIDs: []string{picked.ID}}), env.stuTok, project)
+	_, result := decodeEnvelope[service.MentorSyncResultDTO](t, sync)
+	if sync.Code != http.StatusOK || result.SyncedSchedule || result.SyncedFilesCount != 1 ||
+		result.Status.Schedule.SyncedToMentor || !result.Status.Schedule.NeedsSync {
+		t.Fatalf("file-only share must not release a schedule: %d %s", sync.Code, sync.Body)
+	}
+	var releaseCount int64
+	if err := env.db.Model(&model.MentorScheduleRelease{}).Where("project_id = ?", project).Count(&releaseCount).Error; err != nil || releaseCount != 0 {
+		t.Fatalf("file-only action created a release: %d, %v", releaseCount, err)
+	}
+	direct := env.call("GET", base+"/schedule", "", env.menTok, project)
+	_, schedule := decodeEnvelope[service.ScheduleResponseDTO](t, direct)
+	if direct.Code != http.StatusOK || len(schedule.Stages) != 0 || schedule.CurrentVersion != "" {
+		t.Fatalf("mentor saw a schedule without permission: %d %s", direct.Code, direct.Body)
+	}
+	resp := env.call("GET", base+"/mentor/experiments", "", env.menTok, project)
+	_, inspect := decodeEnvelope[service.MentorInspectDTO](t, resp)
+	if resp.Code != http.StatusOK || len(inspect.Stages) != 0 || len(inspect.ScheduleVersions) != 0 ||
+		inspect.CurrentVersion != "" || inspect.CompletionPct != 0 || len(inspect.SharedStageFiles) != 1 ||
+		inspect.SharedStageFiles[0].ID != picked.ID || inspect.SharedStageFiles[0].Note != "" {
+		t.Fatalf("mentor should only see the independently shared file: %d %s", resp.Code, resp.Body)
+	}
+	download := env.call("GET", strings.TrimPrefix(inspect.SharedStageFiles[0].FileURL, "/api/v1"), "", env.menTok, project)
+	if download.Code != http.StatusOK || download.Body.String() != "stage result content" {
+		t.Fatalf("mentor failed to download explicitly selected file: %d %s", download.Code, download.Body)
+	}
+	// The shared frontend download/preview component uses the generic deliverable route.
+	generic := env.call("GET", base+"/stages/"+picked.StageID+"/deliverables/"+picked.ID+"/file", "", env.menTok, project)
+	if generic.Code != http.StatusOK || generic.Body.String() != "stage result content" {
+		t.Fatalf("mentor failed to fetch selected file through the common route: %d %s", generic.Code, generic.Body)
+	}
+	over := env.call("GET", "/mentor/overview", "", env.menTok, "")
+	for _, marker := range []string{privateStageTitle, privateLegacyTitle, otherName, "Not needed for the download"} {
+		if strings.Contains(resp.Body.String(), marker) || strings.Contains(over.Body.String(), marker) {
+			t.Fatalf("mentor views exposed unrelated live context: %s", marker)
+		}
+	}
+	_, overview := decodeEnvelope[service.MentorOverviewDTO](t, over)
+	var found bool
+	for _, row := range overview.Students {
+		if row.ProjectID == project {
+			found = len(row.StagesSummary) == 0 && row.CompletionPct == 0 && row.DeliverableCount == 1
+		}
+	}
+	if over.Code != http.StatusOK || !found || !strings.Contains(over.Body.String(), sharedName) {
+		t.Fatalf("overview should show file notification only, without schedule: %d %s", over.Code, over.Body)
 	}
 }

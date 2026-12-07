@@ -8,6 +8,7 @@ import { LoginPage } from '@/features/auth/LoginPage';
 import { ExperimentsLayout } from '@/features/experiments/ExperimentsLayout';
 import WordDocPreview from '@/features/experiments/stageFiles/WordDocPreview';
 import { MentorOverviewPage } from '@/features/mentor/MentorOverviewPage';
+import { MentorInspectPage } from '@/features/mentor/MentorInspectPage';
 import { PlanningStagesPage } from '@/features/planning/PlanningStagesPage';
 import { RecommendationsPage } from '@/features/recommendations/RecommendationsPage';
 import { usePlanningGenerationStore } from '@/stores/usePlanningGenerationStore';
@@ -236,10 +237,42 @@ describe('Integration Fixes: Word Preview, Dual Portal Auth, Mentor Add Student 
 
     fireEvent.click(await screen.findByRole('button', { name: '同步进展至导师端' }));
     const dialog = await screen.findByRole('dialog');
-    expect(await within(dialog).findByText(/1\. 进度排期快照/)).toBeInTheDocument();
+    const scheduleCheckbox = await within(dialog).findByRole('checkbox', { name: /进度排期快照/ });
+    expect(scheduleCheckbox).not.toBeChecked();
+    fireEvent.click(scheduleCheckbox);
+    expect(scheduleCheckbox).toBeChecked();
     expect(within(dialog).getByText(/2\. 阶段实验成果与归档附件/)).toBeInTheDocument();
     expect(within(dialog).getByText(/3\. 实验数据批次/)).toBeInTheDocument();
     expect(within(dialog).getByText(/4\. 阶段报告/)).toBeInTheDocument();
+  });
+
+  it('shows independently shared files without inventing a mentor schedule or version', async () => {
+    server.use(http.get('*/api/v1/projects/proj-a/mentor/experiments', () =>
+      HttpResponse.json({ code: 0, data: {
+        project_id: 'proj-a', project_name: '共享项目', student_name: '学生', selected_question: '',
+        paper_count: 0, proposal_deadline: '', days_remaining: 0, current_version: '', stages: [],
+        experiments: [], reports: [], schedule_versions: [], shared_stage_files: [{
+          id: 'file-shared', stage_id: 'stage-without-shared-schedule', filename: 'shared-note.txt',
+          mime_type: 'text/plain', size_bytes: 10, uploaded_at: '2026-12-07',
+          file_url: '/api/v1/projects/proj-a/stages/stage-without-shared-schedule/deliverables/file-shared/file',
+        }],
+      } }),
+    ));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/mentor/projects/proj-a/experiments?tab=progress']}>
+          <Routes>
+            <Route path="/mentor/projects/:projectId/experiments" element={<MentorInspectPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('暂无已共享的阶段排期')).toBeInTheDocument();
+    const files = screen.getByRole('region', { name: '单独共享的阶段文件' });
+    expect(within(files).getByText('shared-note.txt')).toBeInTheDocument();
+    expect(screen.queryByText(/排期版本变更追踪|版本 v1\.0/)).not.toBeInTheDocument();
   });
 
   it('supports Y/M/D date selectors, date validation, compact stage cards, and 详细 modal on PlanningStagesPage', async () => {

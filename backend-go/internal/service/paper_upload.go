@@ -109,7 +109,7 @@ func toPaperDetailDTO(p model.Paper) PaperDetailDTO {
 		Focus:        p.Focus,
 		Limitation:   p.Limitation,
 		LastError:    p.LastError,
-		IndexVersion: p.IndexVersion,
+		IndexVersion: p.PageVersion(),
 	}
 }
 
@@ -252,7 +252,7 @@ func (m *PaperManager) Upload(ctx context.Context, projectID, traceID string, in
 func (m *PaperManager) parseAndPersist(parent context.Context, paper model.Paper, traceID string) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	var pages []Page
+	var parsed Parsed
 	var parseErr error
 
 	// Only a confirmed RAG index can become the published version. Local text
@@ -260,26 +260,34 @@ func (m *PaperManager) parseAndPersist(parent context.Context, paper model.Paper
 	if m.Papers == nil {
 		parseErr = ErrRAGUnavailable
 	} else {
-		parsed, ragErr := m.Papers.Parse(ctx, traceID, paper.ProjectID, paper.ID, paper.Code, paper.ParseVersion)
+		var ragErr error
+		parsed, ragErr = m.Papers.Parse(ctx, traceID, paper.ProjectID, paper.ID, paper.Code, paper.ParseVersion)
 		if ragErr != nil {
 			parseErr = ragErr
 		} else if parsed.Version != paper.ParseVersion || parsed.Count != len(parsed.Pages) ||
 			parsed.Count < 1 || parsed.Count > 300 || parsed.Chunks < 1 {
 			parseErr = errors.New("解析结果的索引、版本或页数与当前任务不一致")
 		} else {
-			pages = parsed.Pages
-			for i, page := range pages {
+			hasText := false
+			for i, page := range parsed.Pages {
+				hasText = hasText || strings.TrimSpace(page.Text) != ""
 				if page.No != i+1 {
 					parseErr = errors.New("解析结果页码不连续")
 				}
+			}
+			if parseErr == nil && !hasText {
+				parseErr = errors.New("PDF 没有可提取文本，可能是扫描件")
 			}
 		}
 	}
 
 	if parseErr != nil {
-		result := PaperJobOwned(m.DB.WithContext(parent), paper, time.Now()).Updates(map[string]any{
-			"parse_status": "failed", "last_error": parseErr.Error(), "lease_until": nil,
-		})
+		now := time.Now()
+		values := map[string]any{"parse_status": "failed", "last_error": parseErr.Error(), "lease_until": nil}
+		if paper.LocalIndexVersion > 0 {
+			values = map[string]any{"parse_status": "ready", "lease_until": PaperJobStamp(now.Add(LocalPaperRetryDelay))}
+		}
+		result := PaperJobOwned(m.DB.WithContext(parent), paper, now).Updates(values)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -288,7 +296,11 @@ func (m *PaperManager) parseAndPersist(parent context.Context, paper model.Paper
 		}
 		return nil
 	}
-	if err := PublishParsedPaper(ctx, m.DB, paper, pages, time.Now()); errors.Is(err, ErrPaperLeaseLost) {
+	publish := PublishParsedPaper
+	if parsed.LocalOnly {
+		publish = PublishLocalPaper
+	}
+	if err := publish(ctx, m.DB, paper, parsed.Pages, time.Now()); errors.Is(err, ErrPaperLeaseLost) {
 		return Conflict("解析任务已过期或被替换，请刷新文献状态")
 	} else {
 		return err

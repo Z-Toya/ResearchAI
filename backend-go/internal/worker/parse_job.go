@@ -19,6 +19,10 @@ type VersionCleaner interface {
 	Prune(context.Context, string, string, string, int) error
 }
 
+type remoteRebuilder interface {
+	RebuildRemote(context.Context, string, string, string, string, int) (service.Parsed, error)
+}
+
 type Worker struct {
 	DB      *gorm.DB
 	RAG     service.PaperService
@@ -72,6 +76,32 @@ func (w *Worker) claim(ctx context.Context, deleting bool) (model.Paper, error) 
 	return candidate, nil
 }
 
+// claimRemoteRebuild fences a retry without making already-readable local
+// pages unavailable. A new manual reparse or deletion invalidates the lease.
+func (w *Worker) claimRemoteRebuild(ctx context.Context) (model.Paper, error) {
+	now := stamp(w.Now())
+	lease := stamp(w.Now().Add(w.Lease))
+	var candidate model.Paper
+	q := w.DB.WithContext(ctx).Where("parse_status='ready' AND local_index_version>0 AND (lease_until IS NULL OR lease_until<=?)", now).
+		Where("file_path IS NOT NULL AND file_path<>''")
+	if err := q.Order("id").Take(&candidate).Error; err != nil {
+		return candidate, err
+	}
+	nextVersion := max(candidate.ParseVersion, candidate.IndexVersion, candidate.LocalIndexVersion) + 1
+	result := w.DB.WithContext(ctx).Model(&model.Paper{}).Scopes(model.ScopeByProject(candidate.ProjectID)).
+		Where("id=? AND parse_version=? AND parse_status='ready' AND local_index_version>0 AND (lease_until IS NULL OR lease_until<=?)", candidate.ID, candidate.ParseVersion, now).
+		Updates(map[string]any{"parse_version": nextVersion, "lease_until": lease})
+	if result.Error != nil {
+		return candidate, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return candidate, ErrLeaseLost
+	}
+	candidate.ParseVersion = nextVersion
+	candidate.LeaseUntil = &lease
+	return candidate, nil
+}
+
 func (w *Worker) owned(db *gorm.DB, paper model.Paper) *gorm.DB {
 	return service.PaperJobOwned(db, paper, w.Now())
 }
@@ -97,6 +127,9 @@ func (w *Worker) publish(ctx context.Context, paper model.Paper, parsed service.
 	if err := validateParsed(parsed, paper.ParseVersion); err != nil {
 		return err
 	}
+	if parsed.LocalOnly {
+		return service.PublishLocalPaper(ctx, w.DB, paper, parsed.Pages, w.Now())
+	}
 	return service.PublishParsedPaper(ctx, w.DB, paper, parsed.Pages, w.Now())
 }
 
@@ -118,7 +151,10 @@ func (w *Worker) recordFailure(ctx context.Context, paper model.Paper, cause err
 		message = message[:500]
 	}
 	values := map[string]any{"lease_until": nil, "last_error": string(message)}
-	if paper.ParseStatus == "processing" {
+	if paper.ParseStatus != "deleting" && paper.LocalIndexVersion > 0 {
+		// A recovery attempt must not take away otherwise healthy local text.
+		values = map[string]any{"parse_status": "ready", "lease_until": stamp(w.Now().Add(service.LocalPaperRetryDelay))}
+	} else if paper.ParseStatus == "processing" {
 		values["parse_status"] = "failed"
 	} else {
 		values["lease_until"] = stamp(w.Now().Add(5 * time.Second))
@@ -161,6 +197,12 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		paper, err = w.claim(ctx, false)
 	}
+	rebuilder, canRebuild := w.RAG.(remoteRebuilder)
+	recovering := false
+	if errors.Is(err, gorm.ErrRecordNotFound) && canRebuild {
+		paper, err = w.claimRemoteRebuild(ctx)
+		recovering = err == nil
+	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return w.Library.BackfillTags(ctx)
 	}
@@ -173,11 +215,18 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 		err = w.remove(jobCtx, paper)
 	} else {
 		var parsed service.Parsed
-		parsed, err = w.RAG.Parse(jobCtx, "parse-"+paper.ID, paper.ProjectID, paper.ID, paper.Code, paper.ParseVersion)
+		if recovering {
+			parsed, err = rebuilder.RebuildRemote(jobCtx, "rebuild-"+paper.ID, paper.ProjectID, paper.ID, paper.Code, paper.ParseVersion)
+			if err == nil && parsed.LocalOnly {
+				err = errors.New("远端索引重建没有返回可发布的索引")
+			}
+		} else {
+			parsed, err = w.RAG.Parse(jobCtx, "parse-"+paper.ID, paper.ProjectID, paper.ID, paper.Code, paper.ParseVersion)
+		}
 		if err == nil {
 			err = w.publish(jobCtx, paper, parsed)
 		}
-		if err == nil {
+		if err == nil && !parsed.LocalOnly {
 			if cleaner, ok := w.RAG.(VersionCleaner); ok {
 				if cleanErr := cleaner.Prune(jobCtx, "prune-"+paper.ID, paper.ProjectID, paper.ID, paper.ParseVersion); cleanErr != nil {
 					slog.WarnContext(ctx, "index cleanup deferred", "error", cleanErr)
@@ -200,7 +249,7 @@ func (w *Worker) Prune(ctx context.Context) error {
 		return nil
 	}
 	var papers []model.Paper
-	if err := w.DB.WithContext(ctx).Where("index_version>0 AND is_sample=FALSE AND parse_status NOT IN ('deleted','deleting')").Find(&papers).Error; err != nil {
+	if err := w.DB.WithContext(ctx).Where("index_version>0 AND local_index_version=0 AND is_sample=FALSE AND parse_status NOT IN ('deleted','deleting')").Find(&papers).Error; err != nil {
 		return err
 	}
 	for _, paper := range papers {

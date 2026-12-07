@@ -88,7 +88,7 @@ type PaperLibrary struct {
 	UploadDir string
 }
 
-const paperFields = "id,code,title,authors,year,venue,category,tags_json,(tags_version>0) AS tags_ready,parse_status,page_count,dataset_info,compute_info,focus,limitation,last_error,index_version,is_sample,(file_path IS NOT NULL AND file_path <> '') AS has_file,source_url"
+const paperFields = "id,code,title,authors,year,venue,category,tags_json,(tags_version>0) AS tags_ready,parse_status,page_count,dataset_info,compute_info,focus,limitation,last_error,(CASE WHEN local_index_version>0 THEN local_index_version ELSE index_version END) AS index_version,is_sample,(file_path IS NOT NULL AND file_path <> '') AS has_file,source_url"
 
 func (s *PaperLibrary) query(ctx context.Context, project string) *gorm.DB {
 	return s.DB.WithContext(ctx).Table("papers").Scopes(model.ScopeByProject(project)).

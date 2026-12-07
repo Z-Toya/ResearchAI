@@ -19,7 +19,7 @@ export function ExperimentsLayout() {
   const pushToast = useUiStore((s) => s.pushToast);
 
   const [syncOpen, setSyncOpen] = useState(false);
-  const [syncSchedule, setSyncSchedule] = useState(true);
+  const [syncSchedule, setSyncSchedule] = useState(false);
   const [selectedStageFileIds, setSelectedStageFileIds] = useState<string[]>([]);
   const [selectedDeliverableIds, setSelectedDeliverableIds] = useState<string[]>([]);
   const [selectedExpIds, setSelectedExpIds] = useState<string[]>([]);
@@ -36,7 +36,6 @@ export function ExperimentsLayout() {
     queryKey: ['p', projectId, 'mentor-sync'],
     queryFn: async () => {
       const res = await getMentorSyncStatus(projectId);
-      setSyncSchedule(res.schedule.needs_sync);
       setSelectedStageFileIds(
         res.stage_files
           .filter((f) => f.source_kind === 'stage_file' && !f.synced_to_mentor)
@@ -125,7 +124,10 @@ export function ExperimentsLayout() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setSyncOpen(true)}
+            onClick={() => {
+              setSyncSchedule(false);
+              setSyncOpen(true);
+            }}
             className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#93b4dc] bg-[#f4f8fe] px-[13px] py-[6.5px] text-[12.5px] font-semibold text-[var(--primary-navy)] hover:bg-[#e8f1fd]"
           >
             <Upload className="h-3.5 w-3.5" />
