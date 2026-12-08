@@ -62,6 +62,29 @@ func (a *API) listScheduleVersions(c *gin.Context) {
 	response.OK(c, out)
 }
 
+func (a *API) getMentorSyncStatus(c *gin.Context) {
+	out, err := a.scheduleSvc().GetMentorSyncStatus(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.OK(c, out)
+}
+
+func (a *API) syncProgressToMentor(c *gin.Context) {
+	var body service.MentorSyncInput
+	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
+		bad(c)
+		return
+	}
+	out, err := a.scheduleSvc().SyncProgressToMentor(c.Request.Context(), c.Param("id"), body)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.OK(c, out)
+}
+
 func (a *API) inspectArchiveMaterials(c *gin.Context) {
 	onlySynced := middleware.Identity(c).Role == "mentor"
 	out, err := a.scheduleSvc().InspectArchiveMaterialsWithScope(c.Request.Context(), c.Param("id"), onlySynced)
@@ -87,13 +110,22 @@ func (a *API) syncScheduleFromArchives(c *gin.Context) {
 }
 
 func (a *API) uploadStageDeliverable(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxStageFileRequestBytes)
 	fh, err := c.FormFile("file")
+	if c.Request.MultipartForm != nil {
+		defer func() { _ = c.Request.MultipartForm.RemoveAll() }()
+	}
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			response.Fail(c, http.StatusRequestEntityTooLarge, 40001, "单次导入文件总大小不能超过 100MB")
+			return
+		}
 		response.Fail(c, 400, 40001, "请选择要提交的阶段成果文件")
 		return
 	}
-	if fh.Size > 32*1024*1024 {
-		response.Fail(c, 400, 40001, "单个阶段成果文件不能超过 32MB")
+	if fh.Size > maxStageFileBytes {
+		response.Fail(c, http.StatusRequestEntityTooLarge, 40001, "单次导入文件总大小不能超过 100MB")
 		return
 	}
 	src, err := fh.Open()
@@ -102,9 +134,13 @@ func (a *API) uploadStageDeliverable(c *gin.Context) {
 		return
 	}
 	defer src.Close()
-	content, err := io.ReadAll(io.LimitReader(src, 32*1024*1024+1))
+	content, err := io.ReadAll(io.LimitReader(src, maxStageFileBytes+1))
 	if err != nil {
 		response.Fail(c, 400, 40001, "读取上传文件内容失败")
+		return
+	}
+	if int64(len(content)) > maxStageFileBytes {
+		response.Fail(c, http.StatusRequestEntityTooLarge, 40001, "单次导入文件总大小不能超过 100MB")
 		return
 	}
 	note := c.PostForm("note")
@@ -213,7 +249,11 @@ func (a *API) downloadStageDeliverable(c *gin.Context) {
 	c.File(diskPath)
 }
 
-const maxStageFileBytes = 32 << 20
+const (
+	maxStageBatchFiles       = 10
+	maxStageFileBytes        = 100 << 20
+	maxStageFileRequestBytes = maxStageFileBytes + (4 << 20)
+)
 
 var stageFileExts = map[string]string{
 	".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -230,13 +270,20 @@ func safeFileName(name string) string {
 		}
 		return r
 	}, name)
+	name = strings.TrimSpace(name)
 	if name == "." || name == ".." || name == "" {
 		return ""
 	}
-	if runes := []rune(name); len(runes) > 120 {
-		name = string(runes[:120])
-	}
 	return name
+}
+
+func buildStageStoredPath(project, stage, id, fileName string) string {
+	candidate := id + "-" + fileName
+	if len(candidate) <= 240 && !strings.ContainsAny(fileName, `/\:`) {
+		return fmt.Sprintf("%s/stage-files/%s/%s", project, stage, candidate)
+	}
+	ext := strings.ToLower(filepath.Ext(fileName))
+	return fmt.Sprintf("%s/stage-files/%s/%s%s", project, stage, id, ext)
 }
 
 func (a *API) stageFile(c *gin.Context) (model.StageFile, string, bool) {
@@ -246,9 +293,11 @@ func (a *API) stageFile(c *gin.Context) (model.StageFile, string, bool) {
 		missing(c)
 		return row, "", false
 	}
-	// The stored path is derived, never trusted from the database row.
-	stored := fmt.Sprintf("%s/stage-files/%s/%s-%s", project, stage, row.ID, row.FileName)
-	if strings.ReplaceAll(row.StoredPath, "\\", "/") != stored {
+	// The stored path is derived, never trusted blindly from the database row.
+	legacyStored := fmt.Sprintf("%s/stage-files/%s/%s-%s", project, stage, row.ID, row.FileName)
+	compactStored := fmt.Sprintf("%s/stage-files/%s/%s%s", project, stage, row.ID, strings.ToLower(filepath.Ext(row.FileName)))
+	actualStored := strings.ReplaceAll(row.StoredPath, "\\", "/")
+	if actualStored != legacyStored && actualStored != compactStored {
 		missing(c)
 		return row, "", false
 	}
@@ -257,7 +306,7 @@ func (a *API) stageFile(c *gin.Context) (model.StageFile, string, bool) {
 		missing(c)
 		return row, "", false
 	}
-	rel, err := filepath.Localize(stored)
+	rel, err := filepath.Localize(actualStored)
 	if err != nil {
 		missing(c)
 		return row, "", false
@@ -281,7 +330,11 @@ func (a *API) listStageFiles(c *gin.Context) {
 		return
 	}
 	var rows []model.StageFile
-	if a.DB.Where("project_id = ? AND stage_id = ?", c.Param("id"), c.Param("sid")).Order("created_at").Find(&rows).Error != nil {
+	q := a.DB.Where("project_id = ? AND stage_id = ?", c.Param("id"), c.Param("sid"))
+	if middleware.Identity(c).Role == "mentor" {
+		q = q.Where("synced_to_mentor = ?", true)
+	}
+	if q.Order("created_at").Find(&rows).Error != nil {
 		dbError(c)
 		return
 	}
@@ -298,73 +351,169 @@ func (a *API) uploadStageFile(c *gin.Context) {
 		missing(c)
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxStageFileBytes)
-	header, err := c.FormFile("file")
-	if err != nil {
-		response.Fail(c, http.StatusBadRequest, 40001, "请选择不超过 32MB 的成果文件")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxStageFileRequestBytes)
+	if err := c.Request.ParseMultipartForm(8 << 20); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			response.Fail(c, http.StatusRequestEntityTooLarge, 40001, "单次批量导入总大小不能超过 100MB")
+			return
+		}
+		response.Fail(c, http.StatusBadRequest, 40001, "请选择要导入的成果文件（单次最多 10 个，总大小不超过 100MB）")
 		return
 	}
-	name := safeFileName(header.Filename)
-	ctype, allowed := stageFileExts[strings.ToLower(filepath.Ext(name))]
-	if name == "" || !allowed {
-		response.Fail(c, http.StatusBadRequest, 40001, "仅支持 Word、PDF、图片、Excel、CSV 格式的文件")
+	form := c.Request.MultipartForm
+	defer func() {
+		if form != nil {
+			_ = form.RemoveAll()
+		}
+	}()
+
+	isBatchField := len(form.File["files"]) > 0
+	headers := form.File["files"]
+	if !isBatchField {
+		headers = form.File["file"]
+	}
+	if len(headers) == 0 {
+		response.Fail(c, http.StatusBadRequest, 40001, "请选择要导入的成果文件（单次最多 10 个，总大小不超过 100MB）")
 		return
 	}
-	src, err := header.Open()
-	if err != nil {
-		bad(c)
+	if len(headers) > maxStageBatchFiles {
+		response.Fail(c, http.StatusBadRequest, 40001, fmt.Sprintf("单次最多批量导入 %d 个成果文件", maxStageBatchFiles))
 		return
 	}
-	defer src.Close()
-	data, err := io.ReadAll(src)
-	if err != nil || len(data) == 0 {
-		response.Fail(c, http.StatusBadRequest, 40001, "文件为空或读取失败")
-		return
+
+	type preparedStageFile struct {
+		name  string
+		ctype string
+		data  []byte
 	}
-	if detected := header.Header.Get("Content-Type"); detected != "" {
-		ctype = detected
+	prepared := make([]preparedStageFile, 0, len(headers))
+	var totalBytes int64
+
+	for _, header := range headers {
+		if header.Size > maxStageFileBytes {
+			response.Fail(c, http.StatusRequestEntityTooLarge, 40001, "单次批量导入总大小不能超过 100MB")
+			return
+		}
+		name := safeFileName(header.Filename)
+		ctype, allowed := stageFileExts[strings.ToLower(filepath.Ext(name))]
+		if name == "" || !allowed {
+			response.Fail(c, http.StatusBadRequest, 40001, "仅支持 Word、PDF、图片、Excel、CSV 格式的文件")
+			return
+		}
+		src, err := header.Open()
+		if err != nil {
+			bad(c)
+			return
+		}
+		data, readErr := io.ReadAll(io.LimitReader(src, maxStageFileBytes+1))
+		_ = src.Close()
+		if readErr != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(readErr, &tooLarge) {
+				response.Fail(c, http.StatusRequestEntityTooLarge, 40001, "单次批量导入总大小不能超过 100MB")
+				return
+			}
+			response.Fail(c, http.StatusBadRequest, 40001, "文件为空或读取失败")
+			return
+		}
+		if len(data) == 0 {
+			response.Fail(c, http.StatusBadRequest, 40001, "文件为空或读取失败")
+			return
+		}
+		totalBytes += int64(len(data))
+		if totalBytes > maxStageFileBytes {
+			response.Fail(c, http.StatusRequestEntityTooLarge, 40001, "单次批量导入总大小不能超过 100MB")
+			return
+		}
+		if detected := header.Header.Get("Content-Type"); detected != "" {
+			ctype = detected
+		}
+		prepared = append(prepared, preparedStageFile{name: name, ctype: ctype, data: data})
 	}
-	row := model.StageFile{ID: model.ID(), ProjectID: project, StageID: stage, FileName: name, SizeBytes: int64(len(data)), MimeType: ctype, Note: strings.TrimSpace(c.Request.FormValue("note")), UploadedBy: middleware.Identity(c).ID, CreatedAt: model.Now()}
-	row.StoredPath = fmt.Sprintf("%s/stage-files/%s/%s-%s", project, stage, row.ID, name)
-	rel, err := filepath.Localize(row.StoredPath)
-	if err != nil {
-		bad(c)
-		return
+
+	note := strings.TrimSpace(c.Request.FormValue("note"))
+	uploaderID := middleware.Identity(c).ID
+	created := make([]model.StageFile, 0, len(prepared))
+	writtenPaths := make([]string, 0, len(prepared))
+	cleanupWritten := func() {
+		for _, p := range writtenPaths {
+			_ = os.Remove(p)
+		}
 	}
-	path := filepath.Join(a.Cfg.Server.Upload, rel)
-	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+
+	for _, item := range prepared {
+		id := model.ID()
+		stored := buildStageStoredPath(project, stage, id, item.name)
+		rel, err := filepath.Localize(stored)
+		if err != nil {
+			cleanupWritten()
+			bad(c)
+			return
+		}
+		path := filepath.Join(a.Cfg.Server.Upload, rel)
+		if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			cleanupWritten()
+			dbError(c)
+			return
+		}
+		tmp, err := os.CreateTemp(filepath.Dir(path), ".part-*")
+		if err != nil {
+			cleanupWritten()
+			dbError(c)
+			return
+		}
+		_, werr := tmp.Write(item.data)
+		if cerr := tmp.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr == nil {
+			werr = os.Rename(tmp.Name(), path)
+		}
+		if werr != nil {
+			_ = os.Remove(tmp.Name())
+			cleanupWritten()
+			dbError(c)
+			return
+		}
+		writtenPaths = append(writtenPaths, path)
+		created = append(created, model.StageFile{
+			ID:         id,
+			ProjectID:  project,
+			StageID:    stage,
+			FileName:   item.name,
+			SizeBytes:  int64(len(item.data)),
+			MimeType:   item.ctype,
+			Note:       note,
+			StoredPath: stored,
+			UploadedBy: uploaderID,
+			CreatedAt:  model.Now(),
+		})
+	}
+
+	if a.DB.Create(&created).Error != nil {
+		cleanupWritten()
 		dbError(c)
 		return
 	}
-	// Write beside the target and rename so an interrupted write never leaves a half file under the final name.
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".part-*")
-	if err != nil {
-		dbError(c)
+
+	if isBatchField {
+		response.Send(c, http.StatusCreated, 0, "ok", gin.H{
+			"uploaded_count": len(created),
+			"files":          created,
+		})
 		return
 	}
-	_, werr := tmp.Write(data)
-	if cerr := tmp.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr == nil {
-		werr = os.Rename(tmp.Name(), path)
-	}
-	if werr != nil {
-		_ = os.Remove(tmp.Name())
-		dbError(c)
-		return
-	}
-	if a.DB.Create(&row).Error != nil {
-		_ = os.Remove(path)
-		dbError(c)
-		return
-	}
-	response.Send(c, http.StatusCreated, 0, "ok", row)
+	response.Send(c, http.StatusCreated, 0, "ok", created[0])
 }
 
 func (a *API) downloadStageFile(c *gin.Context) {
 	row, path, ok := a.stageFile(c)
 	if !ok {
+		return
+	}
+	if middleware.Identity(c).Role == "mentor" && !row.SyncedToMentor {
+		missing(c)
 		return
 	}
 	ctype := row.MimeType

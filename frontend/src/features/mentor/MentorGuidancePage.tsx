@@ -234,14 +234,24 @@ export function MentorGuidancePage() {
                     setTargetRef(`计划任务 ${st.task_code}`);
                     setCategory('进度提醒');
                   }}
-                  className="rounded-[6px] border border-[var(--line-strong)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[var(--ink-secondary)] hover:border-[var(--crimson)] hover:text-[var(--crimson)]"
+                  className={`rounded-[6px] border px-2 py-0.5 font-medium ${
+                    st.status === 'done'
+                      ? 'border-[#9ed5c5] bg-[var(--green-soft)] text-[var(--green)]'
+                      : st.status === 'in_progress'
+                        ? 'border-[#b9d3f5] bg-[var(--primary-soft)] text-[var(--primary-navy)]'
+                        : st.status === 'refining'
+                          ? 'border-[#f1c8c6] bg-[var(--crimson-soft)] text-[var(--crimson)]'
+                          : 'border-[#f3d19e] bg-[var(--amber-soft)] text-[var(--amber)]'
+                  }`}
                 >
                   {st.task_code} · {st.title.replace(st.task_code, '').trim().slice(0, 12)}（
                   {st.status === 'done'
                     ? '已完成'
                     : st.status === 'in_progress'
                       ? '进行中'
-                      : '待开展'}
+                      : st.status === 'refining'
+                        ? '修改细化'
+                        : '待开展'}
                   ）
                 </button>
               ))}

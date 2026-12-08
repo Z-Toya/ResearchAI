@@ -37,3 +37,15 @@ var PaperJobs string
 
 //go:embed 012_paper_tags.sql
 var PaperTags string
+
+//go:embed 013_integration_fixes.sql
+var IntegrationFixes string
+
+//go:embed 014_paper_source_url.sql
+var PaperSourceURL string
+
+//go:embed 015_mentor_schedule_releases.sql
+var MentorScheduleReleases string
+
+//go:embed 016_local_index_version.sql
+var LocalIndexVersion string

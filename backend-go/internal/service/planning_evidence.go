@@ -43,8 +43,8 @@ func (p *PlanningManager) loadPlanningEvidence(ctx context.Context, traceID, pro
 
 	versions := make(map[string]int)
 	for _, paper := range papers {
-		if !paper.IsSample && paper.IndexVersion > 0 {
-			versions[paper.ID] = paper.IndexVersion
+		if !paper.IsSample && paper.PageVersion() > 0 {
+			versions[paper.ID] = paper.PageVersion()
 		}
 	}
 	// Give verified search hits priority. Use stored page text for both citations and local ranking.

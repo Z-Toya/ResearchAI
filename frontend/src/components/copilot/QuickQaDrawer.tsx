@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Sheet } from '@/components/ui/Sheet';
 import { useQaStream } from '@/hooks/useQaStream';
+import { listAIModels } from '@/services/api/ai';
 import { getProjectOverview } from '@/services/api/projects';
 import { convertQaMessage, listQaMessages, listQaSessions } from '@/services/api/qa';
 import { classifyApiError } from '@/services/errorHandler';
@@ -20,6 +21,24 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
   const closeQuickQa = useUiStore((s) => s.closeQuickQa);
   const pushToast = useUiStore((s) => s.pushToast);
   const [input, setInput] = useState('');
+  const [selectedModelId, setSelectedModelId] = useState<string>('');
+
+  const { data: aiModels = [] } = useQuery({
+    queryKey: ['ai-models'],
+    queryFn: () => listAIModels(),
+    enabled: open,
+  });
+  const selectableModels = (() => {
+    const liveOnes = aiModels.filter((m) => m.mode === 'live');
+    const source = liveOnes.length > 0 ? liveOnes : aiModels;
+    const seen = new Set<string>();
+    return source.filter((m) => {
+      const key = (m.model_name || m.id).toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  })();
 
   const { data: overview } = useQuery({
     queryKey: qk.projectOverview(projectId),
@@ -86,6 +105,7 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
       query: q,
       scope: { ...scope, include_conditions: true },
       model_tier_override: null,
+      model_override: selectedModelId || null,
     });
   };
 
@@ -117,7 +137,12 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
             trace={m.trace}
             citations={m.citations}
             model_tier={m.model_tier}
+            model_name={m.model_name}
             latency_ms={m.latency_ms}
+            tokens_in={m.tokens_in}
+            tokens_out={m.tokens_out}
+            cost_cny={m.cost_cny}
+            cost_complete={m.cost_complete}
             is_mock={m.is_mock}
             created_at={m.created_at}
             converting={importIdeaMut.isPending}
@@ -129,7 +154,10 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
           />
         ))}
 
-        {streamState.status !== 'idle' && !messages?.some((m) => m.id === streamState.done_meta?.message_id) && (
+        {streamState.status !== 'idle' &&
+          !messages?.some(
+            (m) => m.id === (streamState.done_meta?.message_id ?? streamState.message_id),
+          ) && (
           <>
             <AnswerBubble
               projectId={projectId}
@@ -148,12 +176,18 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
                   ? 'running'
                   : streamState.status === 'completed'
                     ? 'completed'
-                    : 'failed'
+                    : streamState.status === 'cancelled'
+                      ? 'cancelled'
+                      : 'failed'
               }
               trace={streamState.trace}
               citations={streamState.citations}
               model_tier={streamState.done_meta?.model_tier}
+              model_name={streamState.done_meta?.model_name ?? streamState.model_name ?? undefined}
               latency_ms={streamState.done_meta?.latency_ms}
+              tokens_in={streamState.done_meta?.tokens_in}
+              tokens_out={streamState.done_meta?.tokens_out}
+              cost_cny={streamState.done_meta?.cost_cny}
               cost_complete={streamState.done_meta?.cost_complete}
               is_mock={streamState.done_meta?.is_mock}
               error_message={streamState.error_message}
@@ -165,25 +199,44 @@ export function QuickQaDrawer({ projectId }: { projectId: string }) {
       </div>
 
       <div className="border-t border-[var(--line)] bg-[var(--surface-subtle)] px-[18px] py-3">
-        <div className="mb-2 flex items-center justify-between text-[11.5px] text-[var(--muted)]">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--muted)]">
           <span>
             {context?.paper_code
               ? `预填范围：${context.paper_code} 第 ${context.page_no ?? 1} 页`
               : context?.experiment_label
                 ? `预填范围：实验 ${context.experiment_label}`
-                : '默认检索当前课题全部已解析资料'}
+                : '通用与课题融合问答'}
           </span>
-          <button
-            type="button"
-            onClick={() => {
-              closeQuickQa();
-              navigate(`/student/${projectId}/qa`);
-            }}
-            className="inline-flex items-center gap-0.5 font-medium text-[var(--primary-navy)] hover:underline"
-          >
-            展开全屏问答
-            <ArrowUpRight className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="快捷问答模型选用"
+              value={selectedModelId}
+              onChange={(e) => setSelectedModelId(e.target.value)}
+              className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2 py-0.5 text-[11.5px] text-[var(--ink)] outline-none"
+            >
+              <option value="">自动选择</option>
+              {selectableModels.map((m) => {
+                const actualName = m.model_name || m.id;
+                return (
+                  <option key={m.id} value={m.id}>
+                    {actualName}
+                    {m.mode === 'simulated' ? '（模拟）' : ''}
+                  </option>
+                );
+              })}
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                closeQuickQa();
+                navigate(`/student/${projectId}/qa`);
+              }}
+              className="inline-flex items-center gap-0.5 font-medium text-[var(--primary-navy)] hover:underline"
+            >
+              展开全屏问答
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-2">

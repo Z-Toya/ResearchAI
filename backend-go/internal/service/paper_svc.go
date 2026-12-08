@@ -55,6 +55,7 @@ type PaperItem struct {
 	IndexVersion int      `json:"index_version"`
 	IsSample     bool     `json:"is_sample"`
 	HasFile      bool     `json:"has_file"`
+	SourceURL    string   `json:"source_url,omitempty"`
 }
 
 type PaperPageText struct {
@@ -87,7 +88,7 @@ type PaperLibrary struct {
 	UploadDir string
 }
 
-const paperFields = "id,code,title,authors,year,venue,category,tags_json,(tags_version>0) AS tags_ready,parse_status,page_count,dataset_info,compute_info,focus,limitation,last_error,index_version,is_sample,(file_path IS NOT NULL AND file_path <> '') AS has_file"
+const paperFields = "id,code,title,authors,year,venue,category,tags_json,(tags_version>0) AS tags_ready,parse_status,page_count,dataset_info,compute_info,focus,limitation,last_error,(CASE WHEN local_index_version>0 THEN local_index_version ELSE index_version END) AS index_version,is_sample,(file_path IS NOT NULL AND file_path <> '') AS has_file,source_url"
 
 func (s *PaperLibrary) query(ctx context.Context, project string) *gorm.DB {
 	return s.DB.WithContext(ctx).Table("papers").Scopes(model.ScopeByProject(project)).
@@ -269,6 +270,104 @@ func (s *PaperLibrary) Upload(ctx context.Context, project string, input PaperUp
 		ID: id, Code: paper.Code, Title: title, Authors: paper.Authors, Year: paper.Year,
 		Venue: paper.Venue, Category: paper.Category, Tags: []string{}, ParseStatus: "pending", HasFile: true,
 	}, nil
+}
+
+// AttachPDF attaches an uploaded or downloaded PDF binary onto an existing metadata-only paper record and enqueues parsing.
+func (s *PaperLibrary) AttachPDF(ctx context.Context, project, paperID string, input PaperUpload) (PaperItem, error) {
+	if err := ctx.Err(); err != nil {
+		return PaperItem{}, err
+	}
+	if !validPaperID.MatchString(project) || !validPaperID.MatchString(paperID) || input.Body == nil {
+		return PaperItem{}, ErrInvalidPDF
+	}
+	var record model.Paper
+	if err := s.DB.WithContext(ctx).Scopes(model.ScopeByProject(project)).
+		Where("id = ? AND parse_status NOT IN ('deleted','deleting')", paperID).
+		Take(&record).Error; err != nil {
+		return PaperItem{}, err
+	}
+	if record.ParseStatus == "processing" {
+		return PaperItem{}, ErrPaperBusy
+	}
+	filename := path.Base(strings.ReplaceAll(input.Filename, `\`, "/"))
+	if filename != "" && !strings.EqualFold(path.Ext(filename), ".pdf") {
+		return PaperItem{}, ErrInvalidPDF
+	}
+	if input.ContentType != "" {
+		mediaType, _, err := mime.ParseMediaType(input.ContentType)
+		if err != nil || (mediaType != "application/pdf" && mediaType != "application/octet-stream") {
+			return PaperItem{}, ErrInvalidPDF
+		}
+	}
+	reader := bufio.NewReader(paperUploadReader{ctx: ctx, source: input.Body})
+	header, err := reader.Peek(5)
+	if err != nil && ctx.Err() != nil {
+		return PaperItem{}, ctx.Err()
+	}
+	if err != nil || string(header) != "%PDF-" {
+		return PaperItem{}, ErrInvalidPDF
+	}
+	root, err := s.storageRoot()
+	if err != nil {
+		return PaperItem{}, err
+	}
+	dir := filepath.Join(root, project)
+	if err = os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+		return PaperItem{}, err
+	}
+	temp, err := os.CreateTemp(dir, ".attach-*.tmp")
+	if err != nil {
+		return PaperItem{}, err
+	}
+	tempClosed := false
+	defer func() {
+		if !tempClosed {
+			_ = temp.Close()
+		}
+		removePaperFile(ctx, temp.Name())
+	}()
+	hash := sha256.New()
+	size, err := io.Copy(io.MultiWriter(temp, hash), io.LimitReader(reader, MaxPaperUploadBytes+1))
+	if err != nil {
+		return PaperItem{}, err
+	}
+	if size > MaxPaperUploadBytes {
+		return PaperItem{}, ErrPaperTooLarge
+	}
+	if err = temp.Sync(); err != nil {
+		return PaperItem{}, err
+	}
+	if err = temp.Close(); err != nil {
+		return PaperItem{}, err
+	}
+	tempClosed = true
+
+	digest := hex.EncodeToString(hash.Sum(nil))
+	var other model.Paper
+	if err := s.DB.WithContext(ctx).Scopes(model.ScopeByProject(project)).
+		Where("file_sha256 = ? AND id <> ? AND parse_status <> 'deleted'", digest, paperID).
+		Take(&other).Error; err == nil {
+		return PaperItem{}, &DuplicatePaperError{PaperID: other.ID, ParseStatus: other.ParseStatus}
+	}
+
+	relative := path.Join(project, paperID+".pdf")
+	original := filepath.Join(dir, paperID+".pdf")
+	if err = os.Rename(temp.Name(), original); err != nil {
+		return PaperItem{}, err
+	}
+	if err = s.DB.WithContext(ctx).Model(&model.Paper{}).
+		Scopes(model.ScopeByProject(project)).
+		Where("id = ?", paperID).
+		Updates(map[string]any{
+			"file_sha256":  digest,
+			"file_path":    relative,
+			"parse_status": "pending",
+			"lease_until":  nil,
+			"last_error":   "",
+		}).Error; err != nil {
+		return PaperItem{}, err
+	}
+	return s.Get(ctx, project, paperID)
 }
 
 func (s *PaperLibrary) OpenOriginal(ctx context.Context, project, paper string) (*os.File, error) {

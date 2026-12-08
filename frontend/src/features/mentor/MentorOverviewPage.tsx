@@ -1,14 +1,21 @@
-import { useQuery } from '@tanstack/react-query';
-import { BellRing, CheckCheck } from 'lucide-react';
-import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { BellRing, CheckCheck, UserMinus, UserPlus } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StatCard } from '@/components/common/StatCard';
 import { StatusTag } from '@/components/common/StatusTag';
-import { getMentorOverview } from '@/services/api/mentor';
+import { Dialog, DialogContent } from '@/components/ui/Dialog';
+import { fetchMe } from '@/services/api/auth';
+import {
+  addMentorStudent,
+  getMentorOverview,
+  removeMentorStudent,
+} from '@/services/api/mentor';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { isMentorNoticeUnread, useMentorNoticeStore } from '@/stores/useMentorNoticeStore';
+import { useUiStore } from '@/stores/useUiStore';
 import type {
   MentorMode,
   MentorSubmissionNotification,
@@ -32,13 +39,13 @@ const MODE_LABELS: Record<MentorMode, string> = {
 function stageDotClass(status: TaskStatus): string {
   switch (status) {
     case 'done':
-      return 'border-[#9ed5c5] bg-[#eaf8f3] text-[#146c54]';
+      return 'border-[#9ed5c5] bg-[var(--green-soft)] text-[var(--green)]';
     case 'in_progress':
       return 'border-[#b9d3f5] bg-[#eef5ff] text-[var(--primary-navy)]';
     case 'refining':
-      return 'border-[#f3d19e] bg-[var(--amber-soft)] text-[var(--amber)]';
+      return 'border-[#f1c8c6] bg-[var(--crimson-soft)] text-[var(--crimson)]';
     default:
-      return 'border-[var(--line)] bg-[var(--surface-subtle)] text-[var(--muted)]';
+      return 'border-[#f3d19e] bg-[var(--amber-soft)] text-[var(--amber)]';
   }
 }
 
@@ -57,11 +64,97 @@ function stageShortStatus(status: TaskStatus): string {
 
 export function MentorOverviewPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const pushToast = useUiStore((s) => s.pushToast);
   const [selectedStudentKey, setSelectedStudentKey] = useState<string>('all');
+  const [addStudentOpen, setAddStudentOpen] = useState(false);
+  const [stuLoginName, setStuLoginName] = useState('');
+  const [stuName, setStuName] = useState('');
+  const [stuPassword, setStuPassword] = useState('');
+  const [stuGrade, setStuGrade] = useState('');
+  const [stuMajor, setStuMajor] = useState('');
+  const [stuProjectName, setStuProjectName] = useState('');
+  const [stuMentorMode, setStuMentorMode] = useState<MentorMode>('open');
+  const [stuTopicDetail, setStuTopicDetail] = useState('');
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+
   const readNoticeIds = useMentorNoticeStore((s) => s.readIds);
+  const { data: meInfo } = useQuery({
+    queryKey: qk.me(),
+    queryFn: fetchMe,
+  });
   const markNoticeRead = useMentorNoticeStore((s) => s.markNoticeRead);
   const markProjectNoticesRead = useMentorNoticeStore((s) => s.markProjectNoticesRead);
   const markAllNoticesRead = useMentorNoticeStore((s) => s.markAllNoticesRead);
+
+  const addStuMut = useMutation({
+    mutationFn: () =>
+      addMentorStudent({
+        login_name: stuLoginName.trim(),
+        name: stuName.trim() || stuLoginName.trim(),
+        password: stuPassword.trim() || undefined,
+        grade: stuGrade.trim() || undefined,
+        major: stuMajor.trim() || undefined,
+        project_name: stuProjectName.trim() || undefined,
+        mentor_mode: stuMentorMode,
+        mentor_topic_detail: stuTopicDetail.trim() || undefined,
+      }),
+    onSuccess: (res) => {
+      setAddStudentOpen(false);
+      setStuLoginName('');
+      setStuName('');
+      setStuPassword('');
+      setStuGrade('');
+      setStuMajor('');
+      setStuProjectName('');
+      setStuTopicDetail('');
+      void queryClient.invalidateQueries({ queryKey: qk.mentorOverview() });
+      pushToast(
+        res.created_new_account
+          ? `已创建并添加学生「${res.student_name}」（账号：${res.login_name}）`
+          : `已关联已有学生「${res.student_name}」至课题组`,
+        'success',
+      );
+    },
+    onError: (err) => {
+      const action = classifyApiError(err);
+      pushToast(
+        action.kind === 'toast' || action.kind === 'error_state'
+          ? action.message
+          : '添加指导学生失败',
+        'error',
+      );
+    },
+  });
+
+  const removeStuMut = useMutation({
+    mutationFn: (sid: string) => removeMentorStudent(sid),
+    onSuccess: () => {
+      setConfirmRemoveId(null);
+      setSelectedStudentKey('all');
+      void queryClient.invalidateQueries({ queryKey: qk.mentorOverview() });
+      pushToast('已解除与该学生的指导关联', 'default');
+    },
+    onError: (err) => {
+      setConfirmRemoveId(null);
+      const action = classifyApiError(err);
+      pushToast(
+        action.kind === 'toast' || action.kind === 'error_state'
+          ? action.message
+          : '解除指导关联失败',
+        'error',
+      );
+    },
+  });
+
+  const handleAddStudentSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!stuLoginName.trim()) {
+      pushToast('请输入学生登录账号', 'warning');
+      return;
+    }
+    addStuMut.mutate();
+  };
 
   const {
     data: overview,
@@ -144,18 +237,35 @@ export function MentorOverviewPage() {
           <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">
             学生选题与进度总览
           </h1>
-          <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
-            {overview.group_name} · 查看指导学生的选题方向、阶段工作进度与实验结果，并下发针对性建议
+          <p className="mt-[3px] flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--muted)]">
+            <span>
+              {overview.group_name} · 查看指导学生的选题方向、阶段工作进度与实验结果，并下发针对性建议
+            </span>
+            {meInfo?.user && (
+              <span className="rounded-[5px] border border-[#f1c8c6] bg-[var(--crimson-soft)] px-2 py-0.5 text-[11.5px] font-semibold text-[var(--crimson)]">
+                我的导师账户 ID：{meInfo.user.login_name}（系统 ID：{meInfo.user.id}）
+              </span>
+            )}
           </p>
         </div>
-        <button
-          type="button"
-          disabled={!firstProjectId}
-          onClick={() => navigate(`/mentor/projects/${firstProjectId}/guidance`)}
-          className="rounded-[7px] bg-[var(--crimson)] px-[13px] py-[6.5px] text-[12.5px] font-medium text-white hover:bg-[#9e312e]"
-        >
-          填写指导意见
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAddStudentOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--line-strong)] bg-white px-[13px] py-[6.5px] text-[12.5px] font-semibold text-[var(--navy-dark)] hover:bg-[var(--surface-hover)]"
+          >
+            <UserPlus className="h-4 w-4 text-[var(--primary-navy)]" />
+            添加指导学生
+          </button>
+          <button
+            type="button"
+            disabled={!firstProjectId}
+            onClick={() => navigate(`/mentor/projects/${firstProjectId}/guidance`)}
+            className="rounded-[7px] bg-[var(--crimson)] px-[13px] py-[6.5px] text-[12.5px] font-medium text-white hover:bg-[#9e312e] disabled:opacity-50"
+          >
+            填写指导意见
+          </button>
+        </div>
       </div>
 
       {/* Persistent Submission Notification Banner (never lost even if toast popup was missed) */}
@@ -427,6 +537,34 @@ export function MentorOverviewPage() {
                         >
                           给予建议
                         </button>
+                        {confirmRemoveId === s.student_id ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={removeStuMut.isPending}
+                              onClick={() => removeStuMut.mutate(s.student_id)}
+                              className="rounded-[6px] bg-[var(--crimson)] px-2 py-1 text-[11px] font-medium text-white"
+                            >
+                              确认解绑
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveId(null)}
+                              className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2 py-1 text-[11px]"
+                            >
+                              取消
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            title="解除指导关系"
+                            onClick={() => setConfirmRemoveId(s.student_id)}
+                            className="rounded-[6px] p-1 text-[var(--muted)] hover:bg-[#fdecec] hover:text-[var(--crimson)]"
+                          >
+                            <UserMinus className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -436,6 +574,139 @@ export function MentorOverviewPage() {
           </table>
         </div>
       </div>
+
+      <Dialog open={addStudentOpen} onOpenChange={setAddStudentOpen}>
+        <DialogContent
+          title="添加指导学生"
+          description="可直接关联已注册的学生账号，或为尚未注册的学生一键开通学生端账号与课题空间。"
+          maxWidth="max-w-lg"
+        >
+          <form onSubmit={handleAddStudentSubmit} className="space-y-3 text-[12.5px]">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  学生登录账号（必填）
+                </label>
+                <input
+                  required
+                  value={stuLoginName}
+                  onChange={(e) => setStuLoginName(e.target.value)}
+                  placeholder="如：student_zhang 或学号"
+                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  学生姓名
+                </label>
+                <input
+                  value={stuName}
+                  onChange={(e) => setStuName(e.target.value)}
+                  placeholder="如：张同学"
+                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  初始密码（新账号）
+                </label>
+                <input
+                  type="password"
+                  value={stuPassword}
+                  onChange={(e) => setStuPassword(e.target.value)}
+                  placeholder="默认 123456"
+                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  年级
+                </label>
+                <input
+                  value={stuGrade}
+                  onChange={(e) => setStuGrade(e.target.value)}
+                  placeholder="如：2025级硕士"
+                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  专业领域
+                </label>
+                <input
+                  value={stuMajor}
+                  onChange={(e) => setStuMajor(e.target.value)}
+                  placeholder="如：计算机科学"
+                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  课题名称（选填）
+                </label>
+                <input
+                  value={stuProjectName}
+                  onChange={(e) => setStuProjectName(e.target.value)}
+                  placeholder="留空自动生成学生课题空间"
+                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  导师选题指导模式
+                </label>
+                <select
+                  value={stuMentorMode}
+                  onChange={(e) => setStuMentorMode(e.target.value as MentorMode)}
+                  className="w-full rounded-[7px] border border-[var(--line-strong)] bg-white px-2.5 py-1.5"
+                >
+                  <option value="open">自主选题</option>
+                  <option value="scoped">限定研究范围</option>
+                  <option value="multiple">提供多个候选</option>
+                  <option value="fixed">已指定具体课题</option>
+                </select>
+              </div>
+            </div>
+
+            {stuMentorMode !== 'open' && (
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  指定课题题目或范围说明（同步至学生选题条件）
+                </label>
+                <input
+                  value={stuTopicDetail}
+                  onChange={(e) => setStuTopicDetail(e.target.value)}
+                  placeholder="输入老师指定的课题方向或范围要求…"
+                  className="w-full rounded-[7px] border border-[var(--line-strong)] px-2.5 py-1.5"
+                />
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAddStudentOpen(false)}
+                className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-1.5"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={addStuMut.isPending}
+                className="rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
+              >
+                {addStuMut.isPending ? '正在添加…' : '确认添加学生'}
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

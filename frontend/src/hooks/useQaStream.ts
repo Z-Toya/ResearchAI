@@ -14,9 +14,12 @@ export interface ActiveQaStreamState {
   status: QaStreamStatus;
   client_request_id: string | null;
   session_id: string | null;
+  message_id: string | null;
   query: string;
   scope: QaScopeInput;
   model_tier_override: ModelTier | null;
+  model_override: string | null;
+  model_name: string | null;
   content: string;
   trace: QaTraceEvent[];
   citations: CitationRef[];
@@ -28,9 +31,12 @@ const INITIAL_STATE: ActiveQaStreamState = {
   status: 'idle',
   client_request_id: null,
   session_id: null,
+  message_id: null,
   query: '',
   scope: {},
   model_tier_override: null,
+  model_override: null,
+  model_name: null,
   content: '',
   trace: [],
   citations: [],
@@ -78,10 +84,22 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
     }
     setStreamState((prev) =>
       prev.status === 'streaming'
-        ? { ...prev, content: textBufferRef.current, status: 'cancelled', error_message: '已取消本次生成' }
+        ? {
+            ...prev,
+            content: textBufferRef.current,
+            status: 'cancelled',
+            error_message: '已手动停止生成（已保留已输出内容）',
+          }
         : prev,
     );
-  }, []);
+    const sid = resolvedSessionRef.current;
+    window.setTimeout(() => {
+      void queryClient.invalidateQueries({ queryKey: qk.qaSessions(projectId) });
+      if (sid) {
+        void queryClient.invalidateQueries({ queryKey: qk.qaMessages(projectId, sid) });
+      }
+    }, 120);
+  }, [projectId, queryClient]);
 
   useEffect(() => {
     const previous = contextRef.current;
@@ -109,6 +127,8 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
       query: string;
       scope: QaScopeInput;
       model_tier_override: ModelTier | null;
+      model_override?: string | null;
+      regenerate_message_id?: string | null;
       reuseRequestId?: string;
     }) => {
       const trimmed = opts.query.trim();
@@ -132,9 +152,12 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
         status: 'streaming',
         client_request_id: clientRequestId,
         session_id: resolvedSessionRef.current,
+        message_id: null,
         query: trimmed,
         scope: opts.scope,
         model_tier_override: opts.model_tier_override,
+        model_override: opts.model_override ?? null,
+        model_name: opts.model_override ?? null,
         content: '',
         trace: [],
         citations: [],
@@ -149,6 +172,8 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
             query: trimmed,
             scope: opts.scope,
             model_tier_override: opts.model_tier_override,
+            model_override: opts.model_override ?? null,
+            regenerate_message_id: opts.regenerate_message_id ?? null,
             client_request_id: clientRequestId,
             session_id: resolvedSessionRef.current ?? undefined,
           },
@@ -165,7 +190,13 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
                   nextTrace.push(traceEvent);
                   nextTrace.sort((a, b) => a.step - b.step);
                 }
-                return { ...prev, session_id: traceEvent.session_id || prev.session_id, trace: nextTrace };
+                return {
+                  ...prev,
+                  session_id: traceEvent.session_id || prev.session_id,
+                  message_id: traceEvent.message_id || prev.message_id,
+                  model_name: traceEvent.model_name || prev.model_name,
+                  trace: nextTrace,
+                };
               });
             },
             onDelta: ({ text }) => {
@@ -204,10 +235,15 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
                 status: nextStatus,
                 content: finalText,
                 session_id: doneEvent.session_id,
+                message_id: doneEvent.message_id || prev.message_id,
+                model_name: doneEvent.model_name || prev.model_name,
                 done_meta: doneEvent,
                 error_message:
-                  nextStatus === 'interrupted'
-                    ? doneEvent.error_message || `回答中断（错误码 ${doneEvent.code ?? 50301}）`
+                  nextStatus === 'interrupted' || nextStatus === 'cancelled'
+                    ? doneEvent.error_message ||
+                      (nextStatus === 'cancelled'
+                        ? '已手动停止生成'
+                        : `回答中断（错误码 ${doneEvent.code ?? 50301}）`)
                     : null,
               }));
 
@@ -274,9 +310,18 @@ export function useQaStream(projectId: string, sessionId?: string | null) {
       query: streamState.query,
       scope: streamState.scope,
       model_tier_override: streamState.model_tier_override,
-      // Explicitly omit reuseRequestId to generate a fresh client_request_id
+      model_override: streamState.model_override,
+      regenerate_message_id: streamState.done_meta?.message_id ?? streamState.message_id,
     });
-  }, [sendQuery, streamState.model_tier_override, streamState.query, streamState.scope]);
+  }, [
+    sendQuery,
+    streamState.done_meta?.message_id,
+    streamState.message_id,
+    streamState.model_override,
+    streamState.model_tier_override,
+    streamState.query,
+    streamState.scope,
+  ]);
 
   const reset = useCallback(() => {
     cancel();

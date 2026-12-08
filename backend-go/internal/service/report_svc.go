@@ -116,13 +116,13 @@ func (s *ReportSvc) ListReports(ctx context.Context, projectID string) ([]StageR
 	return s.hydrateReports(ctx, projectID, items)
 }
 
-// ListSubmittedReports 供导师端只读核查调用，严格过滤仅返回已提交/已审阅报告，绝不泄露草稿。
+// ListSubmittedReports 供导师端只读核查调用，严格过滤仅返回已显式上传至导师端的报告，绝不泄露草稿或仅本地冻结未上传报告。
 func (s *ReportSvc) ListSubmittedReports(ctx context.Context, projectID string) ([]StageReportDTO, error) {
 	var items []model.StageReport
 	if err := s.DB.WithContext(ctx).
 		Scopes(model.ScopeByProject(projectID)).
-		Where("review_status IN ('submitted','reviewed')").
-		Order("COALESCE(submitted_at, '') DESC, id DESC").
+		Where("synced_to_mentor = ? AND review_status IN ('submitted','reviewed')", true).
+		Order("COALESCE(synced_at, submitted_at, '') DESC, id DESC").
 		Find(&items).Error; err != nil {
 		return nil, err
 	}
@@ -477,7 +477,11 @@ func (s *ReportSvc) SubmitReport(ctx context.Context, projectID, reportID string
 			"bound_exp_versions_json": rep.BoundExpVersionsJSON,
 			"review_status":           "submitted",
 			"submitted_at":            now,
+			"synced_to_mentor":        true,
+			"synced_at":               now,
 		})
+	rep.SyncedToMentor = true
+	rep.SyncedAt = &now
 	if res.Error != nil {
 		return StageReportDTO{}, res.Error
 	}
@@ -500,6 +504,131 @@ func (s *ReportSvc) SubmitReport(ctx context.Context, projectID, reportID string
 		return StageReportDTO{}, Conflict("报告草稿在提交期间发生变更，请刷新核对最新内容后再提交")
 	}
 
+	return s.hydrateReport(ctx, projectID, rep)
+}
+
+// FreezeReport 确认内容并冻结阶段报告为本地只读状态（review_status='frozen'），不会自动上传至导师端。
+func (s *ReportSvc) FreezeReport(ctx context.Context, projectID, reportID string, in SubmitReportInput) (StageReportDTO, error) {
+	var rep model.StageReport
+	err := s.DB.WithContext(ctx).
+		Scopes(model.ScopeByProject(projectID)).
+		Where("id = ?", reportID).
+		Take(&rep).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return StageReportDTO{}, NotFound("找不到已授权的阶段报告")
+	}
+	if err != nil {
+		return StageReportDTO{}, err
+	}
+	if rep.ReviewStatus != "draft" {
+		return s.hydrateReport(ctx, projectID, rep)
+	}
+	if !matchesExpectedDraft(rep, in) {
+		return StageReportDTO{}, Conflict("报告草稿在确认冻结前已发生变更，请刷新核对最新内容后再冻结")
+	}
+
+	mergedPapers, mergedExps, err := s.mergeBindingsFromTexts(
+		ctx,
+		projectID,
+		parseStringArray(rep.BoundPaperIDsJSON),
+		parseStringArray(rep.BoundExpVersionsJSON),
+		rep.BackgroundMd,
+		rep.ResultsMd,
+		rep.NextPlanMd,
+	)
+	if err != nil {
+		return StageReportDTO{}, err
+	}
+	now := model.Now()
+	rep.BoundPaperIDsJSON = mustMarshalJSON(mergedPapers)
+	rep.BoundExpVersionsJSON = mustMarshalJSON(mergedExps)
+	rep.ReviewStatus = "frozen"
+	rep.SubmittedAt = &now
+	rep.SyncedToMentor = false
+	rep.SyncedAt = nil
+
+	if err := s.DB.WithContext(ctx).
+		Model(&model.StageReport{}).
+		Scopes(model.ScopeByProject(projectID)).
+		Where("id = ?", reportID).
+		Updates(map[string]any{
+			"bound_paper_ids_json":    rep.BoundPaperIDsJSON,
+			"bound_exp_versions_json": rep.BoundExpVersionsJSON,
+			"review_status":           "frozen",
+			"submitted_at":            now,
+			"synced_to_mentor":        false,
+			"synced_at":               nil,
+		}).Error; err != nil {
+		return StageReportDTO{}, err
+	}
+	return s.hydrateReport(ctx, projectID, rep)
+}
+
+// UnfreezeReport 解冻已冻结报告，恢复为可编辑草稿状态（同时撤回导师端可见标记，待修改重新确认后再上传）。
+func (s *ReportSvc) UnfreezeReport(ctx context.Context, projectID, reportID string) (StageReportDTO, error) {
+	var rep model.StageReport
+	err := s.DB.WithContext(ctx).
+		Scopes(model.ScopeByProject(projectID)).
+		Where("id = ?", reportID).
+		Take(&rep).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return StageReportDTO{}, NotFound("找不到已授权的阶段报告")
+	}
+	if err != nil {
+		return StageReportDTO{}, err
+	}
+	rep.ReviewStatus = "draft"
+	rep.SyncedToMentor = false
+	rep.SyncedAt = nil
+	if err := s.DB.WithContext(ctx).
+		Model(&model.StageReport{}).
+		Scopes(model.ScopeByProject(projectID)).
+		Where("id = ?", reportID).
+		Updates(map[string]any{
+			"review_status":    "draft",
+			"synced_to_mentor": false,
+			"synced_at":        nil,
+		}).Error; err != nil {
+		return StageReportDTO{}, err
+	}
+	return s.hydrateReport(ctx, projectID, rep)
+}
+
+// SyncReportToMentor 将已确认冻结的阶段报告显式上传同步至导师端。
+func (s *ReportSvc) SyncReportToMentor(ctx context.Context, projectID, reportID string) (StageReportDTO, error) {
+	var rep model.StageReport
+	err := s.DB.WithContext(ctx).
+		Scopes(model.ScopeByProject(projectID)).
+		Where("id = ?", reportID).
+		Take(&rep).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return StageReportDTO{}, NotFound("找不到已授权的阶段报告")
+	}
+	if err != nil {
+		return StageReportDTO{}, err
+	}
+	if rep.ReviewStatus == "draft" {
+		return StageReportDTO{}, BadRequest("请先点击「内容确认冻结报告」锁定内容后再上传至导师端")
+	}
+	now := model.Now()
+	rep.ReviewStatus = "submitted"
+	rep.SyncedToMentor = true
+	rep.SyncedAt = &now
+	if rep.SubmittedAt == nil {
+		rep.SubmittedAt = &now
+	}
+	if err := s.DB.WithContext(ctx).
+		Model(&model.StageReport{}).
+		Scopes(model.ScopeByProject(projectID)).
+		Where("id = ?", reportID).
+		Updates(map[string]any{
+			"review_status":    "submitted",
+			"synced_to_mentor": true,
+			"synced_at":        now,
+			"submitted_at":     rep.SubmittedAt,
+		}).Error; err != nil {
+		return StageReportDTO{}, err
+	}
 	return s.hydrateReport(ctx, projectID, rep)
 }
 
@@ -817,6 +946,8 @@ func (s *ReportSvc) hydrateReport(ctx context.Context, projectID string, rep mod
 		PendingExpNote:   pendingExpNote,
 		ReviewStatus:     rep.ReviewStatus,
 		SubmittedAt:      rep.SubmittedAt,
+		SyncedToMentor:   rep.SyncedToMentor,
+		SyncedAt:         rep.SyncedAt,
 		Citations:        citations,
 	}, nil
 }

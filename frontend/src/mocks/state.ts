@@ -13,6 +13,7 @@ import { MENTOR_OVERVIEW_SEED } from './fixtures/mentor';
 import { PROJECT_A_SEED, type ProjectSeed } from './fixtures/projectA';
 import { PROJECT_B_SEED } from './fixtures/projectB';
 import { ROUTER_METRICS_SEED } from './fixtures/router';
+import { usePlanningGenerationStore } from '@/stores/usePlanningGenerationStore';
 
 export interface MockDbState {
   favorites: Record<string, RecommendationItem[]>;
@@ -91,6 +92,8 @@ export function resolveMockStageDeliverables(
       size_bytes: sf.size_bytes,
       note: sf.note || undefined,
       source_type: 'upload',
+      synced_to_mentor: Boolean(sf.synced_to_mentor),
+      synced_at: sf.synced_at,
       uploaded_at: sf.created_at || '刚刚',
       file_url: `/api/v1/projects/${projectId}/schedule/stages/${sf.stage_id}/files/${sf.id}`,
     });
@@ -102,9 +105,9 @@ export function resolveMockStageDeliverables(
   return merged.filter((d) => {
     const expId = (d.source_exp_id ?? '').trim();
     if (d.source_type === 'archive' || expId !== '') {
-      return expId !== '' && syncedExpIds.has(expId);
+      return Boolean(d.synced_to_mentor) || (expId !== '' && syncedExpIds.has(expId));
     }
-    return true;
+    return Boolean(d.synced_to_mentor);
   });
 }
 
@@ -122,6 +125,7 @@ export function getMockDb(): MockDbState {
 
 export function resetMockDb(): void {
   mockDb = createInitialState();
+  usePlanningGenerationStore.getState().resetAllPlanningGenerationState();
 }
 
 export function recomputeProjectStats(proj: ProjectSeed): void {

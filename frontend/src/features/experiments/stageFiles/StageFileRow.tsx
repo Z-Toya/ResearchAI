@@ -96,11 +96,20 @@ export function StageFileRow({
         )}
 
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[12.5px] font-medium text-[var(--navy-dark)]" title={item.file_name}>
+          <p className="break-all text-[12.5px] font-medium text-[var(--navy-dark)]" title={item.file_name}>
             {item.file_name}
           </p>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--muted)]">
             <span className="rounded-[4px] bg-[var(--surface-subtle)] px-1.5 py-px">{KIND_LABEL[kind]}</span>
+            {item.synced_to_mentor ? (
+              <span className="rounded-[4px] bg-[var(--green-soft)] px-1.5 py-px font-medium text-[var(--green)]">
+                已上传导师端
+              </span>
+            ) : (
+              <span className="rounded-[4px] bg-[var(--amber-soft)] px-1.5 py-px text-[var(--amber)]">
+                待选择上传
+              </span>
+            )}
             <span>{formatSize(item.size_bytes)}</span>
             <span>{formatTime(item.created_at)}</span>
             {item.note && <span className="text-[var(--ink-secondary)]">{item.note}</span>}
@@ -119,7 +128,7 @@ export function StageFileRow({
               {expanded ? '收起图表' : '预览图表'}
             </button>
           )}
-          {kind === 'pdf' && (
+          {(kind === 'pdf' || kind === 'doc') && (
             <button
               type="button"
               onClick={onOpen}

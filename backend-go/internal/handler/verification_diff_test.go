@@ -17,6 +17,12 @@ func TestEvidenceLinksInheritanceVersionDiffAndMentorAcceptance(t *testing.T) {
 
 	const project = "proj-a"
 
+	// Establish an explicitly shared baseline; lower-numbered private saves are
+	// never treated as previously shared by the version-diff view.
+	if rr := call("POST", "/projects/"+project+"/mentor-sync", `{"sync_schedule":true}`, student, project); rr.Code != 200 {
+		t.Fatalf("could not share the schedule baseline: %d %s", rr.Code, rr.Body)
+	}
+
 	// 1. Candidate generation produces evidence_links anchored to real library paper_pages + verifiable experiment specs.
 	candRes := call("POST", "/projects/"+project+"/planning/candidates/generate", jsonText(map[string]any{
 		"prompt": "紧扣文献库论文B和论文A，设计单卡 RTX 4090 低延迟检索重排序研究方向",
@@ -162,6 +168,20 @@ func TestEvidenceLinksInheritanceVersionDiffAndMentorAcceptance(t *testing.T) {
 	}
 	if stuE09 == nil || stuE09.Verification == nil || len(stuE09.Verification.LinkedExperiments) != 1 {
 		t.Fatalf("student should see linked local experiment on E09: %+v", stuE09)
+	}
+
+	// Before student explicitly uploads revised schedule to mentor, mentor stays on the prior synced snapshot and MUST NOT see unsynced E09!
+	inspectUnsyncedSched := call("GET", "/projects/"+project+"/mentor/experiments", "", mentor, project)
+	_, mUnsyncedSched := decodeEnvelope[service.MentorInspectDTO](t, inspectUnsyncedSched)
+	for _, st := range mUnsyncedSched.Stages {
+		if st.TaskCode == "E09" || st.TaskCode == "E10" {
+			t.Fatalf("mentor must NOT see unsynced schedule edits before explicit upload: %+v", st)
+		}
+	}
+
+	// Student explicitly uploads schedule only (without uploading draft experiment exp-e09-draft).
+	if syncSchedRes := call("POST", "/projects/"+project+"/mentor-sync", `{"sync_schedule":true}`, student, project); syncSchedRes.Code != 200 {
+		t.Fatalf("POST mentor-sync schedule failed: %d %s", syncSchedRes.Code, syncSchedRes.Body)
 	}
 
 	inspectBeforeSync := call("GET", "/projects/"+project+"/mentor/experiments", "", mentor, project)

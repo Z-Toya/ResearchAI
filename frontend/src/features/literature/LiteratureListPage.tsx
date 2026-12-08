@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { RefreshCw, Search, Trash2 } from 'lucide-react';
+import { Download, ExternalLink, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { CollapsibleAsideLayout } from '@/components/common/CollapsibleAsideLayout';
@@ -8,7 +8,13 @@ import { ErrorState } from '@/components/common/ErrorState';
 import { ParseStatusTag } from '@/components/common/ParseStatusTag';
 import { StatusTag } from '@/components/common/StatusTag';
 import { useProjectId } from '@/hooks/useProjectId';
-import { deletePaper, listPapers, reparsePaper } from '@/services/api/papers';
+import {
+  attachPaperPdfFile,
+  deletePaper,
+  getPaperFileBlob,
+  listPapers,
+  reparsePaper,
+} from '@/services/api/papers';
 import { searchProject } from '@/services/api/search';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
@@ -77,13 +83,50 @@ export function LiteratureListPage() {
     },
   });
 
+  const [uploadingPaperId, setUploadingPaperId] = useState<string | null>(null);
+  const attachFileMut = useMutation({
+    mutationFn: ({ paperId, file }: { paperId: string; file: File }) => {
+      setUploadingPaperId(paperId);
+      return attachPaperPdfFile(projectId, paperId, file);
+    },
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: ['p', projectId] });
+      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      pushToast(`已上传《${updated.title}》PDF 原件并提交解析`, 'success');
+    },
+    onError: (err) => {
+      pushToast(classifyApiError(err).message || '上传该文献 PDF 原件失败', 'error');
+    },
+    onSettled: () => {
+      setUploadingPaperId(null);
+    },
+  });
+
+  const handleDownloadPaperPdf = async (paperId: string, title: string) => {
+    try {
+      const blob = await getPaperFileBlob(projectId, paperId);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || paperId}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 3000);
+    } catch (err) {
+      pushToast(classifyApiError(err).message || '下载 PDF 原件失败', 'error');
+    }
+  };
+
   const deleteMut = useMutation({
     mutationFn: (paperId: string) => deletePaper(projectId, paperId),
     onError: (err) => pushToast(classifyApiError(err).message, 'error'),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['p', projectId] });
+      void queryClient.invalidateQueries({ queryKey: qk.notes(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.annotations(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
-      pushToast('已提交文献移除任务，历史引用将保留摘录并标记来源已移除', 'default');
+      pushToast('已移除文献，保留关联笔记、批注和历史摘录', 'default');
     },
   });
 
@@ -193,7 +236,9 @@ export function LiteratureListPage() {
                     key={hit.id}
                     type="button"
                     onClick={() => {
-                      if (isPaper || isAnn) {
+                      if (isAnn && hit.source_removed) {
+                        navigate(`/student/${projectId}/notes`);
+                      } else if (isPaper || isAnn) {
                         const page = hit.page_no ?? 1;
                         const hl = hit.highlight_id ? `&hl=${encodeURIComponent(hit.highlight_id)}` : '';
                         navigate(
@@ -217,7 +262,7 @@ export function LiteratureListPage() {
                           hit.layer === 'note' ? 'text-[var(--teal)]' : 'text-[var(--primary-navy)]'
                         }`}
                       >
-                        {isPaper ? '查看原文' : isAnn ? '定位批注' : '打开笔记'}
+                        {isPaper ? '查看原文' : isAnn ? (hit.source_removed ? '原文不可用 · 打开笔记' : '定位批注') : '打开笔记'}
                       </span>
                     </div>
                     <p className="mt-1.5 text-[12px] text-[var(--ink)]">{hit.excerpt}</p>
@@ -298,6 +343,24 @@ export function LiteratureListPage() {
                           失败原因：{d.last_error}
                         </div>
                       )}
+                      {!d.has_file && !d.is_sample && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-[6px] border border-[#f3d19e] bg-[#fffaf0] px-2.5 py-1 text-[11.5px] text-[#b45309]">
+                          <span>该文献暂无法直接自动拉取 PDF 原件，请访问来源页自行下载后点击右侧「上传 PDF」：</span>
+                          <a
+                            href={
+                              d.source_url && /^https?:\/\//i.test(d.source_url)
+                                ? d.source_url
+                                : `https://scholar.google.com/scholar?q=${encodeURIComponent(d.title)}`
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-[var(--primary-navy)] underline hover:text-[#163a69]"
+                          >
+                            <span>前往论文网址获取 PDF</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        </div>
+                      )}
                     </td>
                     <td className="px-3.5 py-2.5">
                       <div className="flex flex-col items-start gap-1">
@@ -325,7 +388,7 @@ export function LiteratureListPage() {
                       <div className="text-[11.5px] text-[var(--muted)]">{d.compute_info}</div>
                     </td>
                     <td className="px-3.5 py-2.5">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {(d.parse_status === 'ready' || (d.index_version ?? 0) > 0) && (
                           <button
                             type="button"
@@ -336,6 +399,38 @@ export function LiteratureListPage() {
                           >
                             阅读
                           </button>
+                        )}
+                        {d.has_file && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadPaperPdf(d.id, d.title)}
+                            className="inline-flex items-center gap-1 rounded-[6px] border border-[#b7e4dc] bg-[#f3fbf9] px-2 py-1 text-[11.5px] font-medium text-[var(--teal)] hover:bg-[#e6f7f4]"
+                          >
+                            <Download className="h-3 w-3" />
+                            下载
+                          </button>
+                        )}
+                        {!d.has_file && !d.is_sample && (
+                          <label className="inline-flex cursor-pointer items-center gap-1 rounded-[6px] border border-[#93b4dc] bg-[#f4f8fe] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--primary-navy)] hover:bg-[#e8f1fd]">
+                            <Upload className="h-3 w-3" />
+                            <span>{uploadingPaperId === d.id ? '上传中…' : '上传 PDF'}</span>
+                            <input
+                              type="file"
+                              accept=".pdf,application/pdf"
+                              className="hidden"
+                              disabled={uploadingPaperId === d.id}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                if (!f) return;
+                                if (f.size > 32 * 1024 * 1024) {
+                                  pushToast('单个 PDF 文件不能超过 32MB', 'error');
+                                  return;
+                                }
+                                attachFileMut.mutate({ paperId: d.id, file: f });
+                              }}
+                            />
+                          </label>
                         )}
                         {d.has_file && ['ready', 'failed'].includes(d.parse_status) && (
                           <button
@@ -350,7 +445,7 @@ export function LiteratureListPage() {
                         <button
                           type="button"
                           disabled={deleteMut.isPending}
-                          onClick={() => { if (window.confirm('确定移除这篇文献吗？历史引用摘录会保留。')) deleteMut.mutate(d.id); }}
+                          onClick={() => { if (window.confirm('确定移除这篇文献吗？已有笔记、批注和历史引用摘录会保留。')) deleteMut.mutate(d.id); }}
                           aria-label={`移除 ${d.code}`}
                           className="rounded-[6px] p-1 text-[var(--muted)] hover:bg-[var(--crimson-soft)] hover:text-[var(--crimson)]"
                         >

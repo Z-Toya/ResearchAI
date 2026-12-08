@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -186,6 +187,107 @@ func (a *API) uploadPaper(c *gin.Context) {
 	response.Send(c, 202, 0, "ok", gin.H{"paper_id": item.ID, "parse_status": item.ParseStatus, "paper": item})
 }
 
+const (
+	maxBatchPaperFiles      = 10
+	maxBatchPaperTotalBytes = 100 << 20
+)
+
+func (a *API) uploadPapersBatch(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBatchPaperTotalBytes+(4<<20))
+	if err := c.Request.ParseMultipartForm(8 << 20); err != nil {
+		var tooLarge *http.MaxBytesError
+		var storageError *os.PathError
+		if errors.As(err, &tooLarge) {
+			response.Fail(c, 413, 40001, "单次批量导入总大小不能超过 100MB，不支持超大文件上传")
+		} else if errors.As(err, &storageError) {
+			slog.ErrorContext(c.Request.Context(), "batch multipart temporary storage failed",
+				"trace", c.GetString("trace_id"), "error", err)
+			response.Fail(c, 500, 50001, "服务器上传临时存储不可用，请联系管理员检查临时目录和磁盘空间")
+		} else {
+			response.Fail(c, 400, 40001, "请使用 multipart/form-data 选择要批量导入的 PDF 文献")
+		}
+		return
+	}
+	form := c.Request.MultipartForm
+	defer func() {
+		if err := form.RemoveAll(); err != nil {
+			slog.WarnContext(c.Request.Context(), "unable to clean up batch multipart upload", "trace", c.GetString("trace_id"), "error", err)
+		}
+	}()
+	headers := form.File["files"]
+	if len(headers) == 0 {
+		headers = form.File["file"]
+	}
+	if len(headers) == 0 {
+		response.Fail(c, 400, 40001, "请至少选择 1 个 PDF 文献文件")
+		return
+	}
+	if len(headers) > maxBatchPaperFiles {
+		response.Fail(c, 400, 40001, "单次最多批量导入 10 篇文献")
+		return
+	}
+	var totalBytes int64
+	for _, h := range headers {
+		if h.Size <= 0 {
+			response.Fail(c, 400, 40001, fmt.Sprintf("文件《%s》为空，无法导入", h.Filename))
+			return
+		}
+		if h.Size > service.MaxPaperUploadBytes {
+			response.Fail(c, 413, 40001, fmt.Sprintf("文件《%s》超过单文件 32MB 上限，不支持超大文件上传", h.Filename))
+			return
+		}
+		totalBytes += h.Size
+		if totalBytes > maxBatchPaperTotalBytes {
+			response.Fail(c, 413, 40001, "单次批量导入总大小不能超过 100MB")
+			return
+		}
+	}
+
+	category := c.PostForm("category")
+	uploaded := make([]service.PaperItem, 0, len(headers))
+	skippedDuplicates := make([]string, 0)
+	failedItems := make([]string, 0)
+
+	for _, h := range headers {
+		f, err := h.Open()
+		if err != nil {
+			failedItems = append(failedItems, fmt.Sprintf("%s：无法读取文件", h.Filename))
+			continue
+		}
+		item, upErr := a.Library.Upload(c.Request.Context(), c.Param("id"), service.PaperUpload{
+			Filename:    h.Filename,
+			ContentType: h.Header.Get("Content-Type"),
+			Body:        f,
+			Category:    category,
+		})
+		closePaperResource(c, f)
+		if upErr != nil {
+			var dupErr *service.DuplicatePaperError
+			if errors.As(upErr, &dupErr) {
+				skippedDuplicates = append(skippedDuplicates, h.Filename)
+				continue
+			}
+			failedItems = append(failedItems, fmt.Sprintf("%s：%s", h.Filename, upErr.Error()))
+			continue
+		}
+		uploaded = append(uploaded, item)
+	}
+	if len(uploaded) == 0 && len(skippedDuplicates) > 0 && len(failedItems) == 0 {
+		response.Fail(c, 409, 40011, "所选 PDF 文献均已存在于当前课题文献库中")
+		return
+	}
+	if len(uploaded) == 0 && len(failedItems) > 0 {
+		response.Fail(c, 400, 40001, strings.Join(failedItems, "；"))
+		return
+	}
+	response.Send(c, 202, 0, "ok", gin.H{
+		"uploaded_count":     len(uploaded),
+		"papers":             uploaded,
+		"skipped_duplicates": skippedDuplicates,
+		"errors":             failedItems,
+	})
+}
+
 func (a *API) papers(c *gin.Context) {
 	items, err := a.Library.List(c.Request.Context(), c.Param("id"))
 	if err != nil {
@@ -234,4 +336,56 @@ func (a *API) original(c *gin.Context) {
 	c.Header("Content-Type", "application/pdf")
 	c.Header("X-Content-Type-Options", "nosniff")
 	http.ServeContent(c.Writer, c.Request, c.Param("pid")+".pdf", info.ModTime(), file)
+}
+
+func (a *API) attachPaperFile(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.MaxPaperRequestBytes)
+	if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
+		var tooLarge *http.MaxBytesError
+		var storageError *os.PathError
+		if errors.As(err, &tooLarge) {
+			paperError(c, err)
+		} else if errors.As(err, &storageError) {
+			slog.ErrorContext(c.Request.Context(), "attach multipart temporary storage failed",
+				"trace", c.GetString("trace_id"), "error", err)
+			response.Fail(c, 500, 50001, "服务器上传临时存储不可用，请联系管理员检查临时目录和磁盘空间")
+		} else {
+			response.Fail(c, 400, 40001, "请使用 multipart/form-data 上传该文献的 PDF 原件")
+		}
+		return
+	}
+	form := c.Request.MultipartForm
+	defer func() {
+		_ = form.RemoveAll()
+	}()
+	headers := form.File["file"]
+	if len(headers) != 1 {
+		response.Fail(c, 400, 40001, "请选择 1 个对应的 PDF 文件进行上传")
+		return
+	}
+	header := headers[0]
+	if header.Size <= 0 {
+		response.Fail(c, 400, 40001, "上传的 PDF 文件不能为空")
+		return
+	}
+	if header.Size > service.MaxPaperUploadBytes {
+		paperError(c, service.ErrPaperTooLarge)
+		return
+	}
+	file, err := header.Open()
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	defer closePaperResource(c, file)
+	item, err := a.Library.AttachPDF(c.Request.Context(), c.Param("id"), c.Param("pid"), service.PaperUpload{
+		Filename:    header.Filename,
+		ContentType: header.Header.Get("Content-Type"),
+		Body:        file,
+	})
+	if err != nil {
+		paperError(c, err)
+		return
+	}
+	response.Send(c, 202, 0, "ok", item)
 }

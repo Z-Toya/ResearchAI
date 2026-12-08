@@ -35,6 +35,7 @@ export function createProject(payload: {
   career_goal: string;
   research_question: string;
   mentor_mode?: MentorMode;
+  mentor_id?: string;
   degree_req?: string;
   skill_focus?: string;
   datasets?: Array<{ name: string; status: 'ready' | 'pending' }>;
@@ -56,5 +57,16 @@ export function deleteProject(projectId: string): Promise<DeleteProjectResult> {
   return apiFetch<DeleteProjectResult>(`/api/v1/projects/${projectId}`, {
     method: 'DELETE',
     projectId,
+  });
+}
+
+export function updateProject(
+  projectId: string,
+  payload: { name?: string; field?: string; mentor_id?: string },
+): Promise<ProjectSummary> {
+  return apiFetch<ProjectSummary>(`/api/v1/projects/${projectId}`, {
+    method: 'PATCH',
+    projectId,
+    body: payload,
   });
 }

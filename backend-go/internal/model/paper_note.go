@@ -24,6 +24,17 @@ type Paper struct {
 	LeaseUntil   *string `gorm:"column:lease_until" json:"lease_until"`
 	LastError    string  `gorm:"column:last_error" json:"last_error"`
 	IsSample     bool    `gorm:"column:is_sample" json:"is_sample"`
+	SourceURL    string  `gorm:"column:source_url" json:"source_url,omitempty"`
+
+	LocalIndexVersion int `gorm:"column:local_index_version;default:0" json:"-"`
+}
+
+// PageVersion identifies the text currently available to reading and retrieval.
+func (p Paper) PageVersion() int {
+	if p.LocalIndexVersion > 0 {
+		return p.LocalIndexVersion
+	}
+	return p.IndexVersion
 }
 
 func (Paper) TableName() string { return "papers" }

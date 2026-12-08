@@ -834,6 +834,85 @@ def test_live_restore_requires_docker(box):
     report("R15 缺少docker不能跳过线上停写前置条件", rc != 0 and before == box.snapshot() and "docker" in out, out)
 
 
+def test_v12_mentor_upgrade_restore(box):
+    """Real v12/v14 schemas, populated adviser/student data, and real restore."""
+    box.reset()
+    db_path = box.data / "db" / "research_ai.db"
+    db_path.unlink()
+    migrations = {
+        int(path.name.split("_", 1)[0]): path
+        for path in (ROOT / "backend-go" / "migrations").glob("*.sql")
+    }
+    with closing(sqlite3.connect(str(db_path))) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)")
+        for version in range(1, 13):
+            db.executescript(migrations[version].read_text(encoding="utf-8"))
+            db.execute("INSERT INTO schema_migrations VALUES(?)", (version,))
+        db.executescript((ROOT / "tests" / "fixtures" / "mentor-sharing-v12.sql").read_text(encoding="utf-8"))
+        db.commit()
+
+    stage_path = box.data / "uploads" / "legacy-project" / "stage-files" / "legacy-stage" / "legacy-file-legacy.txt"
+    stage_path.parent.mkdir(parents=True, exist_ok=True)
+    stage_path.write_bytes(b"legacy stage file bytes")
+    before = new_archive(box, "v12 停写快照")
+    if before is None:
+        return
+
+    with closing(sqlite3.connect(str(db_path))) as db:
+        for version in (13, 14):
+            db.executescript(migrations[version].read_text(encoding="utf-8"))
+            db.execute("INSERT INTO schema_migrations VALUES(?)", (version,))
+        visibility = db.execute("""
+          SELECT schedule_synced_to_mentor, schedule_synced_version
+          FROM projects WHERE id='legacy-project'
+        """).fetchone()
+        file_visibility = db.execute("SELECT synced_to_mentor FROM stage_files").fetchall()
+        reports = dict(db.execute("SELECT id,synced_to_mentor FROM stage_reports"))
+        report("U1 v12 升到 v14：旧排期和文件私有，已提交和已评审报告保持共享",
+               visibility == (0, "") and file_visibility == [(0,)] and reports ==
+               {"legacy-submitted": 1, "legacy-reviewed": 1, "legacy-draft": 0},
+               repr((visibility, file_visibility, reports)))
+        db.execute("UPDATE plan_stages SET title='post-upgrade edit' WHERE id='legacy-stage'")
+        db.commit()
+    stage_path.write_bytes(b"post-upgrade file bytes")
+
+    rc, out = box.restore(before, "--no-start")
+    restore_calls = box.docker_calls()
+    with closing(sqlite3.connect(str(db_path))) as db:
+        version = db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+        schema = {row[1] for row in db.execute("PRAGMA table_info(projects)")}
+        entry = db.execute("""
+          SELECT p.student_id, p.mentor_id, s.title
+          FROM projects p JOIN plan_stages s ON s.project_id=p.id WHERE p.id='legacy-project'
+        """).fetchone()
+        reports = dict(db.execute("SELECT id,review_status FROM stage_reports"))
+    report("U2 恢复真实 v12 快照：旧师生、排期、报告、文件齐全，保持停写",
+           rc == 0 and version == 12 and "schedule_synced_to_mentor" not in schema and
+           entry == ("legacy-student", "legacy-mentor", "Legacy schedule content") and
+           reports == {"legacy-submitted": "submitted", "legacy-reviewed": "reviewed", "legacy-draft": "draft"} and
+           stage_path.is_file() and stage_path.read_bytes() == b"legacy stage file bytes" and
+           "compose stop go-server rag-python migrate" in restore_calls and
+           not any(c.startswith(("compose up", "compose start")) for c in restore_calls), out + repr(restore_calls))
+
+    safety = next((archive for archive in box.backups.glob("researchai-*.tar.gz") if archive != before), None)
+    if safety is None:
+        report("U3 回滚前安全归档保留 v14 新写入", False, "missing safety archive")
+        return
+    salvage = box.dir / "salvaged-v14"
+    rc, out = box.restore(safety, "--target", str(salvage), "--no-safety", "--no-start")
+    if rc != 0:
+        report("U3 回滚前安全归档保留 v14 新写入", False, out)
+        return
+    with closing(sqlite3.connect(str(salvage / "db" / "research_ai.db"))) as db:
+        version = db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+        title = db.execute("SELECT title FROM plan_stages WHERE id='legacy-stage'").fetchone()[0]
+    salvaged_file = salvage / stage_path.relative_to(box.data)
+    report("U3 回滚前安全归档保留 v14 新写入",
+           version == 14 and title == "post-upgrade edit" and salvaged_file.is_file() and
+           salvaged_file.read_bytes() == b"post-upgrade file bytes" and not box.docker_calls(), out)
+
+
 def main():
     box = Sandbox()
     state = State()
@@ -859,6 +938,7 @@ def main():
         test_restore_live_no_start_keeps_services_down(box, state)
         test_drill_sse(box, state)
         test_deploy_port_and_dist_rollback(box, state)
+        test_v12_mentor_upgrade_restore(box)
         test_deploy_keeps_final_snapshot_write_barrier(box, state)
         test_rollback_requires_database_archive(box)
         for test in (test_final_backup_includes_shutdown_write, test_final_backup_failure_keeps_services_stopped,

@@ -200,7 +200,9 @@ func TestArchiveMaterialSyncEditableScheduleAndMentorVisibility(t *testing.T) {
 		t.Fatalf("POST stage_files failed: %d %s", sfRR.Code, sfRR.Body.String())
 	}
 
-	// 5. Entering schedule does NOT share unsynced E03 or its archive deliverable summary/file with mentor yet!
+	_, sfCreated := decodeEnvelope[model.StageFile](t, sfRR)
+
+	// 5. Entering schedule or archiving stage_files does NOT auto-share unsynced E03 or unsynced stage_files with mentor!
 	dlBeforeSyncReq := httptest.NewRequest("GET", autoDeliv.FileURL, nil)
 	dlBeforeSyncReq.Header.Set("Authorization", "Bearer "+mentor)
 	dlBeforeSyncReq.Header.Set("X-Project-ID", "proj-a")
@@ -210,26 +212,31 @@ func TestArchiveMaterialSyncEditableScheduleAndMentorVisibility(t *testing.T) {
 		t.Fatalf("mentor must NOT download unsynced archive deliverable (%d): %q", dlBeforeSyncRR.Code, dlBeforeSyncRR.Body.String())
 	}
 	_, mInspBefore := decodeEnvelope[service.MentorInspectDTO](t, call("GET", "/projects/proj-a/mentor/experiments", "", mentor, "proj-a"))
-	sawStageFile := false
 	for _, st := range mInspBefore.Stages {
 		if st.TaskCode == "E03" {
 			for _, d := range st.Deliverables {
-				if d.SourceType == "archive" {
-					t.Fatalf("unsynced archive deliverable leaked to mentor inspect: %+v", d)
-				}
-				if d.Filename == "E03_stage_archive_chart.pdf" {
-					sawStageFile = true
+				if d.SourceType == "archive" || d.Filename == "E03_stage_archive_chart.pdf" {
+					t.Fatalf("unsynced deliverable leaked to mentor inspect before explicit upload: %+v", d)
 				}
 			}
 		}
 	}
-	if !sawStageFile {
-		t.Fatalf("expected #9 stage_files upload to appear in mentor stage deliverables")
-	}
 
-	// Once student shares E03 v1.0 via #9's POST /experiments/:eid/sync, mentor can inspect & download it!
-	if rShare := call("POST", "/projects/proj-a/experiments/"+autoDeliv.SourceExpID+"/sync", "{}", stu, "proj-a"); rShare.Code != 200 {
-		t.Fatalf("POST experiments/:eid/sync failed: %d %s", rShare.Code, rShare.Body)
+	// Once student explicitly selects and uploads schedule, stage_files, deliverables, and E03 experiment to mentor, mentor can inspect & download them!
+	_, syncStatusBefore := decodeEnvelope[service.MentorSyncOverviewDTO](t, call("GET", "/projects/proj-a/mentor-sync", "", stu, "proj-a"))
+	delivIDs := make([]string, 0, len(syncStatusBefore.StageFiles))
+	for _, item := range syncStatusBefore.StageFiles {
+		if item.SourceKind == "deliverable" {
+			delivIDs = append(delivIDs, item.ID)
+		}
+	}
+	if rMentorSync := call("POST", "/projects/proj-a/mentor-sync", jsonText(service.MentorSyncInput{
+		SyncSchedule:   true,
+		StageFileIDs:   []string{sfCreated.ID},
+		DeliverableIDs: delivIDs,
+		ExperimentIDs:  []string{autoDeliv.SourceExpID},
+	}), stu, "proj-a"); rMentorSync.Code != 200 {
+		t.Fatalf("POST /projects/proj-a/mentor-sync failed: %d %s", rMentorSync.Code, rMentorSync.Body)
 	}
 
 	dlReq := httptest.NewRequest("GET", autoDeliv.FileURL, nil)
@@ -268,6 +275,10 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 	api, call, student, mentor := setupPlanningAPI(t)
 	api.Cfg.Server.Upload = t.TempDir()
 	const project = "proj-a"
+
+	if rr := call("POST", "/projects/"+project+"/mentor-sync", `{"sync_schedule":true}`, student, project); rr.Code != 200 {
+		t.Fatalf("could not share the schedule baseline: %d %s", rr.Code, rr.Body)
+	}
 
 	oldExp := model.Experiment{
 		ID:             "exp-e55-v10",
@@ -336,11 +347,12 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 		!strings.Contains(studentHistory.Body.String(), metricText) {
 		t.Fatalf("student history should retain the private experiment summary and metric: %d %s", studentHistory.Code, studentHistory.Body)
 	}
+	// Until another explicit schedule release, mentor history shows only the initial release.
 	inspectPath := "/projects/" + project + "/mentor/experiments"
 	mentorBefore := call("GET", inspectPath, "", mentor, project)
 	_, privateInspect := decodeEnvelope[service.MentorInspectDTO](t, mentorBefore)
-	if mentorBefore.Code != 200 || len(privateInspect.ScheduleVersions) < 2 ||
-		privateInspect.ScheduleVersions[0].DiffFromPrevious == nil ||
+	if mentorBefore.Code != 200 || len(privateInspect.ScheduleVersions) != 1 ||
+		privateInspect.ScheduleVersions[0].DiffFromPrevious != nil ||
 		strings.Contains(mentorBefore.Body.String(), latestExp.Summary) ||
 		strings.Contains(mentorBefore.Body.String(), metricText) {
 		t.Fatalf("mentor history and differences must hide the private summary and metrics: %d %s", mentorBefore.Code, mentorBefore.Body)
@@ -366,6 +378,28 @@ func TestSyncArchiveMaterialsOnlySyncsCurrentExperimentVersion(t *testing.T) {
 
 	mentorAfter := call("GET", inspectPath, "", mentor, project)
 	_, sharedInspect := decodeEnvelope[service.MentorInspectDTO](t, mentorAfter)
+	if mentorAfter.Code != 200 || sharedInspect.CurrentVersion != privateInspect.CurrentVersion ||
+		len(sharedInspect.ScheduleVersions) != 1 || sharedInspect.ScheduleVersions[0].ID != privateInspect.ScheduleVersions[0].ID {
+		t.Fatalf("archive-only action must not publish a schedule release: %d %s", mentorAfter.Code, mentorAfter.Body)
+	}
+	foundStandaloneArchive := false
+	for _, file := range sharedInspect.SharedStageFiles {
+		if file.SourceType == "archive" && strings.Contains(file.Filename, "E55_v1.1") {
+			foundStandaloneArchive = true
+			result := call("GET", strings.TrimPrefix(file.FileURL, "/api/v1"), "", mentor, project)
+			if result.Code != 200 {
+				t.Fatalf("shared archive is not downloadable: %d %s", result.Code, result.Body)
+			}
+		}
+	}
+	if !foundStandaloneArchive {
+		t.Fatalf("shared archive not listed independently of the schedule: %+v", sharedInspect.SharedStageFiles)
+	}
+	if rr := call("POST", "/projects/"+project+"/mentor-sync", `{"sync_schedule":true}`, student, project); rr.Code != 200 {
+		t.Fatalf("explicit schedule release failed: %d %s", rr.Code, rr.Body)
+	}
+	mentorAfter = call("GET", inspectPath, "", mentor, project)
+	_, sharedInspect = decodeEnvelope[service.MentorInspectDTO](t, mentorAfter)
 	foundSharedNote := false
 	for _, version := range sharedInspect.ScheduleVersions {
 		for _, task := range version.SnapshotTasks {

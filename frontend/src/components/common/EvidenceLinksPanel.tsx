@@ -1,6 +1,11 @@
-import { BookOpen, ExternalLink, FileText } from 'lucide-react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { BookOpen, Download, ExternalLink, FileText, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { importPlanningPaperToLibrary, inferDirectPdfUrl } from '@/services/api/planning';
+import { classifyApiError } from '@/services/errorHandler';
+import { qk } from '@/services/queryKeys';
+import { useUiStore } from '@/stores/useUiStore';
 import type { EvidenceLinkItem } from '@/types/domain';
 
 interface EvidenceLinksPanelProps {
@@ -19,7 +24,37 @@ export function EvidenceLinksPanel({
   onMentorReviewEvidence,
 }: EvidenceLinksPanelProps) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const pushToast = useUiStore((s) => s.pushToast);
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [addedTitles, setAddedTitles] = useState<Record<string, boolean>>({});
+
+  const addPaperMut = useMutation({
+    mutationFn: (ev: EvidenceLinkItem) =>
+      importPlanningPaperToLibrary(projectId, {
+        title: ev.title,
+        doi: ev.doi,
+        external_url: ev.external_url,
+        summary: ev.excerpt,
+        limitation: ev.why_relevant,
+      }),
+    onSuccess: (res, ev) => {
+      setAddedTitles((prev) => ({ ...prev, [ev.title]: true }));
+      void queryClient.invalidateQueries({ queryKey: qk.papers(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      pushToast(
+        res.already_existed
+          ? `《${ev.title}》已在当前课题文献库中`
+          : res.downloaded_pdf
+            ? `已自动下载《${ev.title}》PDF 原件并加入文献库（${res.paper.code}）`
+            : `已将《${ev.title}》加入文献库（${res.paper.code}）；无法直接下载 PDF，已在文献库附上网址供下载后上传`,
+        'success',
+      );
+    },
+    onError: (err) => {
+      pushToast(classifyApiError(err).message || '加入文献库失败', 'error');
+    },
+  });
 
   if (links.length === 0) {
     return null;
@@ -89,6 +124,33 @@ export function EvidenceLinksPanel({
                   直达原文 p.{activeEvidence.page_no}
                 </button>
               )}
+              {mode === 'student' && !activeEvidence.paper_id && (() => {
+                const directPdf = inferDirectPdfUrl(activeEvidence.external_url, activeEvidence.doi);
+                return (
+                  <>
+                    {directPdf && (
+                      <a
+                        href={directPdf}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-[5px] border border-[#b7e4dc] bg-[#f3fbf9] px-2 py-0.5 text-[11px] font-medium text-[var(--teal)] hover:bg-[#e6f7f4]"
+                      >
+                        <Download className="h-3 w-3" />
+                        下载 PDF
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      disabled={addPaperMut.isPending || Boolean(addedTitles[activeEvidence.title])}
+                      onClick={() => addPaperMut.mutate(activeEvidence)}
+                      className="inline-flex items-center gap-1 rounded-[5px] border border-[#93b4dc] bg-[#f4f8fe] px-2 py-0.5 text-[11px] font-medium text-[var(--primary-navy)] hover:bg-[#e8f1fd] disabled:opacity-60"
+                    >
+                      <Plus className="h-3 w-3" />
+                      {addedTitles[activeEvidence.title] ? '已加入文献库' : '添加至文献库'}
+                    </button>
+                  </>
+                );
+              })()}
               {activeEvidence.external_url && (
                 <a
                   href={activeEvidence.external_url}

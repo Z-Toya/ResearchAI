@@ -23,10 +23,12 @@ type Page struct {
 	Text string `json:"text"`
 }
 type Parsed struct {
-	Count   int    `json:"page_count"`
-	Pages   []Page `json:"pages"`
-	Chunks  int    `json:"chunk_count"`
-	Version int    `json:"index_version"`
+	// LocalOnly marks SQL page text without a published Python index.
+	LocalOnly bool   `json:"-"`
+	Count     int    `json:"page_count"`
+	Pages     []Page `json:"pages"`
+	Chunks    int    `json:"chunk_count"`
+	Version   int    `json:"index_version"`
 }
 type PaperService interface {
 	Parse(context.Context, string, string, string, string, int) (Parsed, error)
@@ -73,14 +75,15 @@ type CitationRef struct {
 }
 
 type SearchHit struct {
-	Tags        []string `json:"tags,omitempty"`
-	ID          string   `json:"id"`
-	Layer       string   `json:"layer"` // paper | annotation | note
-	TargetID    string   `json:"target_id"`
-	Label       string   `json:"label"`
-	PageNo      int      `json:"page_no,omitempty"`
-	HighlightID string   `json:"highlight_id,omitempty"`
-	Excerpt     string   `json:"excerpt"`
+	Tags          []string `json:"tags,omitempty"`
+	ID            string   `json:"id"`
+	Layer         string   `json:"layer"` // paper | annotation | note
+	TargetID      string   `json:"target_id"`
+	Label         string   `json:"label"`
+	PageNo        int      `json:"page_no,omitempty"`
+	HighlightID   string   `json:"highlight_id,omitempty"`
+	Excerpt       string   `json:"excerpt"`
+	SourceRemoved bool     `json:"source_removed,omitempty"`
 }
 
 type ExperimentMetricDTO struct {
@@ -124,6 +127,8 @@ type StageReportDTO struct {
 	PendingExpNote   string        `json:"pending_exp_note,omitempty"`
 	ReviewStatus     string        `json:"review_status"`
 	SubmittedAt      *string       `json:"submitted_at,omitempty"`
+	SyncedToMentor   bool          `json:"synced_to_mentor"`
+	SyncedAt         *string       `json:"synced_at,omitempty"`
 	Citations        []CitationRef `json:"citations"`
 }
 

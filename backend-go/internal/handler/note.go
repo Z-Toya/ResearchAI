@@ -104,3 +104,11 @@ func (a *API) updateNote(c *gin.Context) {
 	}
 	response.OK(c, item)
 }
+
+func (a *API) deleteNote(c *gin.Context) {
+	if err := a.Notes.DeleteNote(c.Request.Context(), c.Param("id"), c.Param("nid")); err != nil {
+		respondServiceError(c, err)
+		return
+	}
+	response.OK(c, gin.H{"deleted": true})
+}

@@ -46,8 +46,8 @@ type PaperCompareColumn struct {
 }
 
 type PaperCompareCell struct {
-	PaperID  string `json:"paper_id"`
-	Text     string `json:"text"`
+	PaperID string `json:"paper_id"`
+	Text    string `json:"text"`
 	// Excerpt 是模型给出的原文摘录，仅在该格已定位到有效页码时返回，供前端展示与跳转原文高亮。
 	Excerpt  string `json:"excerpt,omitempty"`
 	PageNo   *int   `json:"page_no,omitempty"`
@@ -142,7 +142,7 @@ func (s *ReadingSvc) GetPaperKeypoints(ctx context.Context, projectID, paperID, 
 	if len(pages) > 0 {
 		pageRange = fmt.Sprintf("%d-%d", pages[0].PageNo, pages[len(pages)-1].PageNo)
 	}
-	cacheKey := sha256Hex(fmt.Sprintf("%s|%s|%d|%s|keypoints|v2", projectID, paper.ID, paper.IndexVersion, pageRange))
+	cacheKey := sha256Hex(fmt.Sprintf("%s|%s|%d|%s|keypoints|v2", projectID, paper.ID, paper.PageVersion(), pageRange))
 
 	// 1. 内存 LRU 缓存命中
 	if s.Cache != nil {
@@ -159,7 +159,7 @@ func (s *ReadingSvc) GetPaperKeypoints(ctx context.Context, projectID, paperID, 
 	var saved model.ChapterCache
 	dbCacheErr := s.DB.WithContext(ctx).
 		Scopes(model.ScopeByProject(projectID)).
-		Where("cache_key = ? AND paper_id = ? AND index_version = ? AND expires_at > ?", cacheKey, paper.ID, paper.IndexVersion, nowStr).
+		Where("cache_key = ? AND paper_id = ? AND index_version = ? AND expires_at > ?", cacheKey, paper.ID, paper.PageVersion(), nowStr).
 		Take(&saved).Error
 	if dbCacheErr == nil {
 		var cachedItems []PaperKeypointItem
@@ -256,7 +256,7 @@ func (s *ReadingSvc) GetPaperKeypoints(ctx context.Context, projectID, paperID, 
 		ProjectID:    projectID,
 		CacheKey:     cacheKey,
 		PaperID:      paper.ID,
-		IndexVersion: paper.IndexVersion,
+		IndexVersion: paper.PageVersion(),
 		SummaryText:  encoded,
 		HitCount:     0,
 		ExpiresAt:    expiresAt.Format(time.RFC3339Nano),

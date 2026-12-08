@@ -40,9 +40,18 @@ func Base(origins string) gin.HandlerFunc {
 			return
 		}
 		bodyLimit := int64(32 << 20)
-		if c.Request.Method == http.MethodPost && c.FullPath() == "/api/v1/projects/:id/papers" {
-			// Multipart boundaries and metadata do not count toward the 32 MiB PDF limit.
-			bodyLimit = service.MaxPaperRequestBytes
+		if c.Request.Method == http.MethodPost {
+			switch c.FullPath() {
+			case "/api/v1/projects/:id/papers", "/api/v1/projects/:id/papers/:pid/file":
+				// Multipart boundaries and metadata do not count toward the 32 MiB PDF limit.
+				bodyLimit = service.MaxPaperRequestBytes
+			case "/api/v1/projects/:id/papers/batch":
+				// Batch import allows up to 10 PDFs and 100 MiB total payload + multipart overhead.
+				bodyLimit = (100 << 20) + (4 << 20)
+			case "/api/v1/projects/:id/schedule/stages/:sid/files", "/api/v1/projects/:id/stages/:sid/deliverables":
+				// Stage file & deliverable imports allow up to 10 files and 100 MiB total payload + multipart overhead.
+				bodyLimit = (100 << 20) + (4 << 20)
+			}
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bodyLimit)
 		start := time.Now()

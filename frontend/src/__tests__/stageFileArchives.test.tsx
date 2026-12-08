@@ -30,7 +30,13 @@ if (!('arrayBuffer' in Blob.prototype)) {
     },
   });
 }
-import { downloadStageFile, getSchedule, listStageFiles, uploadStageFile } from '@/services/api/schedule';
+import {
+  downloadStageFile,
+  getSchedule,
+  listStageFiles,
+  uploadStageFile,
+  uploadStageFilesBatch,
+} from '@/services/api/schedule';
 import { listExperiments } from '@/services/api/experiments';
 import type { ExperimentItem, PlanStageItem, StageFileItem } from '@/types/domain';
 import { useUiStore } from '@/stores/useUiStore';
@@ -39,6 +45,7 @@ vi.mock('@/services/api/schedule', () => ({
   getSchedule: vi.fn(),
   listStageFiles: vi.fn(),
   uploadStageFile: vi.fn(),
+  uploadStageFilesBatch: vi.fn(),
   deleteStageFile: vi.fn(),
   downloadStageFile: vi.fn(),
   updateSchedule: vi.fn(),
@@ -311,5 +318,50 @@ describe('StageFileArchivesPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: '预览图表' }));
     expect(await screen.findByText(/旧版 \.xls 文件无法在线生成图表/)).toBeInTheDocument();
     expect(mocked(downloadStageFile)).not.toHaveBeenCalled();
+  });
+
+  it('accumulates multiple batch files up to 10 files / 100MB with no filename character limit', async () => {
+    mocked(uploadStageFilesBatch).mockImplementation((_pid, sid, picked, note) =>
+      Promise.resolve({
+        uploaded_count: picked.length,
+        files: picked.map((f, idx) => ({
+          id: `sf-batch-${idx}`,
+          project_id: 'proj-a',
+          stage_id: sid,
+          file_name: f.name,
+          size_bytes: f.size,
+          mime_type: 'application/pdf',
+          note,
+          uploaded_by: 'u-student',
+          created_at: '2026-12-07T02:50:00Z',
+        })),
+      }),
+    );
+
+    renderPage();
+    const input = await screen.findByLabelText('为 E01 选择成果文件');
+
+    const longName1 = `${'Deep_Reinforcement_Learning_Dynamic_Scheduling_'.repeat(5)}Paper1.pdf`;
+    const file1 = new File(['%PDF-1.4 one'], longName1, { type: 'application/pdf' });
+    const file2 = new File(['a,b\n1,2'], 'ablation_metrics.csv', { type: 'text/csv' });
+
+    // Pick file1 first, then accumulate file2 on second pick
+    fireEvent.change(input, { target: { files: [file1] } });
+    fireEvent.change(input, { target: { files: [file2] } });
+
+    expect(screen.getByText(longName1)).toBeInTheDocument();
+    expect(screen.getByText('ablation_metrics.csv')).toBeInTheDocument();
+
+    // Reject > 10 files total without wiping the already chosen 2 files
+    const nineMore = Array.from({ length: 9 }, (_, i) => new File(['x'], `extra_${i}.pdf`));
+    fireEvent.change(input, { target: { files: nineMore } });
+    expect(
+      useUiStore.getState().toasts.some((t) => t.message.includes('单次最多批量导入 10 个文件')),
+    ).toBe(true);
+
+    // Submit the 2 accumulated files in one batch call
+    fireEvent.click(screen.getByRole('button', { name: '批量提交（2）' }));
+    await waitFor(() => expect(mocked(uploadStageFilesBatch)).toHaveBeenCalledTimes(1));
+    expect(mocked(uploadStageFilesBatch).mock.calls[0]?.[2]).toHaveLength(2);
   });
 });

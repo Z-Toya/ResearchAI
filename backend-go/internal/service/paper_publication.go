@@ -28,10 +28,28 @@ func PaperJobOwned(db *gorm.DB, paper model.Paper, now time.Time) *gorm.DB {
 func PublishParsedPaper(ctx context.Context, db *gorm.DB, paper model.Paper, parsed []Page, now time.Time) error {
 	summary := ExtractPaperMetadataFromPages(paper.Title, parsed)
 	values := map[string]any{
-		"parse_status": "ready", "index_version": paper.ParseVersion, "page_count": len(parsed),
+		"parse_status": "ready", "index_version": paper.ParseVersion, "local_index_version": 0, "page_count": len(parsed),
 		"lease_until": nil, "last_error": "",
 		"tags_json": EncodePaperTags(ExtractPaperTags(paper.Title, parsed)), "tags_version": PaperTagVersion,
 	}
+	return publishPaperPages(ctx, db, paper, parsed, summary, values, now)
+}
+
+// PublishLocalPaper publishes readable text without advancing the Python index.
+// lease_until doubles as a retry cooldown while the report remains ready.
+func PublishLocalPaper(ctx context.Context, db *gorm.DB, paper model.Paper, parsed []Page, now time.Time) error {
+	summary := ExtractPaperMetadataFromPages(paper.Title, parsed)
+	values := map[string]any{
+		"parse_status": "ready", "local_index_version": paper.ParseVersion, "page_count": len(parsed),
+		"lease_until": PaperJobStamp(now.Add(LocalPaperRetryDelay)), "last_error": "",
+		"tags_json": EncodePaperTags(ExtractPaperTags(paper.Title, parsed)), "tags_version": PaperTagVersion,
+	}
+	return publishPaperPages(ctx, db, paper, parsed, summary, values, now)
+}
+
+const LocalPaperRetryDelay = 30 * time.Second
+
+func publishPaperPages(ctx context.Context, db *gorm.DB, paper model.Paper, parsed []Page, summary PaperExtractedSummary, values map[string]any, now time.Time) error {
 	for _, field := range []struct{ name, existing, extracted string }{
 		{"focus", paper.Focus, summary.Focus},
 		{"dataset_info", paper.DatasetInfo, summary.DatasetInfo},

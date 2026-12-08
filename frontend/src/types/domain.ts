@@ -20,6 +20,15 @@ export interface UserProfile {
   role: Role;
   grade?: string;
   major?: string;
+  advisor_id?: string | null;
+  onboarded?: boolean;
+}
+
+export interface MentorOption {
+  id: string;
+  login_name: string;
+  name: string;
+  major?: string;
 }
 
 export interface AuthMeResponse {
@@ -36,6 +45,7 @@ export type DeepSeekModelPreference = 'chat' | 'reasoner';
 
 export interface SelectableAIModel {
   id: string;
+  model_name?: string;
   label: string;
   provider: string;
   tier: string;
@@ -177,6 +187,7 @@ export interface VerifiedPaperRef {
   year: string;
   venue: string;
   doi?: string;
+  external_url?: string;
   match_reason: string;
   verify_status: 'verified_library' | 'verified_re_search';
   re_search_method: string;
@@ -250,11 +261,15 @@ export interface ProjectSummary {
   code: string;
   name: string;
   field: string;
+  mentor_id?: string | null;
   mentor_name: string;
   mentor_mode: MentorMode;
   completion_pct: number;
   paper_count: number;
   experiment_count: number;
+  schedule_synced_to_mentor?: boolean;
+  schedule_synced_version?: string;
+  schedule_synced_at?: string;
 }
 
 export interface ProjectTaskSummary {
@@ -272,8 +287,12 @@ export interface ProjectOverview {
   code: string;
   name: string;
   field: string;
+  mentor_id?: string | null;
   mentor_name: string;
   mentor_mode: MentorMode;
+  schedule_synced_to_mentor?: boolean;
+  schedule_synced_version?: string;
+  schedule_synced_at?: string;
   gpu_spec: string;
   career_goal: string;
   current_stage_idx: number;
@@ -303,6 +322,7 @@ export interface PaperItem {
   parse_status: ParseStatus;
   page_count: number | null;
   has_file: boolean;
+  source_url?: string;
   is_sample?: boolean;
   dataset_info: string;
   compute_info: string;
@@ -376,6 +396,7 @@ export interface AnnotationItem {
   project_id: string;
   paper_id: string;
   paper_code: string;
+  source_removed?: boolean;
   page_no: number;
   quote: string;
   comment: string;
@@ -390,6 +411,7 @@ export interface NoteItem {
   title: string;
   task_ref: string;
   paper_refs: string[];
+  removed_paper_refs?: string[];
   source_message_id?: string;
   goal: string;
   setup: string;
@@ -407,6 +429,7 @@ export interface SearchHitItem {
   label: string;
   page_no?: number;
   highlight_id?: string;
+  source_removed?: boolean;
   excerpt: string;
 }
 
@@ -579,6 +602,8 @@ export interface StageDeliverable {
   source_type?: 'archive' | 'upload';
   source_exp_id?: string;
   version_tag?: string;
+  synced_to_mentor?: boolean;
+  synced_at?: string;
   uploaded_at: string;
   file_url: string;
 }
@@ -705,6 +730,9 @@ export interface PlanVersionItem {
 export interface ScheduleResponse {
   project_id: string;
   current_version: string;
+  synced_to_mentor?: boolean;
+  synced_version?: string;
+  synced_at?: string;
   stages: PlanStageItem[];
 }
 
@@ -719,6 +747,8 @@ export interface StageFileItem {
   note: string;
   uploaded_by: string;
   created_at: string;
+  synced_to_mentor?: boolean;
+  synced_at?: string;
 }
 
 export interface ExperimentMetric {
@@ -764,9 +794,33 @@ export interface StageReport {
   model_used?: string;
   ai_source?: string;
   deliverable_count?: number;
-  review_status: 'draft' | 'submitted' | 'reviewed';
+  review_status: 'draft' | 'frozen' | 'submitted' | 'reviewed';
   submitted_at?: string;
+  synced_to_mentor?: boolean;
+  synced_at?: string;
   citations: CitationRef[];
+}
+
+export interface MentorSyncStatus {
+  project_id: string;
+  mentor_id?: string | null;
+  mentor_name: string;
+  schedule_current_version: string;
+  schedule_synced_to_mentor: boolean;
+  schedule_synced_version: string;
+  schedule_synced_at?: string;
+  stage_count: number;
+  stage_files: StageFileItem[];
+  experiments: ExperimentItem[];
+  reports: StageReport[];
+}
+
+export interface RecommendationSourceDiagnostic {
+  source: string;
+  status: 'ok' | 'rate_limited' | 'timeout' | 'error';
+  count: number;
+  latency_ms: number;
+  error?: string;
 }
 
 export type RecommendationContentKind = 'paper' | 'cross_domain_paper' | 'tutorial';
@@ -825,6 +879,7 @@ export interface QaMessage {
   citations: CitationRef[];
   trace: QaTraceEvent[];
   model_tier?: ModelTier;
+  model_name?: string;
   latency_ms?: number;
   tokens_in?: number | null;
   tokens_out?: number | null;
@@ -989,6 +1044,7 @@ export interface MentorInspectResponse {
   completion_pct?: number;
   current_version?: string;
   stages?: PlanStageItem[];
+  shared_stage_files?: StageDeliverable[];
   schedule_versions?: PlanVersionItem[];
   paper_count: number;
   proposal_deadline: string;
@@ -1035,6 +1091,7 @@ export interface RouterSimulateResponse {
   title: string;
   level_label: string;
   active_tier: ModelTier;
+  model_name?: string;
   price_ratio_label: string;
   speed_label: string;
   dry_run: boolean;
@@ -1069,4 +1126,93 @@ export interface RouterMetricsResponse {
   light_task_share_pct: number;
   price_gap_label: string;
   tiers: RouterTierMetric[];
+}
+
+export interface RegisterPayload {
+  login_name: string;
+  password: string;
+  name?: string;
+  role: 'student' | 'mentor';
+  grade?: string;
+  major?: string;
+  mentor_id?: string;
+  project_name?: string;
+}
+
+export interface AddMentorStudentPayload {
+  login_name: string;
+  name?: string;
+  password?: string;
+  grade?: string;
+  major?: string;
+  project_name?: string;
+  mentor_mode?: MentorMode;
+  mentor_topic_detail?: string;
+}
+
+export interface AddMentorStudentResult {
+  student_id: string;
+  login_name: string;
+  student_name: string;
+  grade?: string;
+  major?: string;
+  project_id: string;
+  project_name: string;
+  created_new_account: boolean;
+}
+
+export interface MentorSyncOverview {
+  project_id: string;
+  schedule: {
+    current_version: string;
+    stage_count: number;
+    synced_to_mentor: boolean;
+    synced_version: string;
+    synced_at?: string;
+    needs_sync: boolean;
+  };
+  stage_files: Array<{
+    id: string;
+    stage_id: string;
+    task_code: string;
+    filename: string;
+    size_bytes: number;
+    source_kind: 'stage_file' | 'deliverable';
+    synced_to_mentor: boolean;
+    synced_at?: string;
+    uploaded_at: string;
+  }>;
+  experiments: Array<{
+    id: string;
+    exp_code: string;
+    version_tag: string;
+    title: string;
+    synced_to_mentor: boolean;
+    synced_at?: string;
+  }>;
+  reports: Array<{
+    id: string;
+    stage_id?: string;
+    title: string;
+    review_status: StageReport['review_status'];
+    synced_to_mentor: boolean;
+    synced_at?: string;
+  }>;
+}
+
+export interface MentorSyncPayload {
+  sync_schedule?: boolean;
+  stage_file_ids?: string[];
+  deliverable_ids?: string[];
+  experiment_ids?: string[];
+  report_ids?: string[];
+}
+
+export interface MentorSyncResult {
+  synced_schedule: boolean;
+  synced_files_count: number;
+  synced_exps_count: number;
+  synced_report_count: number;
+  synced_at: string;
+  status: MentorSyncOverview;
 }

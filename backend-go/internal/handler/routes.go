@@ -78,7 +78,7 @@ func New(db *gorm.DB, c config.Config) *API {
 		Papers:       service.DefaultPaperPlaceholderCreator{DB: db},
 		RecAdoptGate: service.NewAdoptGate(),
 	}
-	if onlineCfg := service.OnlineAcademicConfigFromEnv(); onlineCfg.Enabled() {
+	if onlineCfg := service.OnlineAcademicConfigFromEnvWithLiveDefault(c.Router.Mode == "live"); onlineCfg.Enabled() {
 		if c.Router.Mode == "live" {
 			onlineCfg.QueryTranslator = api.translateAcademicQuery
 		}
@@ -126,7 +126,11 @@ func (a *API) Routes() *gin.Engine {
 	r.GET("/health", func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 		defer cancel()
-		payload := gin.H{"db": "ok", "rag_service": "ok"}
+		payload := gin.H{
+			"db":                "ok",
+			"rag_service":       "ok",
+			"demo_quick_switch": a.Cfg.Profile == "demo" && a.Cfg.Auth.Quick,
+		}
 		status := 200
 		if !model.Ready(a.DB) {
 			payload["db"] = "unavailable"
@@ -142,13 +146,18 @@ func (a *API) Routes() *gin.Engine {
 		"GET /projects/:id/papers/planning-materials":                   a.planningMaterials,
 		"GET /projects/:id/search":                                      a.searchProject,
 		"POST /auth/login":                                              a.login,
+		"POST /auth/register":                                           a.register,
 		"POST /auth/demo-switch":                                        a.demo,
 		"GET /me":                                                       a.me,
+		"GET /mentors":                                                  a.listMentors,
+		"PUT /me/mentor":                                                a.updateMyMentor,
+		"POST /me/onboard":                                              a.completeOnboard,
 		"GET /ai/models":                                                a.listAIModels,
 		"POST /ai/mock-chat/completions":                                a.mockChatCompletions,
 		"GET /projects":                                                 a.projects,
 		"POST /projects":                                                a.create,
 		"POST /projects/ideate":                                         a.ideateProjects,
+		"PATCH /projects/:id":                                           a.updateProject,
 		"DELETE /projects/:id":                                          a.deleteProject,
 		"GET /projects/:id/overview":                                    a.overview,
 		"GET /projects/:id/planning/config":                             a.getPlanningConfig,
@@ -163,11 +172,14 @@ func (a *API) Routes() *gin.Engine {
 		"DELETE /projects/:id/planning/candidates/:cid":                 a.deleteCandidate,
 		"POST /projects/:id/planning/fixed-analysis":                    a.analyzeFixedTopic,
 		"POST /projects/:id/planning/qa-ideas":                          a.importQaIdeaToPlanning,
+		"POST /projects/:id/planning/papers":                            a.importPlanningPaper,
 		"POST /projects/:id/planning/stages/generate":                   a.generatePlanningStages,
 		"POST /projects/:id/planning/stages/confirm":                    a.confirmPlanningStages,
 		"GET /projects/:id/schedule":                                    a.getSchedule,
 		"PUT /projects/:id/schedule":                                    a.updateSchedule,
 		"GET /projects/:id/schedule/versions":                           a.listScheduleVersions,
+		"GET /projects/:id/mentor-sync":                                 a.getMentorSyncStatus,
+		"POST /projects/:id/mentor-sync":                                a.syncProgressToMentor,
 		"GET /projects/:id/schedule/archive-materials":                  a.inspectArchiveMaterials,
 		"POST /projects/:id/schedule/sync-archives":                     a.syncScheduleFromArchives,
 		"POST /projects/:id/stages/:sid/deliverables":                   a.uploadStageDeliverable,
@@ -175,6 +187,8 @@ func (a *API) Routes() *gin.Engine {
 		"DELETE /projects/:id/stages/:sid/deliverables/:did":            a.deleteStageDeliverable,
 		"GET /projects/:id/stages/:sid/deliverables/:did/file":          a.downloadStageDeliverable,
 		"GET /mentor/overview":                                          a.mentorOverview,
+		"POST /mentor/students":                                         a.addMentorStudent,
+		"DELETE /mentor/students/:sid":                                  a.removeMentorStudent,
 		"GET /projects/:id/mentor/experiments":                          a.mentorExperiments,
 		"GET /projects/:id/mentor/reports":                              a.mentorReports,
 		"GET /projects/:id/feedbacks":                                   a.listFeedbacks,
@@ -188,9 +202,11 @@ func (a *API) Routes() *gin.Engine {
 		"POST /projects/:id/recommendations/:rid/adopt":                 a.adoptRecommendation,
 		"GET /projects/:id/papers":                                      a.papers,
 		"POST /projects/:id/papers":                                     a.uploadPaper,
+		"POST /projects/:id/papers/batch":                               a.uploadPapersBatch,
 		"GET /projects/:id/papers/:pid":                                 a.paper,
 		"GET /projects/:id/papers/:pid/pages":                           a.pages,
 		"GET /projects/:id/papers/:pid/file":                            a.original,
+		"POST /projects/:id/papers/:pid/file":                           a.attachPaperFile,
 		"POST /projects/:id/papers/:pid/reparse":                        a.reparsePaper,
 		"DELETE /projects/:id/papers/:pid":                              a.deletePaper,
 		"DELETE /projects/:id/recommendations/:rid":                     a.deleteRecommendation,
@@ -206,6 +222,7 @@ func (a *API) Routes() *gin.Engine {
 		"POST /projects/:id/notes":                                      a.createNote,
 		"GET /projects/:id/notes/:nid":                                  a.getNote,
 		"PUT /projects/:id/notes/:nid":                                  a.updateNote,
+		"DELETE /projects/:id/notes/:nid":                               a.deleteNote,
 		"GET /projects/:id/schedule/stages/:sid/files":                  a.listStageFiles,
 		"POST /projects/:id/schedule/stages/:sid/files":                 a.uploadStageFile,
 		"GET /projects/:id/schedule/stages/:sid/files/:fid":             a.downloadStageFile,
@@ -219,6 +236,9 @@ func (a *API) Routes() *gin.Engine {
 		"PUT /projects/:id/reports/:rid":                                a.updateReport,
 		"POST /projects/:id/reports/generate":                           a.generateReport,
 		"POST /projects/:id/reports/:rid/submit":                        a.submitReport,
+		"POST /projects/:id/reports/:rid/freeze":                        a.freezeReport,
+		"POST /projects/:id/reports/:rid/unfreeze":                      a.unfreezeReport,
+		"POST /projects/:id/reports/:rid/sync":                          a.syncReport,
 		"PATCH /projects/:id/qa/sessions/:sid":                          a.updateSession,
 		"DELETE /projects/:id/qa/sessions/:sid":                         a.deleteSession,
 		"GET /projects/:id/favorites":                                   a.favorites,

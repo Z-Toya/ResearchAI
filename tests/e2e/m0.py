@@ -121,7 +121,10 @@ def verify(server, migrate, embedding_dir):
         assert internal.post("/internal/search",json={"project_id":"proj-b","query":"evidence","paper_versions":{"sample-proj-b":1}}).raise_for_status().json()["hits"][0]["paper_id"]=="sample-proj-b"
         stop(rag)
         assert api.get("/projects").is_success
-        assert httpx.get(go_url+"/health",trust_env=False).json()=={"db":"ok","rag_service":"unavailable"}
+        health = httpx.get(go_url+"/health", trust_env=False)
+        assert health.status_code == 503, health.text
+        payload = health.json()
+        assert payload["db"] == "ok" and payload["rag_service"] == "unavailable", payload
         print("M0 verified: PDF, ONNX/Chroma and BM25, A/B isolation, cache invalidation, SSE, replay and RAG outage.")
 
 

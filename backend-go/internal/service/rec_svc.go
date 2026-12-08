@@ -459,9 +459,11 @@ func (s RecommendationService) List(ctx context.Context, projectID string) ([]Re
 }
 
 type RecommendationRefresh struct {
-	Items  []RecommendationView `json:"items"`
-	Status string               `json:"status"`
-	Count  int                  `json:"count"`
+	Items   []RecommendationView       `json:"items"`
+	Status  string                     `json:"status"`
+	Count   int                        `json:"count"`
+	Sources []AcademicSourceDiagnostic `json:"sources,omitempty"`
+	Message string                     `json:"message,omitempty"`
 }
 
 const (
@@ -525,9 +527,15 @@ func (s RecommendationService) listRecommendationFeed(ctx context.Context, proje
 			skipTitles[tk] = true
 		}
 		populated, err := s.populateFromFixtures(ctx, projectID, skipTitles, discover)
+		if diagSource, ok := s.OnlineFetcher.(interface {
+			LastDiagnostics() []AcademicSourceDiagnostic
+		}); ok {
+			result.Sources = diagSource.LastDiagnostics()
+		}
 		switch {
 		case errors.Is(err, errRecommendationSearch):
 			result.Status = recRefreshFailed
+			result.Message = "外部学术检索源当前不可达或受限，已保留原有推荐与收藏内容。"
 		case err != nil:
 			return result, err
 		case len(populated) == 0:
@@ -753,6 +761,39 @@ func (s RecommendationService) loadProjectProfile(ctx context.Context, projectID
 		}
 	}
 
+	var cfgRow struct {
+		Keywords          string
+		MentorTopicDetail string
+	}
+	if s.DB.WithContext(ctx).Table("planning_configs").
+		Select("keywords, mentor_topic_detail").
+		Where("project_id=?", projectID).
+		Take(&cfgRow).Error == nil {
+		if kw := strings.TrimSpace(cfgRow.Keywords); kw != "" {
+			profile.ActiveTaskTexts = append(profile.ActiveTaskTexts, kw)
+		}
+		if md := strings.TrimSpace(cfgRow.MentorTopicDetail); md != "" {
+			profile.ActiveTaskTexts = append(profile.ActiveTaskTexts, md)
+		}
+	}
+
+	var selCand struct {
+		Title  string
+		Reason string
+	}
+	if s.DB.WithContext(ctx).Table("candidate_topics").
+		Select("title, reason").
+		Where("project_id=? AND is_selected=?", projectID, true).
+		Take(&selCand).Error == nil {
+		if strings.TrimSpace(selCand.Title) != "" {
+			if strings.TrimSpace(profile.ResearchQuestion) == "" {
+				profile.ResearchQuestion = strings.TrimSpace(selCand.Title)
+			} else {
+				profile.ActiveTaskTexts = append(profile.ActiveTaskTexts, strings.TrimSpace(selCand.Title+" "+selCand.Reason))
+			}
+		}
+	}
+
 	_ = s.DB.WithContext(ctx).Table("recommendations").
 		Where("project_id=? AND adopted=TRUE", projectID).
 		Pluck("title", &profile.AdoptedTitles).Error
@@ -779,13 +820,13 @@ func (s RecommendationService) populateFromFixtures(ctx context.Context, project
 	if s.OnlineFetcher == nil && s.OnlineOnly && replaceFeed {
 		return nil, errRecommendationSearch
 	}
+	var onlineSearchErr error
 	if s.OnlineFetcher != nil {
 		var onlineFixtures []RecommendationFixture
 		var expandedTerms []string
 		if fetcher, ok := s.OnlineFetcher.(academicDiscoverer); ok && replaceFeed {
-			var err error
-			onlineFixtures, expandedTerms, err = fetcher.Discover(ctx, profile)
-			if err != nil && s.OnlineOnly {
+			onlineFixtures, expandedTerms, onlineSearchErr = fetcher.Discover(ctx, profile)
+			if onlineSearchErr != nil && s.OnlineOnly {
 				return nil, errRecommendationSearch
 			}
 		} else {
@@ -809,6 +850,9 @@ func (s RecommendationService) populateFromFixtures(ctx context.Context, project
 		fixtures = filtered
 	}
 	if len(fixtures) == 0 {
+		if onlineSearchErr != nil && replaceFeed {
+			return nil, errRecommendationSearch
+		}
 		return nil, nil
 	}
 

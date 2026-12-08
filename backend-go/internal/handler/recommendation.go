@@ -42,8 +42,18 @@ func (a *API) recommendationService() service.RecommendationService {
 			if res.Err != nil {
 				return nil
 			}
+			cleaned := strings.TrimSpace(res.Text)
+			cleaned = strings.TrimPrefix(cleaned, "```json")
+			cleaned = strings.TrimPrefix(cleaned, "```")
+			cleaned = strings.TrimSuffix(cleaned, "```")
+			cleaned = strings.TrimSpace(cleaned)
+			if start := strings.Index(cleaned, "{"); start >= 0 {
+				if end := strings.LastIndex(cleaned, "}"); end > start {
+					cleaned = cleaned[start : end+1]
+				}
+			}
 			var mapped map[string]string
-			if json.Unmarshal([]byte(strings.TrimSpace(res.Text)), &mapped) == nil {
+			if json.Unmarshal([]byte(cleaned), &mapped) == nil {
 				return mapped
 			}
 			return nil
@@ -62,10 +72,10 @@ func (a *API) recommendationService() service.RecommendationService {
 }
 
 func (a *API) translateAcademicQuery(ctx context.Context, profile service.ProjectProfile) []string {
-	tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	prompt := fmt.Sprintf("将以下中文科研课题浓缩为 3 个最核心的英文学术检索短语，只用逗号分隔输出英文短语，不要解释：\n课题：%s；方向：%s；研究问题：%s",
-		profile.Name, profile.Field, profile.ResearchQuestion)
+	prompt := fmt.Sprintf("将以下中文科研课题浓缩为 3 个最核心的英文学术检索短语，只用逗号分隔输出英文短语，不要解释：\n课题：%s；方向：%s；研究问题：%s；任务与局限：%s",
+		profile.Name, profile.Field, profile.ResearchQuestion, strings.Join(profile.ActiveTaskTexts, " | "))
 	res := a.engine().DispatchComplete(tctx, router.DispatchRequest{
 		ProjectID:    profile.ProjectID,
 		CallID:       model.ID(),

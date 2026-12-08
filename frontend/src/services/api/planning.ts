@@ -7,6 +7,7 @@ import type {
   GenerateCandidatesResult,
   ManualSelectedTopicPayload,
   MentorMode,
+  PaperItem,
   PlanningConfig,
   PlanningStageDraft,
   PlanWeightMode,
@@ -102,6 +103,7 @@ export function generateCandidates(
     model?: string;
     model_preference?: DeepSeekModelPreference;
   },
+  signal?: AbortSignal,
 ): Promise<GenerateCandidatesResult> {
   return apiFetch<GenerateCandidatesResult>(
     `/api/v1/projects/${projectId}/planning/candidates/generate`,
@@ -109,6 +111,7 @@ export function generateCandidates(
       method: 'POST',
       projectId,
       body: payload,
+      signal,
     },
   );
 }
@@ -124,9 +127,61 @@ export function analyzeFixedTopic(
     model?: string;
     model_preference?: DeepSeekModelPreference;
   },
+  signal?: AbortSignal,
 ): Promise<FixedTopicAnalysisResult> {
   return apiFetch<FixedTopicAnalysisResult>(
     `/api/v1/projects/${projectId}/planning/fixed-analysis`,
+    {
+      method: 'POST',
+      projectId,
+      body: payload,
+      signal,
+    },
+  );
+}
+
+export interface ImportPlanningPaperResponse {
+  paper: PaperItem;
+  already_existed: boolean;
+  downloaded_pdf?: boolean;
+  source_url?: string;
+}
+
+export function inferDirectPdfUrl(externalUrl?: string, doi?: string): string | null {
+  const ext = (externalUrl || '').trim();
+  const d = (doi || '').trim();
+  const arxivMatch = ext.match(/arxiv\.org\/(?:abs|pdf|html)\/([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?)/i);
+  if (arxivMatch?.[1]) return `https://arxiv.org/pdf/${arxivMatch[1]}.pdf`;
+  const arxivDoiMatch = d.match(/arxiv\.([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?)/i);
+  if (arxivDoiMatch?.[1]) return `https://arxiv.org/pdf/${arxivDoiMatch[1]}.pdf`;
+  const openReviewMatch = ext.match(/openreview\.net\/forum\?id=([A-Za-z0-9_-]+)/i);
+  if (openReviewMatch?.[1]) return `https://openreview.net/pdf?id=${openReviewMatch[1]}`;
+  const aclMatch = ext.match(/^(https:\/\/aclanthology\.org\/[A-Za-z0-9._-]+?)\/?$/i);
+  if (aclMatch?.[1] && !aclMatch[1].toLowerCase().endsWith('.pdf')) {
+    return `${aclMatch[1]}.pdf`;
+  }
+  if (/^https:\/\//i.test(ext) && (/\.pdf$/i.test(ext) || /\.pdf\?/i.test(ext))) {
+    return ext;
+  }
+  return null;
+}
+
+export function importPlanningPaperToLibrary(
+  projectId: string,
+  payload: {
+    title: string;
+    authors?: string;
+    year?: string;
+    venue?: string;
+    category?: string;
+    doi?: string;
+    external_url?: string;
+    summary?: string;
+    limitation?: string;
+  },
+): Promise<ImportPlanningPaperResponse> {
+  return apiFetch<ImportPlanningPaperResponse>(
+    `/api/v1/projects/${projectId}/planning/papers`,
     {
       method: 'POST',
       projectId,
@@ -188,19 +243,26 @@ export function generatePlanningStages(
     prompt?: string;
     total_weeks?: number;
     stage_count?: number;
+    start_date?: string;
+    target_deadline?: string;
+    weekly_hours?: number;
+    time_plan_note?: string;
     include_papers?: boolean;
     include_notes?: boolean;
     include_quick_validation_phase?: boolean;
     model?: string;
     model_preference?: DeepSeekModelPreference;
+    only_existing?: boolean;
     force_regenerate?: boolean;
     reset_locked?: boolean;
   },
+  signal?: AbortSignal,
 ): Promise<PlanningStageDraft[]> {
   return apiFetch<PlanningStageDraft[]>(`/api/v1/projects/${projectId}/planning/stages/generate`, {
     method: 'POST',
     projectId,
     body: payload ?? {},
+    signal,
   });
 }
 

@@ -195,13 +195,34 @@ export const qaHandlers = [
           ? 'long_context'
           : 'reasoning');
 
-    const answerMarkdown = isUnverified && firstPaper
-      ? `结合 **${project.overview.code}** 已有资料整理如下：\n\n1. 可优先依据 [[paper:${firstPaper.id}:4|${firstPaper.code} p.4]] 固定单条独立测试口径；\n2. 另检测到越界页码示例 [[paper:${firstPaper.id}:99|${firstPaper.code} p.99]]（标记为待核实）。`
-      : `结合 **${project.overview.code}** 已有文献与实验记录整理如下：\n\n1. 建议依据 ${
-          firstPaper ? `[[paper:${firstPaper.id}:4|${firstPaper.code} p.4]]` : '本课题文献'
-        } 统一单条独立测试条件；\n2. 结合 ${
-          firstExp ? `[[exp:${firstExp.id}:${firstExp.version_tag}|实验 ${firstExp.exp_code} ${firstExp.version_tag}]]` : '实验基线'
-        }，将“查询重写”与“缩减候选数量”拆为两组单变量对照实验，分别评估召回率与耗时变化。`;
+    const modelName =
+      body.model_override && body.model_override !== 'auto'
+        ? body.model_override
+        : tier === 'code'
+          ? 'qwen-coder-plus'
+          : tier === 'long_context'
+            ? 'qwen-long'
+            : tier === 'light'
+              ? 'deepseek-chat'
+              : 'deepseek-reasoner';
+    const isGeneralMathOrCode =
+      /1\s*\+\s*1|等于几|快速排序|python|fibonacci|hello/i.test(queryText) &&
+      !/论文|文献|e01|e02|e03|p\./i.test(queryText);
+    if (isGeneralMathOrCode) {
+      citations.length = 0;
+    }
+
+    const answerMarkdown = isGeneralMathOrCode
+      ? /1\s*\+\s*1/.test(queryText)
+        ? `1 + 1 = **2**。`
+        : `这是通用问题回答示例：可直接依据通用学科与编程知识为你解答「${queryText}」。`
+      : isUnverified && firstPaper
+        ? `结合 **${project.overview.code}** 已有资料整理如下：\n\n1. 可优先依据 [[paper:${firstPaper.id}:4|${firstPaper.code} p.4]] 固定单条独立测试口径；\n2. 另检测到越界页码示例 [[paper:${firstPaper.id}:99|${firstPaper.code} p.99]]（标记为待核实）。`
+        : `结合 **${project.overview.code}** 已有文献与实验记录整理如下：\n\n1. 建议依据 ${
+            firstPaper ? `[[paper:${firstPaper.id}:4|${firstPaper.code} p.4]]` : '本课题文献'
+          } 统一单条独立测试条件；\n2. 结合 ${
+            firstExp ? `[[exp:${firstExp.id}:${firstExp.version_tag}|实验 ${firstExp.exp_code} ${firstExp.version_tag}]]` : '实验基线'
+          }，将“查询重写”与“缩减候选数量”拆为两组单变量对照实验，分别评估召回率与耗时变化。`;
 
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
@@ -238,8 +259,9 @@ export const qaHandlers = [
             step: 3,
             name: '模型分析',
             status: isFallback ? 'fallback' : 'running',
-            detail: isFallback ? '主通道超时，已切换同级备用通道' : `调用 ${tier} 主通道`,
+            detail: isFallback ? `主通道超时，已切换备用模型 ${modelName}` : `调用模型 ${modelName}`,
             model_tier: tier,
+            model_name: modelName,
           });
           await delay(90);
 
@@ -258,6 +280,7 @@ export const qaHandlers = [
               session_id: sessionId,
               message_id: assistantMsgId,
               model_tier: tier,
+              model_name: modelName,
               latency_ms: 340,
               tokens_in: 540,
               tokens_out: 48,
@@ -276,8 +299,9 @@ export const qaHandlers = [
             step: 3,
             name: '模型分析',
             status: isFallback ? 'fallback' : 'done',
-            detail: isFallback ? '备用通道生成完成' : '模型生成完成',
+            detail: isFallback ? `备用模型 ${modelName} 生成完成` : `${modelName} 生成完成`,
             model_tier: tier,
+            model_name: modelName,
             latency_ms: 820,
           });
           push('trace', {
@@ -295,6 +319,7 @@ export const qaHandlers = [
             session_id: sessionId,
             message_id: assistantMsgId,
             model_tier: tier,
+            model_name: modelName,
             latency_ms: 1080,
             tokens_in: 1120,
             tokens_out: 260,
@@ -326,10 +351,11 @@ export const qaHandlers = [
               trace: [
                 { step: 1, name: '任务识别', status: 'done', detail: `识别通道：${tier}`, model_tier: 'light', latency_ms: 38 },
                 { step: 2, name: '课题检索', status: 'done', detail: `${project.overview.code} 独立库 · 命中章节缓存`, cache_hit: true, latency_ms: 54 },
-                { step: 3, name: '模型分析', status: isFallback ? 'fallback' : 'done', detail: isFallback ? '已切换同级备用通道' : '模型生成完成', model_tier: tier, latency_ms: 820 },
+                { step: 3, name: '模型分析', status: isFallback ? 'fallback' : 'done', detail: isFallback ? `备用模型 ${modelName} 生成完成` : `${modelName} 生成完成`, model_tier: tier, model_name: modelName, latency_ms: 820 },
                 { step: 4, name: '来源核对', status: 'done', detail: isUnverified ? '发现 1 条待核实页码' : '页码与实验版本已核验', latency_ms: 65 },
               ],
               model_tier: tier,
+              model_name: modelName,
               latency_ms: 1080,
               tokens_in: 1120,
               tokens_out: 260,

@@ -70,6 +70,8 @@ func (s *PaperLibrary) MarkDeleting(ctx context.Context, project, paper string) 
 		if result.Error != nil {
 			return result.Error
 		}
+		// Preserve the paper tombstone and user-authored notes/annotations. Only
+		// derived content and the original are removed by the deletion worker.
 		return tx.Where("project_id=? AND paper_id=?", project, paper).Delete(&model.ChapterCache{}).Error
 	})
 	return status, err
@@ -122,7 +124,7 @@ func (s *PaperLibrary) PublishedVersions(ctx context.Context, project string, se
 		return versions, nil
 	}
 	q := s.DB.WithContext(ctx).Model(&model.Paper{}).Scopes(model.ScopeByProject(project)).
-		Where("parse_status NOT IN ('deleted','deleting') AND index_version>0 AND is_sample=FALSE")
+		Where("parse_status NOT IN ('deleted','deleting') AND (index_version>0 OR local_index_version>0) AND is_sample=FALSE")
 	if selected != nil {
 		ids := make([]string, 0, len(selected))
 		for id := range selected {
@@ -131,12 +133,12 @@ func (s *PaperLibrary) PublishedVersions(ctx context.Context, project string, se
 		q = q.Where("id IN ?", ids)
 	}
 	var papers []model.Paper
-	if err := q.Select("id,index_version").Find(&papers).Error; err != nil {
+	if err := q.Select("id,index_version,local_index_version").Find(&papers).Error; err != nil {
 		return nil, err
 	}
 	for _, paper := range papers {
-		if version, ok := selected[paper.ID]; selected == nil || ok && version == paper.IndexVersion {
-			versions[paper.ID] = paper.IndexVersion
+		if version, ok := selected[paper.ID]; selected == nil || ok && version == paper.PageVersion() {
+			versions[paper.ID] = paper.PageVersion()
 		}
 	}
 	return versions, nil

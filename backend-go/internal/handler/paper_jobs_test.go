@@ -191,7 +191,7 @@ func TestPaperFailedParseAndDeleteRecovery(t *testing.T) {
 	}
 	f.api.DB.Table("annotations").Where("id='historic'").Count(&count)
 	if count != 1 {
-		t.Fatal("historical annotation was lost")
+		t.Fatal("historical annotation not preserved after paper deletion")
 	}
 	paperEnvelope(t, f.call("DELETE", "/projects/proj-a/papers/"+id, "student"), 202, 0, nil)
 }

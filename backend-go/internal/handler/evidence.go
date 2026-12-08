@@ -23,11 +23,13 @@ type scope struct {
 }
 
 type question struct {
-	Query     string `json:"query"`
-	Scope     scope  `json:"scope"`
-	Tier      string `json:"model_tier_override"`
-	RequestID string `json:"client_request_id"`
-	Session   string `json:"session_id"`
+	Query               string `json:"query"`
+	Scope               scope  `json:"scope"`
+	Tier                string `json:"model_tier_override"`
+	Model               string `json:"model_override"`
+	RegenerateMessageID string `json:"regenerate_message_id"`
+	RequestID           string `json:"client_request_id"`
+	Session             string `json:"session_id"`
 }
 
 func hash(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
@@ -61,11 +63,8 @@ func (a *API) allowed(pid string, s scope) (bool, error) {
 
 func (a *API) collect(c *gin.Context, pid string, b question) (map[string]router.Citation, bool, error) {
 	versions := map[string]int{}
-	var papers []struct {
-		ID           string
-		IndexVersion int
-	}
-	q := a.DB.Table("papers").Where("project_id=? AND parse_status='ready' AND is_sample=FALSE", pid)
+	var papers []model.Paper
+	q := a.DB.Model(&model.Paper{}).Select("id,index_version,local_index_version").Where("project_id=? AND parse_status='ready' AND is_sample=FALSE", pid)
 	if b.Scope.PaperIDs != nil {
 		q = q.Where("id IN ?", b.Scope.PaperIDs)
 	}
@@ -73,7 +72,9 @@ func (a *API) collect(c *gin.Context, pid string, b question) (map[string]router
 		return nil, false, e
 	}
 	for _, p := range papers {
-		versions[p.ID] = p.IndexVersion
+		if p.PageVersion() > 0 {
+			versions[p.ID] = p.PageVersion()
+		}
 	}
 	evidence := map[string]router.Citation{}
 	cached := false
@@ -145,6 +146,10 @@ func (a *API) collect(c *gin.Context, pid string, b question) (map[string]router
 	return evidence, cached, nil
 }
 
+// This expression mirrors model.Paper.PageVersion: SQL pages may already
+// contain local fallback text while the remote index still has its old version.
+const citationPageVersionSQL = "(CASE WHEN p.local_index_version > 0 THEN p.local_index_version ELSE p.index_version END)"
+
 func (a *API) verifiedPage(pid string, h service.Hit) (bool, bool, error) {
 	if h.Excerpt == "" {
 		return false, false, nil
@@ -153,7 +158,7 @@ func (a *API) verifiedPage(pid string, h service.Hit) (bool, bool, error) {
 	now := model.Now()
 	// Both cache layers require an authorized version that is still ready.
 	var active int64
-	if e := a.DB.Table("papers").Where("project_id=? AND id=? AND index_version=? AND parse_status='ready' AND is_sample=FALSE", pid, h.PaperID, h.Version).Count(&active).Error; e != nil || active != 1 {
+	if e := a.DB.Table("papers p").Where("p.project_id=? AND p.id=? AND "+citationPageVersionSQL+"=? AND p.parse_status='ready' AND p.is_sample=FALSE", pid, h.PaperID, h.Version).Count(&active).Error; e != nil || active != 1 {
 		if a.Cache != nil {
 			a.Cache.InvalidatePaper(pid, h.PaperID)
 		}
@@ -177,7 +182,7 @@ func (a *API) verifiedPage(pid string, h service.Hit) (bool, bool, error) {
 		return true, true, e
 	}
 	var page struct{ Content string }
-	r = a.DB.Table("paper_pages pg").Joins("JOIN papers p ON p.id=pg.paper_id AND p.project_id=pg.project_id").Select("pg.content").Where("pg.project_id=? AND pg.paper_id=? AND pg.page_no=? AND p.index_version=? AND p.parse_status='ready'", pid, h.PaperID, h.PageNo, h.Version).Limit(1).Scan(&page)
+	r = a.DB.Table("paper_pages pg").Joins("JOIN papers p ON p.id=pg.paper_id AND p.project_id=pg.project_id").Select("pg.content").Where("pg.project_id=? AND pg.paper_id=? AND pg.page_no=? AND "+citationPageVersionSQL+"=? AND p.parse_status='ready' AND p.is_sample=FALSE", pid, h.PaperID, h.PageNo, h.Version).Limit(1).Scan(&page)
 	if r.Error != nil || r.RowsAffected == 0 || !strings.Contains(page.Content, h.Excerpt) {
 		return false, false, r.Error
 	}

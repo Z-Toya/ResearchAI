@@ -1,17 +1,26 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   BookOpenCheck,
   Compass,
+  Download,
+  ExternalLink,
   FileSearch,
   Lightbulb,
   Lock,
+  Plus,
   SearchCheck,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { EvidenceLinksPanel } from '@/components/common/EvidenceLinksPanel';
 import { StatusTag } from '@/components/common/StatusTag';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
+import { importPlanningPaperToLibrary, inferDirectPdfUrl } from '@/services/api/planning';
+import { classifyApiError } from '@/services/errorHandler';
+import { qk } from '@/services/queryKeys';
+import { useUiStore } from '@/stores/useUiStore';
 import type { LiteratureGuardReport } from '@/types/domain';
 
 interface LiteratureGuardCardProps {
@@ -31,9 +40,41 @@ export function LiteratureGuardCard({
   projectId,
   mode = 'student',
 }: LiteratureGuardCardProps) {
+  const queryClient = useQueryClient();
+  const pushToast = useUiStore((s) => s.pushToast);
+  const [inlineAdded, setInlineAdded] = useState<Record<string, boolean>>({});
   const pagesRead = guard.library_pages_read_count ?? 0;
   const anchorsVerified = guard.evidence_anchors_verified ?? 0;
   const blockedPages = guard.blocked_page_anchors ?? [];
+
+  const inlineAddMut = useMutation({
+    mutationFn: (payload: {
+      title: string;
+      authors?: string;
+      year?: string;
+      venue?: string;
+      doi?: string;
+      external_url?: string;
+      summary?: string;
+      limitation?: string;
+    }) => importPlanningPaperToLibrary(projectId, payload),
+    onSuccess: (res, vars) => {
+      setInlineAdded((prev) => ({ ...prev, [vars.title]: true }));
+      void queryClient.invalidateQueries({ queryKey: qk.papers(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      pushToast(
+        res.already_existed
+          ? `《${vars.title}》已在当前课题文献库中`
+          : res.downloaded_pdf
+            ? `已自动下载《${vars.title}》PDF 原件并加入文献库（${res.paper.code}）`
+            : `已将《${vars.title}》加入文献库（${res.paper.code}）；无法直接拉取 PDF，已在文献库附上网址供下载后上传`,
+        'success',
+      );
+    },
+    onError: (err) => {
+      pushToast(classifyApiError(err).message || '加入文献库失败', 'error');
+    },
+  });
 
   return (
     <div className="rounded-[12px] border border-[#c9dbf3] bg-white p-5 shadow-[var(--shadow-sm)]">
@@ -176,7 +217,57 @@ export function LiteratureGuardCard({
                   )}
                   <div className="mt-1 flex flex-wrap items-center justify-between gap-1 border-t border-[var(--line)] pt-1 text-[10.5px] text-[var(--ink-secondary)]">
                     <span>{vp.match_reason}</span>
-                    <span className="font-medium text-[var(--teal)]">✓ {vp.re_search_method}</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-[var(--teal)]">✓ {vp.re_search_method}</span>
+                      {mode === 'student' && !isLib && (() => {
+                        const directPdf = inferDirectPdfUrl(vp.external_url, vp.doi);
+                        return (
+                          <>
+                            {directPdf ? (
+                              <a
+                                href={directPdf}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 rounded border border-[#b7e4dc] bg-[#f3fbf9] px-1.5 py-0.5 font-semibold text-[var(--teal)] hover:bg-[#e6f7f4]"
+                              >
+                                <Download className="h-2.5 w-2.5" />
+                                下载 PDF
+                              </a>
+                            ) : vp.external_url ? (
+                              <a
+                                href={vp.external_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 rounded border border-[var(--line)] bg-white px-1.5 py-0.5 font-medium text-[var(--ink-secondary)] hover:text-[var(--primary-navy)]"
+                              >
+                                <ExternalLink className="h-2.5 w-2.5" />
+                                来源页
+                              </a>
+                            ) : null}
+                            <button
+                              type="button"
+                              disabled={inlineAddMut.isPending || Boolean(inlineAdded[vp.title])}
+                              onClick={() =>
+                                inlineAddMut.mutate({
+                                  title: vp.title,
+                                  authors: vp.authors,
+                                  year: vp.year,
+                                  venue: vp.venue,
+                                  doi: vp.doi,
+                                  external_url: vp.external_url,
+                                  summary: vp.page_summary_excerpt || vp.match_reason || '科研规划二次复搜核实文献',
+                                  limitation: vp.limitation,
+                                })
+                              }
+                              className="inline-flex items-center gap-0.5 rounded border border-[#93b4dc] bg-[#f4f8fe] px-1.5 py-0.5 font-semibold text-[var(--primary-navy)] hover:bg-[#e8f1fd] disabled:opacity-50"
+                            >
+                              <Plus className="h-2.5 w-2.5" />
+                              {inlineAdded[vp.title] ? '已入文献库' : '添加至文献库'}
+                            </button>
+                          </>
+                        );
+                      })()}
+                    </div>
                   </div>
                 </div>
               );
@@ -208,8 +299,40 @@ export function HiddenPlanningArchiveDialog({
   projectId,
   selectedTopicTitle,
 }: HiddenPlanningArchiveDialogProps) {
+  const queryClient = useQueryClient();
+  const pushToast = useUiStore((s) => s.pushToast);
+  const [addedTitles, setAddedTitles] = useState<Record<string, boolean>>({});
   const syntheses = guard.paper_syntheses ?? [];
   const gaps = guard.research_gaps ?? [];
+
+  const addPaperMut = useMutation({
+    mutationFn: (payload: {
+      title: string;
+      authors?: string;
+      year?: string;
+      venue?: string;
+      doi?: string;
+      external_url?: string;
+      summary?: string;
+      limitation?: string;
+    }) => importPlanningPaperToLibrary(projectId, payload),
+    onSuccess: (res, vars) => {
+      setAddedTitles((prev) => ({ ...prev, [vars.title]: true }));
+      void queryClient.invalidateQueries({ queryKey: qk.papers(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      pushToast(
+        res.already_existed
+          ? `《${vars.title}》已在当前课题文献库中`
+          : res.downloaded_pdf
+            ? `已自动下载《${vars.title}》PDF 原件并加入文献库（${res.paper.code}）`
+            : `已将《${vars.title}》加入文献库（${res.paper.code}）；无法直接拉取 PDF，已在文献库附上网址供下载后上传`,
+        'success',
+      );
+    },
+    onError: (err) => {
+      pushToast(classifyApiError(err).message || '加入文献库失败', 'error');
+    },
+  });
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -263,9 +386,33 @@ export function HiddenPlanningArchiveDialog({
                   {guard.verified_papers.map((vp) => (
                     <span
                       key={`${vp.ref_id}-${vp.title}`}
-                      className="rounded border border-[#cfe0f5] bg-white px-2 py-0.5 text-[var(--primary-navy)]"
+                      className="inline-flex items-center gap-1.5 rounded border border-[#cfe0f5] bg-white px-2 py-0.5 text-[var(--primary-navy)]"
                     >
-                      [{vp.ref_id}] 《{vp.title}》({vp.year})
+                      <span>
+                        [{vp.ref_id}] 《{vp.title}》({vp.year})
+                      </span>
+                      {vp.source_type === 'keyword_search' && (
+                        <button
+                          type="button"
+                          disabled={addPaperMut.isPending || Boolean(addedTitles[vp.title])}
+                          onClick={() =>
+                            addPaperMut.mutate({
+                              title: vp.title,
+                              authors: vp.authors,
+                              year: vp.year,
+                              venue: vp.venue,
+                              doi: vp.doi,
+                              external_url: vp.external_url,
+                              summary: vp.limitation || '科研规划二次复搜核实文献',
+                              limitation: vp.limitation,
+                            })
+                          }
+                          className="inline-flex items-center gap-0.5 rounded bg-[var(--primary-soft)] px-1.5 py-0.2 font-semibold text-[var(--primary-navy)] hover:bg-[#dce8f8] disabled:opacity-50"
+                        >
+                          <Plus className="h-2.5 w-2.5" />
+                          {addedTitles[vp.title] ? '已入库' : '加入文献库'}
+                        </button>
+                      )}
                     </span>
                   ))}
                 </div>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,7 +26,7 @@ const (
 	defaultGitHubBaseURL   = "https://api.github.com/search/repositories"
 	defaultOnlineLimit     = 6
 	defaultOnlineTTL       = 30 * time.Minute
-	defaultOnlineTime      = 5 * time.Second
+	defaultOnlineTime      = 12 * time.Second
 	maxOnlineCacheSize     = 64
 	academicUserAgent      = "ResearchAI-AcademicRecommender/1.0"
 )
@@ -64,9 +65,23 @@ type OnlineAcademicConfig struct {
 	QueryTranslator       AcademicQueryTranslator
 }
 
+type AcademicSourceDiagnostic struct {
+	Source    string `json:"source"`
+	Status    string `json:"status"` // ok | rate_limited | timeout | error
+	Count     int    `json:"count"`
+	LatencyMS int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
+}
+
 // OnlineAcademicConfigFromEnv reads optional online recommendation settings from environment variables.
 // When REC_ONLINE_SOURCES is unset or "off"/"none", online fetching stays disabled for offline/CI determinism.
 func OnlineAcademicConfigFromEnv() OnlineAcademicConfig {
+	return OnlineAcademicConfigFromEnvWithLiveDefault(false)
+}
+
+// OnlineAcademicConfigFromEnvWithLiveDefault enables default academic sources when liveDefault is true
+// and REC_ONLINE_SOURCES is not explicitly set to off/none/false/0.
+func OnlineAcademicConfigFromEnvWithLiveDefault(liveDefault bool) OnlineAcademicConfig {
 	cfg := OnlineAcademicConfig{
 		ArXivBaseURL:    defaultArXivBaseURL,
 		S2BaseURL:       defaultS2BaseURL,
@@ -83,6 +98,9 @@ func OnlineAcademicConfigFromEnv() OnlineAcademicConfig {
 	}
 
 	rawSources := strings.ToLower(strings.TrimSpace(os.Getenv("REC_ONLINE_SOURCES")))
+	if rawSources == "" && liveDefault {
+		rawSources = "arxiv,openalex,s2,github"
+	}
 	if rawSources != "" && rawSources != "off" && rawSources != "none" && rawSources != "false" && rawSources != "0" {
 		for _, part := range strings.Split(rawSources, ",") {
 			switch strings.TrimSpace(part) {
@@ -122,8 +140,8 @@ func OnlineAcademicConfigFromEnv() OnlineAcademicConfig {
 			if sec < 1 {
 				sec = 1
 			}
-			if sec > 15 {
-				sec = 15
+			if sec > 30 {
+				sec = 30
 			}
 			cfg.Timeout = time.Duration(sec) * time.Second
 		}
@@ -158,8 +176,18 @@ type OnlineAcademicFetcher struct {
 	cfg    OnlineAcademicConfig
 	client *http.Client
 
-	mu    sync.RWMutex
-	cache map[string]onlineCacheEntry
+	mu        sync.RWMutex
+	cache     map[string]onlineCacheEntry
+	lastDiags []AcademicSourceDiagnostic
+}
+
+func (f *OnlineAcademicFetcher) LastDiagnostics() []AcademicSourceDiagnostic {
+	if f == nil {
+		return nil
+	}
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return append([]AcademicSourceDiagnostic(nil), f.lastDiags...)
 }
 
 // NewOnlineAcademicFetcher constructs an OnlineAcademicFetcher with safe timeouts and optional dedicated proxy.
@@ -278,8 +306,37 @@ var academicNoiseWords = map[string]bool{
 	"proj": true, "demo": true, "test": true, "task": true, "note": true,
 	"paper": true, "gpu": true, "rtx": true, "cpu": true, "ram": true,
 	"vram": true, "gb": true, "mb": true, "ms": true, "sec": true,
-	"v1": true, "v2": true, "e01": true, "e02": true, "e03": true,
-	"pdf": true, "api": true, "http": true, "https": true, "json": true,
+	"fp16": true, "fp32": true, "bf16": true, "int8": true, "int4": true,
+	"p50": true, "p90": true, "p95": true, "p99": true, "qps": true, "tps": true,
+	"v1": true, "v2": true, "v3": true, "v4": true,
+	"e01": true, "e02": true, "e03": true, "e04": true, "e05": true, "e06": true,
+	"m01": true, "m02": true, "s01": true, "s02": true, "t01": true, "t02": true, "f01": true,
+	"pdf": true, "api": true, "http": true, "https": true, "json": true, "csv": true, "xlsx": true,
+}
+
+func isMetricOrCodeNoiseToken(word string) bool {
+	if word == "" {
+		return true
+	}
+	// Reject numeric-unit tokens like 80ms, 385ms, 24gb, 16gb, 100k, top10, top-30.
+	if word[0] >= '0' && word[0] <= '9' {
+		for _, suf := range []string{"ms", "gb", "mb", "kb", "tb", "hz", "fps", "bit"} {
+			if strings.HasSuffix(word, suf) {
+				return true
+			}
+		}
+	}
+	if len(word) == 3 && (word[0] == 'e' || word[0] == 'm' || word[0] == 's' || word[0] == 't' || word[0] == 'f' || word[0] == 'q') &&
+		word[1] >= '0' && word[1] <= '9' && word[2] >= '0' && word[2] <= '9' {
+		return true
+	}
+	if strings.HasPrefix(word, "top-") || strings.HasPrefix(word, "top") && len(word) <= 6 {
+		rest := strings.TrimPrefix(strings.TrimPrefix(word, "top-"), "top")
+		if rest != "" && rest[0] >= '0' && rest[0] <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 // BuildAcademicQuery derives English search phrases and cross-lingual ranking terms from a ProjectProfile.
@@ -379,7 +436,7 @@ func extractEnglishAcademicTokens(lower string) []string {
 					break
 				}
 			}
-			if hasAlpha && len(word) >= 3 && !englishStopwords[word] && !academicNoiseWords[word] && !seen[word] {
+			if hasAlpha && len(word) >= 3 && !englishStopwords[word] && !academicNoiseWords[word] && !isMetricOrCodeNoiseToken(word) && !seen[word] {
 				seen[word] = true
 				out = append(out, word)
 			}
@@ -432,13 +489,25 @@ func (f *OnlineAcademicFetcher) fetch(ctx context.Context, profile ProjectProfil
 	// Fast zero-cost path: extract English tokens & built-in Chinese->English academic concepts first.
 	q := BuildAcademicQuery(profile, nil)
 	// Fallback for niche pure-Chinese domains not covered by the static dictionary.
+	translatorTried := false
 	if q.SearchQuery == "" && f.cfg.QueryTranslator != nil {
+		translatorTried = true
 		extraTerms := f.cfg.QueryTranslator(ctx, profile)
 		if len(extraTerms) > 0 {
 			q = BuildAcademicQuery(profile, extraTerms)
 		}
 	}
 	if q.SearchQuery == "" {
+		if translatorTried {
+			f.mu.Lock()
+			f.lastDiags = []AcademicSourceDiagnostic{{
+				Source: "query_translator",
+				Status: "error",
+				Error:  "检索词翻译未返回有效英文学术短语",
+			}}
+			f.mu.Unlock()
+			return nil, q.EnglishTerms, fmt.Errorf("academic query translation failed")
+		}
 		return nil, q.EnglishTerms, nil
 	}
 
@@ -461,6 +530,8 @@ func (f *OnlineAcademicFetcher) fetch(ctx context.Context, profile ProjectProfil
 
 	var (
 		wg          sync.WaitGroup
+		diagMu      sync.Mutex
+		diags       []AcademicSourceDiagnostic
 		arxiv       []RecommendationFixture
 		arxivCross  []RecommendationFixture
 		s2Items     []RecommendationFixture
@@ -468,12 +539,40 @@ func (f *OnlineAcademicFetcher) fetch(ctx context.Context, profile ProjectProfil
 		githubRes   []RecommendationFixture
 		succeeded   atomic.Bool
 	)
+	recordDiag := func(source string, started time.Time, count int, err error) {
+		status := "ok"
+		errMsg := ""
+		if err != nil {
+			errMsg = err.Error()
+			lower := strings.ToLower(errMsg)
+			switch {
+			case strings.Contains(lower, "429") || strings.Contains(lower, "rate") || strings.Contains(lower, "403"):
+				status = "rate_limited"
+			case errors.Is(err, context.DeadlineExceeded) || strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline"):
+				status = "timeout"
+			default:
+				status = "error"
+			}
+		}
+		diagMu.Lock()
+		diags = append(diags, AcademicSourceDiagnostic{
+			Source:    source,
+			Status:    status,
+			Count:     count,
+			LatencyMS: time.Since(started).Milliseconds(),
+			Error:     errMsg,
+		})
+		diagMu.Unlock()
+	}
 
 	if f.cfg.EnableArXiv {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if res, err := f.fetchArXiv(reqCtx, q, now); err == nil {
+			st := time.Now()
+			res, err := f.fetchArXiv(reqCtx, q, now)
+			recordDiag("arxiv", st, len(res), err)
+			if err == nil {
 				arxiv = res
 				succeeded.Store(true)
 			}
@@ -483,7 +582,9 @@ func (f *OnlineAcademicFetcher) fetch(ctx context.Context, profile ProjectProfil
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					if res, err := f.queryArXivExpr(reqCtx, crossExpr, q, now); err == nil {
+					st := time.Now()
+					res, err := f.queryArXivExpr(reqCtx, crossExpr, q, now)
+					if err == nil {
 						for i := range res {
 							res[i].IsCrossDomain = true
 							res[i].RecType = "similar"
@@ -494,6 +595,7 @@ func (f *OnlineAcademicFetcher) fetch(ctx context.Context, profile ProjectProfil
 						arxivCross = res
 						succeeded.Store(true)
 					}
+					recordDiag("arxiv_cross_domain", st, len(res), err)
 				}()
 			}
 		}
@@ -502,7 +604,10 @@ func (f *OnlineAcademicFetcher) fetch(ctx context.Context, profile ProjectProfil
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if res, err := f.fetchSemanticScholar(reqCtx, q, now); err == nil {
+			st := time.Now()
+			res, err := f.fetchSemanticScholar(reqCtx, q, now)
+			recordDiag("semantic_scholar", st, len(res), err)
+			if err == nil {
 				s2Items = res
 				succeeded.Store(true)
 			}
@@ -512,7 +617,10 @@ func (f *OnlineAcademicFetcher) fetch(ctx context.Context, profile ProjectProfil
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if res, err := f.fetchOpenAlex(reqCtx, q, now); err == nil {
+			st := time.Now()
+			res, err := f.fetchOpenAlex(reqCtx, q, now)
+			recordDiag("openalex", st, len(res), err)
+			if err == nil {
 				openAlexRes = res
 				succeeded.Store(true)
 			}
@@ -522,13 +630,20 @@ func (f *OnlineAcademicFetcher) fetch(ctx context.Context, profile ProjectProfil
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if res, err := f.fetchGitHubTutorials(reqCtx, q, now); err == nil {
+			st := time.Now()
+			res, err := f.fetchGitHubTutorials(reqCtx, q, now)
+			recordDiag("github", st, len(res), err)
+			if err == nil {
 				githubRes = res
 				succeeded.Store(true)
 			}
 		}()
 	}
 	wg.Wait()
+
+	f.mu.Lock()
+	f.lastDiags = append([]AcademicSourceDiagnostic(nil), diags...)
+	f.mu.Unlock()
 
 	// Prefer peer-reviewed metadata (Semantic Scholar, OpenAlex) over preprints (arXiv), then append GitHub tutorials.
 	primaryPeers := append(append([]RecommendationFixture(nil), s2Items...), openAlexRes...)

@@ -18,31 +18,33 @@ import (
 
 // AnnotationDTO 与前端 domain.ts 中的 AnnotationItem 字段完全对齐。
 type AnnotationDTO struct {
-	ID        string `json:"id"`
-	ProjectID string `json:"project_id"`
-	PaperID   string `json:"paper_id"`
-	PaperCode string `json:"paper_code"`
-	PageNo    int    `json:"page_no"`
-	Quote     string `json:"quote"`
-	Comment   string `json:"comment"`
-	TaskRef   string `json:"task_ref"`
-	CreatedAt string `json:"created_at"`
+	ID            string `json:"id"`
+	ProjectID     string `json:"project_id"`
+	PaperID       string `json:"paper_id"`
+	PaperCode     string `json:"paper_code"`
+	PageNo        int    `json:"page_no"`
+	Quote         string `json:"quote"`
+	Comment       string `json:"comment"`
+	TaskRef       string `json:"task_ref"`
+	CreatedAt     string `json:"created_at"`
+	SourceRemoved bool   `json:"source_removed,omitempty"`
 }
 
 // NoteDTO 与前端 domain.ts 中的 NoteItem 字段完全对齐。
 type NoteDTO struct {
-	ID          string   `json:"id"`
-	ProjectID   string   `json:"project_id"`
-	NoteType    string   `json:"note_type"`
-	Title       string   `json:"title"`
-	TaskRef     string   `json:"task_ref"`
-	PaperRefs   []string `json:"paper_refs"`
-	Goal        string   `json:"goal"`
-	Setup       string   `json:"setup"`
-	Observation string   `json:"observation"`
-	NextStep    string   `json:"next_step"`
-	IsPrivate   bool     `json:"is_private"`
-	UpdatedAt   string   `json:"updated_at"`
+	ID               string   `json:"id"`
+	ProjectID        string   `json:"project_id"`
+	NoteType         string   `json:"note_type"`
+	Title            string   `json:"title"`
+	TaskRef          string   `json:"task_ref"`
+	PaperRefs        []string `json:"paper_refs"`
+	RemovedPaperRefs []string `json:"removed_paper_refs,omitempty"`
+	Goal             string   `json:"goal"`
+	Setup            string   `json:"setup"`
+	Observation      string   `json:"observation"`
+	NextStep         string   `json:"next_step"`
+	IsPrivate        bool     `json:"is_private"`
+	UpdatedAt        string   `json:"updated_at"`
 }
 
 type CreateAnnotationInput struct {
@@ -98,23 +100,26 @@ func NewNoteService(db *gorm.DB, ev EvidenceService) *NoteSvc {
 	return &NoteSvc{DB: db, Evidence: ev}
 }
 
+const annotationPaperRemovedSQL = "CASE WHEN p.id IS NULL OR p.parse_status IN ('deleting','deleted') THEN TRUE ELSE FALSE END"
+
 // ListAnnotations 查询本课题阅读批注，可选按 paper_id 过滤，保留已删文献的历史批注与原论文代号。
 func (s *NoteSvc) ListAnnotations(ctx context.Context, projectID, paperID string) ([]AnnotationDTO, error) {
 	type annRow struct {
-		ID        string
-		ProjectID string
-		PaperID   string
-		PaperCode string
-		PageNo    int
-		Quote     string
-		Comment   string
-		TaskRef   string
-		CreatedAt string
+		ID            string
+		ProjectID     string
+		PaperID       string
+		PaperCode     string
+		PageNo        int
+		Quote         string
+		Comment       string
+		TaskRef       string
+		CreatedAt     string
+		SourceRemoved bool
 	}
 	q := s.DB.WithContext(ctx).
 		Table("annotations AS a").
 		Joins("LEFT JOIN papers p ON p.project_id = a.project_id AND p.id = a.paper_id").
-		Select("a.id, a.project_id, a.paper_id, COALESCE(p.code, '') AS paper_code, a.page_no, a.quote, a.comment, a.task_ref, a.created_at").
+		Select("a.id, a.project_id, a.paper_id, COALESCE(p.code, '') AS paper_code, a.page_no, a.quote, a.comment, a.task_ref, a.created_at, "+annotationPaperRemovedSQL+" AS source_removed").
 		Where("a.project_id = ?", projectID)
 	if strings.TrimSpace(paperID) != "" {
 		q = q.Where("a.paper_id = ?", strings.TrimSpace(paperID))
@@ -126,15 +131,16 @@ func (s *NoteSvc) ListAnnotations(ctx context.Context, projectID, paperID string
 	out := make([]AnnotationDTO, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, AnnotationDTO{
-			ID:        r.ID,
-			ProjectID: r.ProjectID,
-			PaperID:   r.PaperID,
-			PaperCode: r.PaperCode,
-			PageNo:    r.PageNo,
-			Quote:     r.Quote,
-			Comment:   r.Comment,
-			TaskRef:   r.TaskRef,
-			CreatedAt: r.CreatedAt,
+			ID:            r.ID,
+			ProjectID:     r.ProjectID,
+			PaperID:       r.PaperID,
+			PaperCode:     r.PaperCode,
+			PageNo:        r.PageNo,
+			Quote:         r.Quote,
+			Comment:       r.Comment,
+			TaskRef:       r.TaskRef,
+			CreatedAt:     r.CreatedAt,
+			SourceRemoved: r.SourceRemoved,
 		})
 	}
 	return out, nil
@@ -252,24 +258,24 @@ func (s *NoteSvc) UpdateAnnotation(ctx context.Context, projectID, annotationID 
 		}
 	}
 
-	var paperCode string
-	_ = s.DB.WithContext(ctx).
-		Table("papers").
-		Select("code").
-		Where("project_id = ? AND id = ?", projectID, ann.PaperID).
-		Limit(1).
-		Scan(&paperCode).Error
+	var paper model.Paper
+	err = s.DB.WithContext(ctx).Scopes(model.ScopeByProject(projectID)).
+		Select("code", "parse_status").Where("id = ?", ann.PaperID).Take(&paper).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return AnnotationDTO{}, err
+	}
 
 	return AnnotationDTO{
-		ID:        ann.ID,
-		ProjectID: ann.ProjectID,
-		PaperID:   ann.PaperID,
-		PaperCode: paperCode,
-		PageNo:    ann.PageNo,
-		Quote:     ann.Quote,
-		Comment:   ann.Comment,
-		TaskRef:   ann.TaskRef,
-		CreatedAt: ann.CreatedAt,
+		ID:            ann.ID,
+		ProjectID:     ann.ProjectID,
+		PaperID:       ann.PaperID,
+		PaperCode:     paper.Code,
+		SourceRemoved: errors.Is(err, gorm.ErrRecordNotFound) || paper.ParseStatus == "deleted" || paper.ParseStatus == "deleting",
+		PageNo:        ann.PageNo,
+		Quote:         ann.Quote,
+		Comment:       ann.Comment,
+		TaskRef:       ann.TaskRef,
+		CreatedAt:     ann.CreatedAt,
 	}, nil
 }
 
@@ -298,8 +304,12 @@ func (s *NoteSvc) ListNotes(ctx context.Context, projectID string) ([]NoteDTO, e
 		return nil, err
 	}
 	out := make([]NoteDTO, 0, len(items))
+	removed, err := s.removedNotePapers(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
 	for _, n := range items {
-		out = append(out, toNoteDTO(n))
+		out = append(out, toNoteDTO(n, removed))
 	}
 	return out, nil
 }
@@ -317,7 +327,7 @@ func (s *NoteSvc) GetNote(ctx context.Context, projectID, noteID string) (NoteDT
 	if err != nil {
 		return NoteDTO{}, err
 	}
-	return toNoteDTO(note), nil
+	return s.noteWithRemovedSources(ctx, note)
 }
 
 // CreateNote 创建结构化研究笔记（默认 is_private=true），校验 paper_refs 中可识别引用归属本课题。
@@ -356,7 +366,7 @@ func (s *NoteSvc) CreateNote(ctx context.Context, projectID string, in CreateNot
 	if err := s.DB.WithContext(ctx).Create(&note).Error; err != nil {
 		return NoteDTO{}, err
 	}
-	return toNoteDTO(note), nil
+	return s.noteWithRemovedSources(ctx, note)
 }
 
 // UpdateNote 局部更新研究笔记内容，始终保持 is_private=true。
@@ -403,7 +413,21 @@ func (s *NoteSvc) UpdateNote(ctx context.Context, projectID, noteID string, in U
 	}
 	if in.PaperRefs != nil {
 		refs := cleanStringSlice(*in.PaperRefs)
-		if err := s.validateNoteRefs(ctx, projectID, refs); err != nil {
+		// A saved historical reference is allowed to remain during an edit;
+		// only new values must pass the live, project-scoped validation.
+		var priorRefs []string
+		_ = json.Unmarshal([]byte(note.PaperRefsJSON), &priorRefs)
+		prior := make(map[string]bool, len(priorRefs))
+		for _, ref := range priorRefs {
+			prior[strings.TrimSpace(ref)] = true
+		}
+		var additions []string
+		for _, ref := range refs {
+			if !prior[ref] {
+				additions = append(additions, ref)
+			}
+		}
+		if err := s.validateNoteRefs(ctx, projectID, additions); err != nil {
 			return NoteDTO{}, err
 		}
 		encoded := mustMarshalJSON(refs)
@@ -434,7 +458,7 @@ func (s *NoteSvc) UpdateNote(ctx context.Context, projectID, noteID string, in U
 		Updates(updates).Error; err != nil {
 		return NoteDTO{}, err
 	}
-	return toNoteDTO(note), nil
+	return s.noteWithRemovedSources(ctx, note)
 }
 
 // Search 向后兼容的文本检索签名，返回命中的摘要条目。
@@ -472,17 +496,18 @@ func (s *NoteSvc) SearchStructured(ctx context.Context, projectID, query string,
 
 	if wantAnn {
 		type annRow struct {
-			ID        string
-			PaperID   string
-			PaperCode string
-			PageNo    int
-			Quote     string
-			Comment   string
+			ID            string
+			PaperID       string
+			PaperCode     string
+			PageNo        int
+			Quote         string
+			Comment       string
+			SourceRemoved bool
 		}
 		stmt := s.DB.WithContext(ctx).
 			Table("annotations AS a").
 			Joins("LEFT JOIN papers p ON p.project_id = a.project_id AND p.id = a.paper_id").
-			Select("a.id, a.paper_id, COALESCE(p.code, '') AS paper_code, a.page_no, a.quote, a.comment").
+			Select("a.id, a.paper_id, COALESCE(p.code, '') AS paper_code, a.page_no, a.quote, a.comment, "+annotationPaperRemovedSQL+" AS source_removed").
 			Where("a.project_id = ?", projectID)
 		if q != "" {
 			stmt = stmt.Where("LOWER(a.comment) LIKE ? OR LOWER(a.quote) LIKE ? OR LOWER(a.task_ref) LIKE ?", likePattern, likePattern, likePattern)
@@ -497,12 +522,13 @@ func (s *NoteSvc) SearchStructured(ctx context.Context, projectID, query string,
 				label = r.PaperID
 			}
 			hits = append(hits, SearchHit{
-				ID:       "hit-ann-" + r.ID,
-				Layer:    "annotation",
-				TargetID: r.PaperID,
-				Label:    fmt.Sprintf("%s p.%d", label, r.PageNo),
-				PageNo:   r.PageNo,
-				Excerpt:  clipRunes(r.Comment, 80),
+				ID:            "hit-ann-" + r.ID,
+				Layer:         "annotation",
+				TargetID:      r.PaperID,
+				Label:         fmt.Sprintf("%s p.%d", label, r.PageNo),
+				PageNo:        r.PageNo,
+				Excerpt:       clipRunes(r.Comment, 80),
+				SourceRemoved: r.SourceRemoved,
 			})
 		}
 	}
@@ -538,6 +564,21 @@ func (s *NoteSvc) SearchStructured(ctx context.Context, projectID, query string,
 	}
 
 	return hits, nil
+}
+
+func (s *NoteSvc) DeleteNote(ctx context.Context, projectID, noteID string) error {
+	id := strings.TrimSpace(noteID)
+	if id == "" {
+		return BadRequest("note_id 不能为空")
+	}
+	res := s.DB.WithContext(ctx).Scopes(model.ScopeByProject(projectID)).Where("id = ?", id).Delete(&model.Note{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return NotFound("找不到已授权的研究笔记")
+	}
+	return nil
 }
 
 func deterministicQANoteID(projectID, messageID string) string {
@@ -823,7 +864,7 @@ func expandPaperCodeShorthand(ref string) []string {
 	return out
 }
 
-func toNoteDTO(n model.Note) NoteDTO {
+func toNoteDTO(n model.Note, removed removedNotePaperSet) NoteDTO {
 	refs := []string{}
 	if strings.TrimSpace(n.PaperRefsJSON) != "" {
 		_ = json.Unmarshal([]byte(n.PaperRefsJSON), &refs)
@@ -832,18 +873,19 @@ func toNoteDTO(n model.Note) NoteDTO {
 		refs = []string{}
 	}
 	return NoteDTO{
-		ID:          n.ID,
-		ProjectID:   n.ProjectID,
-		NoteType:    n.NoteType,
-		Title:       n.Title,
-		TaskRef:     n.TaskRef,
-		PaperRefs:   refs,
-		Goal:        n.Goal,
-		Setup:       n.Setup,
-		Observation: n.Observation,
-		NextStep:    n.NextStep,
-		IsPrivate:   n.IsPrivate,
-		UpdatedAt:   n.UpdatedAt,
+		ID:               n.ID,
+		ProjectID:        n.ProjectID,
+		NoteType:         n.NoteType,
+		Title:            n.Title,
+		TaskRef:          n.TaskRef,
+		PaperRefs:        refs,
+		RemovedPaperRefs: removed.forNote(n, refs),
+		Goal:             n.Goal,
+		Setup:            n.Setup,
+		Observation:      n.Observation,
+		NextStep:         n.NextStep,
+		IsPrivate:        n.IsPrivate,
+		UpdatedAt:        n.UpdatedAt,
 	}
 }
 

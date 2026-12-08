@@ -117,7 +117,7 @@
       "method": "POST",
       "path": "/api/v1/projects/:id/papers/:pid/reparse",
       "status": 202,
-      "data": "PaperItem with parse_status=pending; published index_version is preserved"
+      "data": "PaperItem with parse_status=pending; existing readable pages and the last published remote index remain available"
     },
     "delete": {
       "method": "DELETE",
@@ -126,8 +126,11 @@
       "data": {
         "status": "deleting"
       },
-      "idempotent": true
+      "idempotent": true,
+      "retention": "Delete the original and derived index, not user notes, saved excerpts, or annotations. Historical references to removed sources are marked unavailable."
     },
+    "automatic_pdf": "Auto-download only from approved public publisher PDF endpoints, including redirects; other source links remain available for manual upload.",
+    "local_index": "Local fallback may publish readable pages separately from the last confirmed remote index. Rebuild the remote index before switching and pruning its prior version.",
     "search": {
       "method": "GET",
       "path": "/api/v1/projects/:id/search",
@@ -190,7 +193,7 @@
       "pages_per_paper": "integer 1..10, default 3"
     },
     "excerpt_max_chars": 1200,
-    "read_policy": "SQL published index_version>0; exclude deleting, deleted and is_sample; a published version remains available during reparse or after a failed reparse; no RAG call",
+    "read_policy": "Published remote or locally parsed SQL pages; exclude deleting, deleted and is_sample. A readable version remains available during or after a failed reparse; no RAG call.",
     "success": {
       "code": 0,
       "message": "ok",
@@ -246,13 +249,17 @@
       }
     }
   },
+  "mentor_schedule_sharing": {
+    "publish": "POST /api/v1/projects/:id/mentor-sync publishes an immutable schedule snapshot only with sync_schedule=true. Sharing files does not publish the schedule.",
+    "read": "GET /api/v1/projects/:id/mentor/experiments returns only explicitly shared schedule releases and diffs between them. Independently shared files may appear in shared_stage_files without unrelated stage information."
+  },
   "paper_tags": {
     "fields": {
       "tags": "string[]; up to 6 automatically extracted content keywords; always an array",
       "tags_ready": "boolean; false until text is parsed/tagged; true with [] means no reliable keywords were found"
     },
     "generation": "Local deterministic keyword extraction from published page text: author keywords first, then recognized scientific concepts and repeated English terms. The title only boosts concepts also present in the body. No external model or API key is required.",
-    "lifecycle": "New parse results publish tags atomically with pages/index_version. Existing published papers are backfilled from SQL page text by the worker; failed reparses keep the old published tags. Manual category is preserved.",
+    "lifecycle": "New parse results publish tags atomically with readable pages. Existing published papers are backfilled from SQL page text by the worker; failed reparses keep the old published tags. Manual category is preserved.",
     "scope": "Tags are returned in paper list/detail/pages and planning-materials.paper; no private storage paths are exposed."
   }
 }

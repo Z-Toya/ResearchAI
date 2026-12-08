@@ -91,3 +91,27 @@ func (a *API) confirmFeedback(c *gin.Context) {
 	}
 	response.OK(c, out)
 }
+
+func (a *API) addMentorStudent(c *gin.Context) {
+	var body service.AddMentorStudentInput
+	if err := c.ShouldBindJSON(&body); err != nil {
+		bad(c)
+		return
+	}
+	u := middleware.Identity(c)
+	out, err := a.mentorSvc().AddMentorStudent(c.Request.Context(), u.ID, body)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.Send(c, 201, 0, "ok", out)
+}
+
+func (a *API) removeMentorStudent(c *gin.Context) {
+	u := middleware.Identity(c)
+	if err := a.mentorSvc().RemoveMentorStudent(c.Request.Context(), u.ID, c.Param("sid")); err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.OK(c, gin.H{"removed": true})
+}

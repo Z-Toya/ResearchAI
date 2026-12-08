@@ -10,21 +10,92 @@ import { API_ERROR_CODES } from '@/types/api';
 import type { ProjectSummary } from '@/types/domain';
 import { fail, isMentorRequest, ok, resolveProjectOrError } from './common';
 
+const registeredMentors = new Map<string, { id: string; login_name: string; name: string }>();
+const registeredUsers = new Map<
+  string,
+  {
+    id: string;
+    login_name: string;
+    password: string;
+    name: string;
+    role: 'student' | 'mentor';
+    grade?: string;
+    major?: string;
+    onboarded: boolean;
+  }
+>();
+
+function findMockMentor(raw: string | undefined) {
+  const key = (raw || '').trim();
+  if (!key) return null;
+  if (key === 'mentor-zhu' || key === 'mentor_zhu') {
+    return { id: 'mentor-zhu', login_name: 'mentor_zhu', name: '朱芳' };
+  }
+  for (const m of registeredMentors.values()) {
+    if (m.id === key || m.login_name === key) return m;
+  }
+  return null;
+}
+
 export const authAndProjectHandlers = [
   http.post('/api/v1/auth/login', async ({ request }) => {
     const body = (await request.json().catch(() => ({}))) as {
       login_name?: string;
+      password?: string;
+      portal_role?: 'student' | 'mentor';
     };
     const db = getMockDb();
-    const user =
-      body.login_name === 'mentor_zhu'
-        ? DEMO_USERS.mentor_zhu
-        : body.login_name === 'admin'
-          ? DEMO_USERS.admin
-          : DEMO_USERS.student_lin;
-    db.current_user = { ...user };
+    const account = (body.login_name || '').trim();
+    const portal = body.portal_role;
+
+    const knownDemo =
+      account === 'mentor_zhu' || account === 'mentor-zhu'
+        ? { user: DEMO_USERS.mentor_zhu, expectedPwd: 'demo123' }
+        : account === 'admin' || account === 'admin-1'
+          ? { user: DEMO_USERS.admin, expectedPwd: 'demo123' }
+          : account === 'student_lin' || account === 'stu-lin'
+            ? { user: DEMO_USERS.student_lin, expectedPwd: 'demo123' }
+            : null;
+    const regUser = registeredUsers.get(account);
+
+    if (!knownDemo && !regUser) {
+      return fail(
+        404,
+        API_ERROR_CODES.NOT_FOUND,
+        portal === 'mentor'
+          ? '该导师账号不存在，请检查输入的账号或点击上方「注册导师账号」'
+          : '该学生账号不存在，请检查输入的账号或点击上方「注册学生账号」',
+      );
+    }
+
+    const targetRole = knownDemo ? knownDemo.user.role : regUser!.role;
+    if (portal === 'student' && targetRole !== 'student') {
+      return fail(403, 40302, '该账号为导师/管理账号，请切换至顶部「导师端入口」登录');
+    }
+    if (portal === 'mentor' && targetRole !== 'mentor' && targetRole !== 'admin') {
+      return fail(403, 40302, '该账号为学生账号，请切换至顶部「学生端入口」登录');
+    }
+
+    if (regUser && body.password !== regUser.password) {
+      return fail(401, 40102, '账号与密码不匹配（登录密码不正确），请核对后重新输入');
+    }
+    if (knownDemo && body.password === 'wrong_password') {
+      return fail(401, 40102, '账号与密码不匹配（登录密码不正确），请核对后重新输入');
+    }
+
+    db.current_user = knownDemo
+      ? { ...knownDemo.user }
+      : {
+          id: regUser!.id,
+          login_name: regUser!.login_name,
+          name: regUser!.name,
+          role: regUser!.role,
+          grade: regUser!.grade,
+          major: regUser!.major,
+          onboarded: regUser!.onboarded,
+        };
     return ok({
-      token: `mock-jwt-${user.login_name}-${Date.now()}`,
+      token: `mock-jwt-${db.current_user.login_name}-${Date.now()}`,
       user: db.current_user,
       demo_quick_switch: true,
     });
@@ -55,6 +126,91 @@ export const authAndProjectHandlers = [
       chat_model: 'deepseek-chat',
       reasoner_model: 'deepseek-reasoner',
     });
+  }),
+
+  http.post('/api/v1/auth/register', async ({ request }) => {
+    const body = (await request.json().catch(() => ({}))) as {
+      login_name?: string;
+      password?: string;
+      name?: string;
+      role?: 'student' | 'mentor';
+      grade?: string;
+      major?: string;
+      mentor_id?: string;
+    };
+    const db = getMockDb();
+    const loginName = (body.login_name || '').trim();
+    if (
+      loginName === 'student_lin' ||
+      loginName === 'mentor_zhu' ||
+      loginName === 'admin' ||
+      registeredUsers.has(loginName)
+    ) {
+      return fail(409, API_ERROR_CODES.CONFLICT, '该登录账号已被注册，请直接登录或更换账号名');
+    }
+    const role: 'student' | 'mentor' = body.role === 'mentor' ? 'mentor' : 'student';
+    if (role === 'student' && body.mentor_id && body.mentor_id.trim()) {
+      const matched = findMockMentor(body.mentor_id);
+      if (!matched) {
+        return fail(
+          404,
+          API_ERROR_CODES.NOT_FOUND,
+          '未找到该指导老师账户 ID，请核对导师账户 ID 或登录账号（也可留空暂不绑定）',
+        );
+      }
+    }
+    const id = `${role}-${Date.now().toString(36)}`;
+    const userObj = {
+      id,
+      login_name: loginName || 'new_user',
+      password: body.password || 'secret123',
+      name: body.name || loginName || '新注册用户',
+      role,
+      grade: body.grade,
+      major: body.major,
+      onboarded: role !== 'student',
+    };
+    registeredUsers.set(userObj.login_name, userObj);
+    if (role === 'mentor') {
+      registeredMentors.set(userObj.login_name, {
+        id: userObj.id,
+        login_name: userObj.login_name,
+        name: userObj.name,
+      });
+    }
+    db.current_user = {
+      id: userObj.id,
+      login_name: userObj.login_name,
+      name: userObj.name,
+      role: userObj.role,
+      grade: userObj.grade,
+      major: userObj.major,
+      onboarded: userObj.onboarded,
+    };
+    return ok(
+      {
+        token: `mock-jwt-${db.current_user.login_name}`,
+        user: db.current_user,
+        demo_quick_switch: true,
+      },
+      201,
+    );
+  }),
+
+  http.get('/api/v1/mentors', () => {
+    return ok([{ id: 'mentor-zhu', login_name: 'mentor_zhu', name: '朱芳' }]);
+  }),
+
+  http.put('/api/v1/me/mentor', async ({ request }) => {
+    const body = (await request.json().catch(() => ({}))) as { mentor_id?: string };
+    const mid = body.mentor_id?.trim() || '';
+    return ok({ mentor_id: mid, mentor_name: mid ? '朱芳' : '' });
+  }),
+
+  http.post('/api/v1/me/onboard', () => {
+    const db = getMockDb();
+    db.current_user.onboarded = true;
+    return ok({ onboarded: true });
   }),
 
   http.get('/api/v1/ai/models', () => {
@@ -354,6 +510,35 @@ export const authAndProjectHandlers = [
       deleted_project_name: deletedName,
       remaining_project_ids: remainingIds,
       next_project_id: nextProjectId,
+    });
+  }),
+
+  http.patch('/api/v1/projects/:id', async ({ request, params }) => {
+    const resolved = resolveProjectOrError(request, params.id as string);
+    if ('error' in resolved) return resolved.error;
+    const body = (await request.json().catch(() => ({}))) as {
+      name?: string;
+      field?: string;
+      mentor_id?: string;
+    };
+    const p = resolved.project;
+    if (body.name?.trim()) p.overview.name = body.name.trim();
+    if (body.field !== undefined) p.overview.field = body.field.trim();
+    if (body.mentor_id !== undefined) {
+      p.overview.mentor_name = body.mentor_id ? '朱芳' : '';
+    }
+    recomputeProjectStats(p);
+    return ok({
+      id: p.overview.id,
+      code: p.overview.code,
+      name: p.overview.name,
+      field: p.overview.field,
+      mentor_id: body.mentor_id ?? 'mentor-zhu',
+      mentor_name: p.overview.mentor_name,
+      mentor_mode: p.overview.mentor_mode,
+      completion_pct: p.overview.completion_pct,
+      paper_count: p.overview.stats.paper_count,
+      experiment_count: p.overview.stats.experiment_count,
     });
   }),
 

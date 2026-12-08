@@ -8,7 +8,7 @@ import { StatusTag } from '@/components/common/StatusTag';
 import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { useProjectId } from '@/hooks/useProjectId';
 import { deleteAnnotation, listAnnotations } from '@/services/api/annotations';
-import { createNote, listNotes, updateNote } from '@/services/api/notes';
+import { createNote, deleteNote, listNotes, updateNote } from '@/services/api/notes';
 import { listPapers } from '@/services/api/papers';
 import {
   extractErrorMessage,
@@ -55,6 +55,7 @@ export function NotesPage() {
   const [filterType, setFilterType] = useState<NoteFilterType>('all');
   const [searchKeyword, setSearchKeyword] = useState('');
   const [confirmDeleteAnnId, setConfirmDeleteAnnId] = useState<string | null>(null);
+  const [confirmDeleteNoteId, setConfirmDeleteNoteId] = useState<string | null>(null);
 
   const filteredNotes = useMemo(() => {
     const kw = searchKeyword.trim().toLowerCase();
@@ -99,6 +100,7 @@ export function NotesPage() {
     setFilterType('all');
     setSearchKeyword('');
     setConfirmDeleteAnnId(null);
+    setConfirmDeleteNoteId(null);
     setCreateOpen(false);
     setCustomRefInput('');
   }, [projectId]);
@@ -232,6 +234,25 @@ export function NotesPage() {
     },
     onError: (err) => {
       pushToast(extractErrorMessage(err, '删除批注失败'), 'error');
+    },
+  });
+
+  const deleteNoteMut = useMutation({
+    mutationFn: (nid: string) => deleteNote(projectId, nid),
+    onSuccess: (_res, deletedId) => {
+      setConfirmDeleteNoteId(null);
+      void invalidateM4Downstream(queryClient, projectId, ['notes', 'overview']);
+      const remaining = notes.filter((n) => n.id !== deletedId);
+      if (remaining[0]) {
+        navigate(m4Routes.note(projectId, remaining[0].id));
+      } else {
+        navigate(`/student/${projectId}/notes`);
+      }
+      pushToast('已删除该条研究笔记', 'default');
+    },
+    onError: (err) => {
+      setConfirmDeleteNoteId(null);
+      pushToast(extractErrorMessage(err, '删除研究笔记失败'), 'error');
     },
   });
 
@@ -382,16 +403,17 @@ export function NotesPage() {
                   <div
                     key={a.id}
                     onClick={() => {
-                      if (!isConfirmDelete) {
+                      if (!isConfirmDelete && !a.source_removed) {
                         navigate(m4Routes.reader(projectId, a.paper_id, a.page_no, a.id));
                       }
                     }}
-                    className="cursor-pointer rounded-[10px] border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2.5 text-left hover:border-[#93b4dc]"
+                    className={`rounded-[10px] border border-[var(--line)] bg-[var(--surface-subtle)] px-3 py-2.5 text-left ${a.source_removed ? '' : 'cursor-pointer hover:border-[#93b4dc]'}`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
                       <div className="flex flex-wrap items-center gap-1">
                         <StatusTag tone="amber">
                           {a.paper_code || '已移除文献'} p.{a.page_no}
+                          {a.source_removed && ' · 原文不可用'}
                         </StatusTag>
                         {a.task_ref.trim() && <StatusTag>{a.task_ref}</StatusTag>}
                       </div>
@@ -428,6 +450,9 @@ export function NotesPage() {
                         )}
                       </div>
                     </div>
+                    {a.source_removed && a.quote && (
+                      <blockquote className="mt-1.5 text-[11.5px] text-[var(--muted)]">{a.quote}</blockquote>
+                    )}
                     <div className="mt-1.5 text-[11.5px] text-[var(--ink)]">{a.comment}</div>
                   </div>
                 );
@@ -458,6 +483,34 @@ export function NotesPage() {
                 >
                   查看对应实验数据
                 </button>
+                {confirmDeleteNoteId === activeNote.id ? (
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={deleteNoteMut.isPending}
+                      onClick={() => deleteNoteMut.mutate(activeNote.id)}
+                      className="rounded-[6px] bg-[var(--crimson)] px-2.5 py-1 text-[12px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+                    >
+                      {deleteNoteMut.isPending ? '删除中…' : '确认删除'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteNoteId(null)}
+                      className="rounded-[6px] border border-[var(--line-strong)] bg-white px-2 py-1 text-[12px] text-[var(--ink-secondary)]"
+                    >
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteNoteId(activeNote.id)}
+                    className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--line-strong)] bg-white px-2.5 py-1 text-[12px] text-[var(--crimson)] hover:bg-[#fff1f2]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    删除笔记
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={saveMut.isPending}
@@ -573,6 +626,7 @@ export function NotesPage() {
                       className="inline-flex items-center gap-1 rounded-[5px] border border-[#c9dbf3] bg-white px-2 py-0.5 text-[11.5px] font-medium text-[var(--primary-navy)]"
                     >
                       {ref}
+                      {activeNote.removed_paper_refs?.includes(ref) && <span>· 原文不可用</span>}
                       <button
                         type="button"
                         aria-label={`移除引用 ${ref}`}
@@ -585,6 +639,9 @@ export function NotesPage() {
                   ))
                 )}
               </div>
+              {(activeNote.removed_paper_refs ?? []).filter((ref) => !activeNote.paper_refs.includes(ref)).map((ref) => (
+                <p key={ref} className="text-[11.5px] text-[var(--muted)]">正文引用：{ref} · 原文不可用</p>
+              ))}
             </div>
 
             <div className="mb-3.5 grid grid-cols-2 gap-3.5">

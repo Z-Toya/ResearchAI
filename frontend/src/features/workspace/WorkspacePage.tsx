@@ -1,17 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { UserCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StageStepper } from '@/components/common/StageStepper';
 import { StatCard } from '@/components/common/StatCard';
 import { StatusTag } from '@/components/common/StatusTag';
+import { Dialog, DialogContent } from '@/components/ui/Dialog';
 import { useProjectId } from '@/hooks/useProjectId';
 import { confirmFeedback } from '@/services/api/mentor';
-import { getProjectOverview, listProjects } from '@/services/api/projects';
+import { getProjectOverview, listProjects, updateProject } from '@/services/api/projects';
 import { classifyApiError } from '@/services/errorHandler';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
+import { ApiError } from '@/types/api';
 
 export function WorkspacePage() {
   const projectId = useProjectId();
@@ -32,6 +35,39 @@ export function WorkspacePage() {
   const { data: projects = [] } = useQuery({
     queryKey: qk.projects(),
     queryFn: listProjects,
+  });
+
+  const [mentorDialogOpen, setMentorDialogOpen] = useState(false);
+  const [selectedMentorId, setSelectedMentorId] = useState('');
+  const [mentorBindError, setMentorBindError] = useState<string | null>(null);
+
+  const bindMentorMut = useMutation({
+    mutationFn: (nextMentorId: string) =>
+      updateProject(projectId, { mentor_id: nextMentorId.trim() }),
+    onSuccess: (updated) => {
+      setMentorDialogOpen(false);
+      setMentorBindError(null);
+      void queryClient.invalidateQueries({ queryKey: qk.projectOverview(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.projects() });
+      pushToast(
+        updated.mentor_name
+          ? `已将本课题指导老师设置为：${updated.mentor_name}`
+          : '已解除当前课题的指导老师绑定',
+        'success',
+      );
+    },
+    onError: (err) => {
+      if (err instanceof ApiError) {
+        setMentorBindError(err.message || '未找到该指导老师账户 ID，请核对后重试');
+        return;
+      }
+      const action = classifyApiError(err);
+      setMentorBindError(
+        action.kind === 'toast' || action.kind === 'error_state'
+          ? action.message
+          : '设置指导老师失败',
+      );
+    },
   });
 
   useEffect(() => {
@@ -85,8 +121,22 @@ export function WorkspacePage() {
           <h1 className="app-page-title text-[20px] font-bold text-[var(--navy-dark)]">
             {overview.name}
           </h1>
-          <p className="mt-[3px] text-[12.5px] text-[var(--muted)]">
-            {overview.field} · 指导教师：{overview.mentor_name} · 实验环境：{overview.gpu_spec}
+          <p className="mt-[3px] flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--muted)]">
+            <span>
+              {overview.field} · 指导教师：{overview.mentor_name || '暂未选择指导老师'} · 实验环境：{overview.gpu_spec}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const curProj = projects.find((p) => p.id === projectId);
+                setSelectedMentorId(curProj?.mentor_id ?? '');
+                setMentorDialogOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-[5px] border border-[#93b4dc] bg-[#f4f8fe] px-2 py-0.5 text-[11.5px] font-medium text-[var(--primary-navy)] hover:bg-[#e8f1fd]"
+            >
+              <UserCheck className="h-3 w-3" />
+              选择/更换指导老师
+            </button>
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -194,8 +244,8 @@ export function WorkspacePage() {
                                 : t.status === 'in_progress'
                                   ? 'blue'
                                   : t.status === 'refining'
-                                    ? 'amber'
-                                    : 'neutral'
+                                    ? 'red'
+                                    : 'amber'
                             }
                           >
                             {t.status === 'done'
@@ -203,7 +253,7 @@ export function WorkspacePage() {
                               : t.status === 'in_progress'
                                 ? '进行中'
                                 : t.status === 'refining'
-                                  ? '细化中'
+                                  ? '修改细化'
                                   : '待开展'}
                           </StatusTag>
                         </td>
@@ -281,13 +331,9 @@ export function WorkspacePage() {
         <div className="rounded-[12px] border border-[var(--line)] bg-white px-5 py-[18px] shadow-[var(--shadow-sm)]">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-[14.5px] font-bold text-[var(--navy-dark)]">导师指导意见</h2>
-            <button
-              type="button"
-              onClick={() => navigate('/mentor/overview')}
-              className="rounded-[6px] px-2.5 py-1 text-[12px] font-medium text-[var(--primary-navy)] hover:bg-[var(--primary-soft)]"
-            >
-              导师端视图
-            </button>
+            <span className="text-[11.5px] text-[var(--muted)]">
+              {overview.mentor_name ? `来自 ${overview.mentor_name}` : '待绑定指导老师'}
+            </span>
           </div>
 
           {overview.feedbacks.length === 0 ? (
@@ -351,6 +397,72 @@ export function WorkspacePage() {
           )}
         </div>
       </div>
+
+      <Dialog
+        open={mentorDialogOpen}
+        onOpenChange={(open) => {
+          setMentorDialogOpen(open);
+          if (!open) setMentorBindError(null);
+        }}
+      >
+        <DialogContent
+          title="绑定或更换本课题指导老师"
+          description="输入指导老师的账户 ID 或登录账号完成绑定；显式选择上传的排期、成果文件、实验记录与冻结报告才会同步给对应老师。"
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-3 text-[12.5px]">
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                指导老师账户 ID
+              </label>
+              <input
+                aria-label="输入指导老师账户ID"
+                value={selectedMentorId}
+                onChange={(e) => {
+                  setSelectedMentorId(e.target.value);
+                  if (mentorBindError) setMentorBindError(null);
+                }}
+                placeholder="输入导师账户 ID 或登录账号（留空保存将解除绑定）"
+                className={`w-full rounded-[7px] border px-3 py-2 text-[12.5px] outline-none ${
+                  mentorBindError
+                    ? 'border-[#e03131] bg-[#fff9f9]'
+                    : 'border-[var(--line-strong)] focus:border-[var(--primary-navy)]'
+                }`}
+              />
+              {mentorBindError && (
+                <p className="mt-1.5 text-[12px] font-medium text-[#c92a2a]">{mentorBindError}</p>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              {overview.mentor_name && (
+                <button
+                  type="button"
+                  disabled={bindMentorMut.isPending}
+                  onClick={() => bindMentorMut.mutate('')}
+                  className="mr-auto rounded-[7px] border border-[#f1c8c6] bg-[var(--crimson-soft)] px-3 py-1.5 text-[12px] font-medium text-[var(--crimson)]"
+                >
+                  解除绑定
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setMentorDialogOpen(false)}
+                className="rounded-[7px] border border-[var(--line-strong)] bg-white px-3.5 py-1.5 text-[12px]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={bindMentorMut.isPending}
+                onClick={() => bindMentorMut.mutate(selectedMentorId)}
+                className="rounded-[7px] bg-[var(--primary-navy)] px-4 py-1.5 text-[12px] font-semibold text-white hover:bg-[#163a69] disabled:opacity-50"
+              >
+                {bindMentorMut.isPending ? '保存中…' : '确认绑定'}
+              </button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -1,5 +1,7 @@
 import { apiFetch } from '@/services/http';
 import type {
+  AddMentorStudentPayload,
+  AddMentorStudentResult,
   ConfirmFeedbackPayload,
   ExperimentItem,
   MentorFeedback,
@@ -10,6 +12,21 @@ import type {
 
 export function getMentorOverview(): Promise<MentorOverviewResponse> {
   return apiFetch<MentorOverviewResponse>('/api/v1/mentor/overview');
+}
+
+export function addMentorStudent(
+  payload: AddMentorStudentPayload,
+): Promise<AddMentorStudentResult> {
+  return apiFetch<AddMentorStudentResult>('/api/v1/mentor/students', {
+    method: 'POST',
+    body: { ...payload },
+  });
+}
+
+export function removeMentorStudent(studentId: string): Promise<{ removed: boolean }> {
+  return apiFetch<{ removed: boolean }>(`/api/v1/mentor/students/${encodeURIComponent(studentId)}`, {
+    method: 'DELETE',
+  });
 }
 
 export function getMentorInspect(projectId: string): Promise<MentorInspectResponse> {

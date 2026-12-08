@@ -177,6 +177,24 @@ func (a *API) importQaIdeaToPlanning(c *gin.Context) {
 	response.OK(c, out)
 }
 
+func (a *API) importPlanningPaper(c *gin.Context) {
+	var body service.ImportPlanningPaperInput
+	if err := c.ShouldBindJSON(&body); err != nil {
+		bad(c)
+		return
+	}
+	out, err := service.ImportPlanningPaper(c.Request.Context(), a.DB, a.Library, c.Param("id"), body)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	if out.AlreadyExisted {
+		response.OK(c, out)
+		return
+	}
+	response.Send(c, 201, 0, "ok", out)
+}
+
 func (a *API) generatePlanningStages(c *gin.Context) {
 	var body service.GenerateStagesInput
 	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {

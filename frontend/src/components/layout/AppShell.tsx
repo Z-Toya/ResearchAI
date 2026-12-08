@@ -1,9 +1,11 @@
+import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, X } from 'lucide-react';
 import { useEffect } from 'react';
-import { Link, Outlet, useLocation, useSearchParams } from 'react-router-dom';
-import { ToastViewport } from '@/components/common/ToastViewport';
+import { Link, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { QuickQaDrawer } from '@/components/copilot/QuickQaDrawer';
 import { useProjectId } from '@/hooks/useProjectId';
+import { fetchMe } from '@/services/api/auth';
+import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
 import type { ViewMode } from '@/types/domain';
 import { Sidebar } from './Sidebar';
@@ -11,11 +13,28 @@ import { Topbar } from './Topbar';
 
 export function AppShell() {
   const location = useLocation();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const projectId = useProjectId();
   const setViewMode = useUiStore((s) => s.setViewMode);
   const ragDegraded = useUiStore((s) => s.rag_degraded);
   const setRagDegraded = useUiStore((s) => s.setRagDegraded);
+  const isRealMode = import.meta.env.VITE_API_MODE === 'real';
+
+  const { data: me } = useQuery({
+    queryKey: qk.me(),
+    queryFn: fetchMe,
+    enabled: isRealMode,
+  });
+
+  useEffect(() => {
+    if (!isRealMode || !me?.user) return;
+    if (me.user.role === 'student' && location.pathname.startsWith('/mentor')) {
+      navigate('/student', { replace: true });
+    } else if (me.user.role === 'mentor' && location.pathname.startsWith('/student')) {
+      navigate('/mentor/overview', { replace: true });
+    }
+  }, [isRealMode, me?.user, location.pathname, navigate]);
 
   const viewMode: ViewMode = location.pathname.startsWith('/mentor')
     ? 'mentor'
@@ -73,7 +92,6 @@ export function AppShell() {
       </div>
 
       {viewMode === 'student' && projectId && <QuickQaDrawer projectId={projectId} />}
-      <ToastViewport />
     </div>
   );
 }
