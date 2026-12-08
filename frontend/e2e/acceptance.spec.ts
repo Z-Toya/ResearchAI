@@ -221,8 +221,24 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     await expect(page.getByRole('heading', { name: priorTitle, exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: '新增实验记录' }).click();
+    const form = page.getByRole('dialog', { name: '新增实验记录版本' });
+    await form.getByRole('button', { name: '复制同编号最新版本参数与分组' }).click();
+    const copiedRows = await form.getByPlaceholder('召回%').count();
+    expect(copiedRows).toBe(4);
+    await expect(form.getByLabel('第 1 行对照组名称')).toHaveValue('E01 混合基线（不重排）');
+    for (const metric of ['召回%', '排序%', '耗时ms']) {
+      for (const input of await form.getByPlaceholder(metric).all()) {
+        await expect(input).toHaveValue('');
+      }
+    }
     await page.getByRole('button', { name: '添加对照组' }).click();
-    await page.getByLabel('第 3 行对照组名称').fill('E02 新增消融对照组');
+    for (const metric of ['召回%', '排序%', '耗时ms']) {
+      await expect(form.getByPlaceholder(metric).nth(copiedRows)).toHaveValue('');
+    }
+    await page.getByLabel(`第 ${copiedRows + 1} 行对照组名称`).fill('E02 新增消融对照组');
+    await page.getByLabel(`第 ${copiedRows + 1} 行前10召回率 (%)`, { exact: true }).fill('85.5');
+    await page.getByLabel(`第 ${copiedRows + 1} 行排序准确率 (%)`, { exact: true }).fill('71');
+    await page.getByLabel(`第 ${copiedRows + 1} 行单次响应耗时 (ms)`, { exact: true }).fill('42');
     await page.getByPlaceholder('概括本批次单变量对照或消融主题').fill('E02 · A06新增消融版本');
     await page.getByRole('button', { name: '保存新版本' }).click();
 
@@ -323,7 +339,31 @@ test.describe('ResearchAI Mock Acceptance (A01-A08)', () => {
     const dialog = page.getByRole('dialog', { name: '新增实验记录版本' });
     await dialog.getByPlaceholder('如 E01 / M01').fill('E01');
     await dialog.getByPlaceholder('概括本批次单变量对照或消融主题').fill('首次基线实验');
+    await expect(dialog.getByPlaceholder('召回%').first()).toHaveValue('');
     await dialog.getByRole('button', { name: '保存新版本', exact: true }).click();
+    await expect(page.getByText('请至少填写一组实测指标')).toBeVisible();
+    await dialog.getByLabel('第 1 行前10召回率 (%)', { exact: true }).fill('0');
+    await dialog.getByLabel('第 1 行排序准确率 (%)', { exact: true }).fill('65.2');
+    await dialog.getByRole('button', { name: '保存新版本', exact: true }).click();
+    await expect(page.getByText('第 1 行请填写全部实测指标（召回率、排序准确率和耗时）')).toBeVisible();
+    await dialog.getByLabel('第 1 行单次响应耗时 (ms)', { exact: true }).fill('25.7');
+    await dialog.getByLabel('第 1 行排序准确率 (%)', { exact: true }).fill('101');
+    await dialog.getByRole('button', { name: '保存新版本', exact: true }).click();
+    await expect(page.getByText('第 1 行的召回率和排序准确率须为 0–100，耗时须为非负数')).toBeVisible();
+    await dialog.getByLabel('第 1 行排序准确率 (%)', { exact: true }).fill('65.2');
+    const request = page.waitForRequest((req) =>
+      req.method() === 'POST' && new URL(req.url()).pathname.endsWith('/experiments'),
+    );
+    await dialog.getByRole('button', { name: '保存新版本', exact: true }).click();
+    const { metrics } = (await request).postDataJSON();
+    expect(metrics).toEqual([{
+      group_name: '基线对照',
+      recall_at_10: 0,
+      rank_acc: 65.2,
+      latency_ms: 25.7,
+      remark_tag: '基线',
+      is_ours: false,
+    }]);
     await expect(page.getByRole('heading', { name: '首次基线实验', exact: true })).toBeVisible();
     await expect(page.getByText('已新增实验版本 E01 v1.0（历史版本保持只读）', { exact: true })).toBeVisible();
   });

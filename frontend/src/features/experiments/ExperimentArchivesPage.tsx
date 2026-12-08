@@ -22,7 +22,7 @@ import {
 } from '@/services/m4CrossModule';
 import { qk } from '@/services/queryKeys';
 import { useUiStore } from '@/stores/useUiStore';
-import type { ExperimentItem } from '@/types/domain';
+import type { ExperimentItem, ExperimentMetric } from '@/types/domain';
 
 interface MetricDraftRow {
   key: string;
@@ -38,29 +38,31 @@ function makeRowKey(): string {
   return `row-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function createBlankMetricRow(
+  group_name: string,
+  remark_tag = '',
+  is_ours = false,
+): MetricDraftRow {
+  return {
+    key: makeRowKey(),
+    group_name,
+    recall_at_10: '',
+    rank_acc: '',
+    latency_ms: '',
+    remark_tag,
+    is_ours,
+  };
+}
+
 function createBlankMetricRows(codePrefix = ''): MetricDraftRow[] {
   const labelPrefix = codePrefix.trim() ? `${codePrefix.trim()} ` : '';
   return [
-    {
-      key: makeRowKey(),
-      group_name: `${labelPrefix}基线对照`,
-      recall_at_10: '75.0',
-      rank_acc: '68.0',
-      latency_ms: '40',
-      remark_tag: '基线',
-      is_ours: false,
-    },
-    {
-      key: makeRowKey(),
-      group_name: `${labelPrefix}改进方案`,
-      recall_at_10: '82.0',
-      rank_acc: '74.0',
-      latency_ms: '55',
-      remark_tag: '本方案',
-      is_ours: true,
-    },
+    createBlankMetricRow(`${labelPrefix}基线对照`, '基线'),
+    createBlankMetricRow(`${labelPrefix}改进方案`, '本方案', true),
   ];
 }
+
+type NewMetric = Omit<ExperimentMetric, 'id'>;
 
 export function ExperimentArchivesPage() {
   const projectId = useProjectId();
@@ -146,19 +148,11 @@ export function ExperimentArchivesPage() {
     setDesignAlert(latestSameCodeExp.design_alert ?? '');
     if (latestSameCodeExp.metrics.length > 0) {
       setMetricRows(
-        latestSameCodeExp.metrics.map((m) => ({
-          key: makeRowKey(),
-          group_name: m.group_name,
-          recall_at_10: String(m.recall_at_10),
-          rank_acc: String(m.rank_acc),
-          latency_ms: String(m.latency_ms),
-          remark_tag: m.remark_tag,
-          is_ours: m.is_ours,
-        })),
+        latestSameCodeExp.metrics.map((m) => createBlankMetricRow(m.group_name, '', m.is_ours)),
       );
     }
     pushToast(
-      `已复制 ${latestSameCodeExp.exp_code} ${latestSameCodeExp.version_tag} 的环境参数与对照基线`,
+      `已复制 ${latestSameCodeExp.exp_code} ${latestSameCodeExp.version_tag} 的参数与分组，指标请重新填写`,
       'default',
     );
   };
@@ -176,15 +170,7 @@ export function ExperimentArchivesPage() {
   const addMetricRow = () => {
     setMetricRows((prev) => [
       ...prev,
-      {
-        key: makeRowKey(),
-        group_name: `对照组 ${prev.length + 1}`,
-        recall_at_10: '80.0',
-        rank_acc: '70.0',
-        latency_ms: '45',
-        remark_tag: '对照消融',
-        is_ours: false,
-      },
+      createBlankMetricRow(`对照组 ${prev.length + 1}`, '对照消融'),
     ]);
   };
 
@@ -193,18 +179,7 @@ export function ExperimentArchivesPage() {
   };
 
   const createMut = useMutation({
-    mutationFn: () => {
-      const cleanedMetrics = metricRows
-        .filter((r) => r.group_name.trim().length > 0)
-        .map((r) => ({
-          group_name: r.group_name.trim(),
-          recall_at_10: Number(r.recall_at_10) || 0,
-          rank_acc: Number(r.rank_acc) || 0,
-          latency_ms: Number(r.latency_ms) || 0,
-          remark_tag: r.remark_tag.trim() || (r.is_ours ? '本方案' : '对照'),
-          is_ours: r.is_ours,
-        }));
-
+    mutationFn: (metrics: NewMetric[]) => {
       return createExperiment(projectId, {
         exp_code: trimmedCode,
         title: title.trim(),
@@ -212,7 +187,7 @@ export function ExperimentArchivesPage() {
         dataset_version: datasetVer.trim(),
         summary: summary.trim(),
         design_alert: designAlert.trim() || undefined,
-        metrics: cleanedMetrics,
+        metrics,
       });
     },
     onSuccess: (created) => {
@@ -267,11 +242,47 @@ export function ExperimentArchivesPage() {
       pushToast('请填写实验编号与实验标题', 'warning');
       return;
     }
-    if (!metricRows.some((r) => r.group_name.trim().length > 0)) {
-      pushToast('请至少填写一行对照组指标名称', 'warning');
+    const metrics: NewMetric[] = [];
+    for (const [index, row] of metricRows.entries()) {
+      const rawRecall = row.recall_at_10.trim();
+      const rawRank = row.rank_acc.trim();
+      const rawLatency = row.latency_ms.trim();
+      const rawValues = [rawRecall, rawRank, rawLatency];
+      // Rows that still contain only a group template aren't measurements.
+      if (rawValues.every((value) => value === '')) continue;
+      if (rawValues.some((value) => value === '')) {
+        pushToast(`第 ${index + 1} 行请填写全部实测指标（召回率、排序准确率和耗时）`, 'warning');
+        return;
+      }
+      const groupName = row.group_name.trim();
+      if (!groupName) {
+        pushToast(`请填写第 ${index + 1} 行的对照组名称`, 'warning');
+        return;
+      }
+      const recall = Number(rawRecall);
+      const rank = Number(rawRank);
+      const latency = Number(rawLatency);
+      if (
+        ![recall, rank, latency].every(Number.isFinite) ||
+        recall < 0 || recall > 100 || rank < 0 || rank > 100 || latency < 0
+      ) {
+        pushToast(`第 ${index + 1} 行的召回率和排序准确率须为 0–100，耗时须为非负数`, 'warning');
+        return;
+      }
+      metrics.push({
+        group_name: groupName,
+        recall_at_10: recall,
+        rank_acc: rank,
+        latency_ms: latency,
+        remark_tag: row.remark_tag.trim() || (row.is_ours ? '本方案' : '对照'),
+        is_ours: row.is_ours,
+      });
+    }
+    if (metrics.length === 0) {
+      pushToast('请至少填写一组实测指标', 'warning');
       return;
     }
-    createMut.mutate();
+    createMut.mutate(metrics);
   };
 
   return (
@@ -360,7 +371,7 @@ export function ExperimentArchivesPage() {
                       className="inline-flex items-center gap-1 rounded-[6px] border border-[#93b4dc] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[var(--primary-navy)] hover:bg-[#f0f6ff]"
                     >
                       <Copy className="h-3 w-3" />
-                      复制同编号最新版本参数与基线
+                      复制同编号最新版本参数与分组
                     </button>
                   )}
                 </div>
@@ -448,6 +459,8 @@ export function ExperimentArchivesPage() {
                           onChange={(e) => updateRowField(row.key, 'recall_at_10', e.target.value)}
                           placeholder="召回%"
                           title="前10召回率 (%)"
+                          aria-label={`第 ${index + 1} 行前10召回率 (%)`}
+                          inputMode="decimal"
                           className="w-full rounded-[6px] border border-[var(--line-strong)] px-2 py-1 font-mono text-[12px]"
                         />
                         <input
@@ -455,6 +468,8 @@ export function ExperimentArchivesPage() {
                           onChange={(e) => updateRowField(row.key, 'rank_acc', e.target.value)}
                           placeholder="排序%"
                           title="排序准确率 (%)"
+                          aria-label={`第 ${index + 1} 行排序准确率 (%)`}
+                          inputMode="decimal"
                           className="w-full rounded-[6px] border border-[var(--line-strong)] px-2 py-1 font-mono text-[12px]"
                         />
                         <input
@@ -462,6 +477,8 @@ export function ExperimentArchivesPage() {
                           onChange={(e) => updateRowField(row.key, 'latency_ms', e.target.value)}
                           placeholder="耗时ms"
                           title="单次响应耗时 (ms)"
+                          aria-label={`第 ${index + 1} 行单次响应耗时 (ms)`}
+                          inputMode="decimal"
                           className="w-full rounded-[6px] border border-[var(--line-strong)] px-2 py-1 font-mono text-[12px]"
                         />
                         <input
@@ -493,7 +510,7 @@ export function ExperimentArchivesPage() {
                       </div>
                     ))}
                     <div className="flex justify-between px-1 text-[11px] text-[var(--muted)]">
-                      <span>列顺序：对照组名称 / 召回率(%) / 排序准确率(%) / 耗时(ms) / 标记</span>
+                      <span>保存前请填全至少一组实测指标，未填写任何数值的行不会保存。</span>
                       <span>耗时 &gt; 200ms 自动触发高延迟红色提示</span>
                     </div>
                   </div>
